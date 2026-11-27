@@ -2141,6 +2141,11 @@ model SalesActivity {
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
 
+  // Id of the HighLevel appointment a meeting was made for (the lead link's
+  // booking events). Unique so a repeat of the same booking can never make a
+  // second meeting.
+  ghlAppointmentId String? @unique
+
   @@index([ownerId, doneAt, dueAt])
   @@index([doneAt, dueAt])
   @@index([dealId, doneAt])
