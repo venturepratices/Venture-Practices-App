@@ -29,7 +29,7 @@ export type LeadPanelData = {
     createdAt: string;
     owner: SalesMemberOption;
     organization: { id: string; name: string } | null;
-    person: { id: string; name: string } | null;
+    person: { id: string; name: string; email: string | null } | null;
   };
   /** The deal a converted lead became, only when this person may open it. */
   convertedDeal: { id: string; title: string } | null;
@@ -52,7 +52,7 @@ const PANEL_LEAD_SELECT = {
   convertedDealId: true,
   owner: { select: { id: true, name: true } },
   organization: { select: { id: true, name: true } },
-  person: { select: { id: true, name: true } },
+  person: { select: { id: true, name: true, email: true } },
 } satisfies Prisma.SalesLeadSelect;
 
 /**

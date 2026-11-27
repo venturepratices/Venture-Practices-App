@@ -1,0 +1,939 @@
+<title>Gmail in-app — mockup</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  :root {
+    --bg: oklch(98% 0.004 220);
+    --surface: oklch(100% 0 0);
+    --surface-raised: oklch(98.5% 0.004 220);
+    --surface-sunk: oklch(96.5% 0.005 220);
+    --input-bg: oklch(99% 0.003 220);
+    --border: oklch(92% 0.008 220);
+    --border-strong: oklch(84% 0.01 220);
+    --fg: oklch(22% 0.025 220);
+    --fg-muted: oklch(50% 0.018 220);
+    --fg-subtle: oklch(62% 0.012 220);
+    --primary: oklch(52% 0.11 220);
+    --primary-hover: oklch(46% 0.11 220);
+    --primary-contrast: oklch(99% 0.005 220);
+    --primary-soft: oklch(94% 0.025 220);
+    --accent: oklch(66% 0.17 35);
+    --accent-soft: oklch(95% 0.03 35);
+    --good: oklch(45% 0.13 150);
+    --good-bg: oklch(94% 0.05 150);
+    --warn: oklch(50% 0.17 25);
+    --warn-bg: oklch(95% 0.06 25);
+    --danger: oklch(48% 0.19 25);
+    --shadow: 0 1px 3px oklch(22% 0.02 220 / 0.07), 0 10px 32px oklch(22% 0.02 220 / 0.06);
+    --focus-ring: oklch(52% 0.11 220 / 0.35);
+    --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --radius: 12px;
+    --radius-sm: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: oklch(17% 0.015 220);
+      --surface: oklch(21% 0.013 220);
+      --surface-raised: oklch(24% 0.012 220);
+      --surface-sunk: oklch(19% 0.014 220);
+      --input-bg: oklch(23% 0.013 220);
+      --border: oklch(30% 0.012 220);
+      --border-strong: oklch(38% 0.014 220);
+      --fg: oklch(96% 0.005 220);
+      --fg-muted: oklch(72% 0.01 220);
+      --fg-subtle: oklch(58% 0.012 220);
+      --primary: oklch(68% 0.11 220);
+      --primary-hover: oklch(74% 0.11 220);
+      --primary-contrast: oklch(17% 0.015 220);
+      --primary-soft: oklch(28% 0.06 220);
+      --accent: oklch(72% 0.17 35);
+      --accent-soft: oklch(28% 0.08 35);
+      --good: oklch(78% 0.13 150);
+      --good-bg: oklch(28% 0.08 150);
+      --warn: oklch(78% 0.14 25);
+      --warn-bg: oklch(30% 0.1 25);
+      --danger: oklch(72% 0.18 25);
+      --shadow: 0 1px 3px oklch(0% 0 0 / 0.35), 0 10px 32px oklch(0% 0 0 / 0.45);
+      --focus-ring: oklch(68% 0.11 220 / 0.45);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: oklch(17% 0.015 220);
+    --surface: oklch(21% 0.013 220);
+    --surface-raised: oklch(24% 0.012 220);
+    --surface-sunk: oklch(19% 0.014 220);
+    --input-bg: oklch(23% 0.013 220);
+    --border: oklch(30% 0.012 220);
+    --border-strong: oklch(38% 0.014 220);
+    --fg: oklch(96% 0.005 220);
+    --fg-muted: oklch(72% 0.01 220);
+    --fg-subtle: oklch(58% 0.012 220);
+    --primary: oklch(68% 0.11 220);
+    --primary-hover: oklch(74% 0.11 220);
+    --primary-contrast: oklch(17% 0.015 220);
+    --primary-soft: oklch(28% 0.06 220);
+    --accent: oklch(72% 0.17 35);
+    --accent-soft: oklch(28% 0.08 35);
+    --good: oklch(78% 0.13 150);
+    --good-bg: oklch(28% 0.08 150);
+    --warn: oklch(78% 0.14 25);
+    --warn-bg: oklch(30% 0.1 25);
+    --danger: oklch(72% 0.18 25);
+    --shadow: 0 1px 3px oklch(0% 0 0 / 0.35), 0 10px 32px oklch(0% 0 0 / 0.45);
+    --focus-ring: oklch(68% 0.11 220 / 0.45);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font);
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 24px 56px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page {
+    max-width: 680px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    min-width: 0;
+  }
+  @media (min-width: 900px) {
+    .page { max-width: 1200px; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+  }
+
+  /* Header */
+  .hdr h1 {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    margin: 0 0 6px;
+  }
+  .hdr p {
+    margin: 0;
+    color: var(--fg-muted);
+    font-size: 15px;
+  }
+
+  /* State label (above each demo card) */
+  .state-label {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--fg-subtle);
+    margin: 0 0 8px;
+  }
+
+  /* Card — one UI unit */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 16px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-raised);
+  }
+  .card-head h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .card-body {
+    padding: 18px;
+  }
+  .card-body > p {
+    margin: 0 0 14px;
+    color: var(--fg-muted);
+    font-size: 14px;
+  }
+
+  /* Gmail mark */
+  .gmark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: oklch(95% 0.03 25);
+    border: 1px solid oklch(85% 0.08 25);
+    flex-shrink: 0;
+  }
+  .gmark svg { width: 16px; height: 16px; }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    font: inherit;
+    font-weight: 600;
+    font-size: 14px;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+  }
+  .btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .btn-primary {
+    background: var(--primary);
+    color: var(--primary-contrast);
+  }
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-ghost {
+    background: transparent;
+    color: var(--fg-muted);
+    border-color: var(--border-strong);
+  }
+  .btn-ghost:hover { background: var(--surface-raised); color: var(--fg); }
+  .btn-danger {
+    background: transparent;
+    color: var(--danger);
+    border-color: var(--border-strong);
+  }
+  .btn-danger:hover { background: oklch(97% 0.03 25); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .btn-danger:hover { background: oklch(28% 0.08 25); }
+  }
+
+  /* Bullets (what happens when you connect) */
+  .what {
+    margin: 0 0 20px;
+    padding: 14px 16px;
+    background: var(--surface-sunk);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 13.5px;
+  }
+  .what strong {
+    color: var(--fg);
+    font-weight: 600;
+    display: block;
+    margin-bottom: 6px;
+  }
+  .what ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 6px;
+    color: var(--fg-muted);
+  }
+  .what li {
+    position: relative;
+    padding-left: 16px;
+    line-height: 1.55;
+  }
+  .what li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 10px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--primary);
+  }
+  .what li code,
+  .what li strong { overflow-wrap: anywhere; word-break: break-word; }
+
+  /* Connected-state header row */
+  .connected-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 16px;
+    background: var(--good-bg);
+    border: 1px solid oklch(80% 0.08 150);
+    border-radius: var(--radius-sm);
+    margin-bottom: 16px;
+    font-size: 14px;
+    flex-wrap: wrap;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .connected-row { border-color: oklch(45% 0.1 150); }
+  }
+  .connected-row .check {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    color: var(--good);
+  }
+  .connected-row .who {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+  .connected-row .who strong {
+    font-weight: 600;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .connected-row .who small {
+    color: var(--fg-muted);
+    font-size: 12.5px;
+  }
+
+  /* Button row */
+  .row {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* Threads list */
+  .threads {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--border);
+  }
+  .thread {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 10px 12px;
+    align-items: baseline;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    min-height: 60px;
+    transition: background 120ms ease;
+  }
+  .thread:hover { background: var(--surface-raised); }
+  .thread:last-child { border-bottom: 0; }
+  .thread .avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--primary-soft);
+    color: var(--primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    font-size: 12px;
+    grid-row: span 2;
+    align-self: center;
+  }
+  .thread .from {
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .thread .when {
+    font-size: 12px;
+    color: var(--fg-subtle);
+    white-space: nowrap;
+  }
+  .thread .subject {
+    grid-column: 2 / -1;
+    font-size: 13px;
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .thread .count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--surface-sunk);
+    border: 1px solid var(--border);
+    color: var(--fg-subtle);
+    font-size: 11px;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+  .thread.unread .from { color: var(--fg); }
+  .thread.unread .subject { color: var(--fg); font-weight: 500; }
+  .thread.unread::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--primary);
+    position: absolute;
+    margin-left: -12px;
+    margin-top: 10px;
+  }
+
+  /* Empty state */
+  .empty {
+    padding: 28px 18px;
+    text-align: center;
+    color: var(--fg-muted);
+    font-size: 13.5px;
+  }
+  .empty strong { display: block; color: var(--fg); margin-bottom: 4px; font-weight: 600; }
+
+  /* Loading */
+  .loader {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 36px 18px;
+  }
+  .spinner {
+    width: 32px;
+    height: 32px;
+    border: 3px solid var(--border);
+    border-top-color: var(--primary);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .loader p {
+    margin: 0;
+    color: var(--fg-muted);
+    font-size: 13.5px;
+    text-align: center;
+  }
+  .loader small {
+    color: var(--fg-subtle);
+    font-size: 12px;
+  }
+
+  /* Expanded thread view */
+  .thread-view {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .thread-view .tv-head {
+    padding: 16px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-raised);
+  }
+  .thread-view .tv-head h3 {
+    margin: 0 0 4px;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .thread-view .tv-head small {
+    color: var(--fg-muted);
+    font-size: 12.5px;
+  }
+  .messages {
+    display: flex;
+    flex-direction: column;
+  }
+  .msg {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  .msg-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    align-items: baseline;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  .msg-from {
+    font-weight: 600;
+    font-size: 13.5px;
+    color: var(--fg);
+  }
+  .msg-time {
+    font-size: 12px;
+    color: var(--fg-subtle);
+    white-space: nowrap;
+  }
+  .msg-body {
+    font-size: 13.5px;
+    color: var(--fg-muted);
+    white-space: pre-wrap;
+    line-height: 1.55;
+  }
+
+  /* Reply form */
+  .reply {
+    padding: 16px 18px;
+    background: var(--surface-sunk);
+  }
+  .reply-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg-subtle);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+  textarea {
+    width: 100%;
+    min-height: 120px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--input-bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 14px;
+    resize: vertical;
+    line-height: 1.5;
+  }
+  textarea:focus {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -1px;
+    border-color: var(--primary);
+  }
+  .reply-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+  .reply-foot small {
+    color: var(--fg-subtle);
+    font-size: 12px;
+    line-height: 1.4;
+    flex: 1;
+    min-width: 180px;
+  }
+
+  /* Error line */
+  .error {
+    margin: 0 0 14px;
+    padding: 10px 14px;
+    background: var(--warn-bg);
+    border: 1px solid oklch(80% 0.1 25);
+    border-radius: var(--radius-sm);
+    color: var(--fg);
+    font-size: 13px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .error { border-color: oklch(50% 0.12 25); }
+  }
+
+  /* Meta row shown under cards */
+  .note {
+    font-size: 12.5px;
+    color: var(--fg-subtle);
+    margin: 10px 2px 0;
+    line-height: 1.5;
+  }
+  .note code {
+    font-family: var(--font-mono);
+    background: var(--surface-sunk);
+    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+
+  /* Divider between big sections */
+  .divider {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 0;
+  }
+  .section-title {
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 0 0 4px;
+  }
+  .section-sub {
+    color: var(--fg-muted);
+    font-size: 14px;
+    margin: 0;
+  }
+
+  .thread { position: relative; }
+</style>
+
+<body>
+<div class="page">
+
+  <!-- ─────────────── Page header ─────────────── -->
+  <header class="hdr">
+    <h1>Gmail in-app — mockup</h1>
+    <p>Three connection states on <code style="font-family:var(--font-mono);font-size:12.5px;background:var(--surface-sunk);padding:1px 6px;border-radius:4px;border:1px solid var(--border);">/settings/gmail</code>, then the lead panel view with threads and reply. 375px first, grows to 2-up on desktop.</p>
+  </header>
+
+  <!-- ─────────────── Section A: Connection card states ─────────────── -->
+  <div>
+    <h2 class="section-title">A. Connection card (lives at /settings/gmail)</h2>
+    <p class="section-sub">Each person connects their own Gmail. Nobody else can connect it for them.</p>
+  </div>
+
+  <div class="grid">
+
+    <!-- State 1: not connected -->
+    <div>
+      <p class="state-label">State 1 — Not connected</p>
+      <div class="card">
+        <div class="card-head">
+          <span class="gmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 6v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6l-10 7L2 6Z" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M2 6l10 7 10-7" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h2>Gmail</h2>
+        </div>
+        <div class="card-body">
+          <p>Connect your Gmail so you can read and reply to your leads&apos; threads right inside the app — no tab-switching, no lost replies.</p>
+          <div class="what">
+            <strong>What happens when you click Connect:</strong>
+            <ul>
+              <li>Google asks if it&apos;s OK for Venture Practices to see your mail.</li>
+              <li>You say yes. Google hands us a key.</li>
+              <li>We lock the key in a safe before storing it.</li>
+              <li>We only use it to show you your own threads, and send replies from your account.</li>
+            </ul>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M22 11.5a10 10 0 1 1-5.5-8.9l-2 4A5.5 5.5 0 1 0 17.4 13h-5.4v-4h10a9 9 0 0 1 0 2.5z" fill="currentColor"/></svg>
+              Connect Gmail
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="note">This button hits <code>/api/gmail/google/connect</code>, which sets a one-time state cookie and bounces you to Google. The round-trip never shows us your password.</p>
+    </div>
+
+    <!-- State 2: connecting -->
+    <div>
+      <p class="state-label">State 2 — Connecting (brief redirect)</p>
+      <div class="card">
+        <div class="card-head">
+          <span class="gmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 6v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6l-10 7L2 6Z" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M2 6l10 7 10-7" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h2>Gmail</h2>
+        </div>
+        <div class="card-body" style="padding:0">
+          <div class="loader">
+            <div class="spinner" role="status" aria-label="Connecting"></div>
+            <p><strong>Finishing the handshake with Google…</strong></p>
+            <small>This is instant in practice — a second at most. You&apos;ll land right back here.</small>
+          </div>
+        </div>
+      </div>
+      <p class="note">What this really is: Google sent us back a one-time code; the server is exchanging it for the real key, encrypting both pieces, and saving them before redirecting you to State 3.</p>
+    </div>
+
+    <!-- State 3: connected -->
+    <div>
+      <p class="state-label">State 3 — Connected</p>
+      <div class="card">
+        <div class="card-head">
+          <span class="gmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 6v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6l-10 7L2 6Z" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M2 6l10 7 10-7" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h2>Gmail</h2>
+        </div>
+        <div class="card-body">
+          <div class="connected-row">
+            <svg class="check" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2"/><path d="m8 12 3 3 5-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <div class="who">
+              <strong>ben@venturepractices.com</strong>
+              <small>Connected Nov 27, 2026 · last read 2 min ago</small>
+            </div>
+          </div>
+          <p style="margin:0 0 14px;color:var(--fg-muted);font-size:13.5px;">You&apos;ll see your Gmail threads inside each lead&apos;s panel from now on. Disconnecting revokes our key with Google and wipes it from our database. No part of it stays around.</p>
+          <div class="row">
+            <button class="btn btn-danger">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Disconnect Gmail
+            </button>
+          </div>
+        </div>
+      </div>
+      <p class="note">Disconnect calls Google&apos;s revoke endpoint <strong>and</strong> deletes the encrypted row. Both steps are audit-logged. If either step fails the disconnect is retried on next page load.</p>
+    </div>
+
+    <!-- Extra: error state -->
+    <div>
+      <p class="state-label">State 1b — User cancelled or Google declined</p>
+      <div class="card">
+        <div class="card-head">
+          <span class="gmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 6v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6l-10 7L2 6Z" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M2 6l10 7 10-7" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h2>Gmail</h2>
+        </div>
+        <div class="card-body">
+          <div class="error">Google sign-in was cancelled or denied. No problem — try again when you&apos;re ready.</div>
+          <p>Connect your Gmail so you can read and reply to your leads&apos; threads right inside the app.</p>
+          <div class="row">
+            <button class="btn btn-primary">Try again</button>
+          </div>
+        </div>
+      </div>
+      <p class="note">Covers the "nothing happened, try again" path. CSRF state mismatch lands on the same card with a different line: <em>"This connection attempt could not be verified. Try again."</em></p>
+    </div>
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- ─────────────── Section B: Lead panel threads ─────────────── -->
+  <div>
+    <h2 class="section-title">B. Inside a lead (Sales → Leads → Dr. Patel)</h2>
+    <p class="section-sub">A new <em>Gmail</em> block on the lead page, below the existing info. Only shows threads with that lead&apos;s email address.</p>
+  </div>
+
+  <div class="grid">
+    <!-- threads list -->
+    <div>
+      <p class="state-label">Threads list</p>
+      <div class="card">
+        <div class="card-head">
+          <span class="gmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 6v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6l-10 7L2 6Z" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M2 6l10 7 10-7" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h2>Gmail with Dr. Patel</h2>
+          <span style="margin-left:auto;font-size:12.5px;color:var(--fg-subtle);">patel@example.com</span>
+        </div>
+        <div class="threads">
+          <div class="thread unread" role="button" tabindex="0">
+            <div class="avatar">PP</div>
+            <div class="from">Priya Patel</div>
+            <div class="when">11:42 AM</div>
+            <div class="subject">Re: Direct Mail quote for January <span class="count">4</span></div>
+          </div>
+          <div class="thread" role="button" tabindex="0">
+            <div class="avatar">PP</div>
+            <div class="from">Priya Patel</div>
+            <div class="when">Yesterday</div>
+            <div class="subject">Thanks — what size list are you thinking? <span class="count">2</span></div>
+          </div>
+          <div class="thread" role="button" tabindex="0">
+            <div class="avatar">PP</div>
+            <div class="from">Priya Patel</div>
+            <div class="when">Nov 24</div>
+            <div class="subject">Intro call follow-up & deck</div>
+          </div>
+          <div class="thread" role="button" tabindex="0">
+            <div class="avatar">BC</div>
+            <div class="from">Ben Collins (you)</div>
+            <div class="when">Nov 21</div>
+            <div class="subject">Great meeting you today</div>
+          </div>
+        </div>
+      </div>
+      <p class="note">Query: <code>from:patel@example.com OR to:patel@example.com</code>, newest 20. The small blue dot = unread; number pill = messages in that thread.</p>
+    </div>
+
+    <!-- empty state -->
+    <div>
+      <p class="state-label">Empty state (no matching threads)</p>
+      <div class="card">
+        <div class="card-head">
+          <span class="gmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 6v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6l-10 7L2 6Z" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M2 6l10 7 10-7" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h2>Gmail with Dr. Khan</h2>
+          <span style="margin-left:auto;font-size:12.5px;color:var(--fg-subtle);">khan@example.com</span>
+        </div>
+        <div class="empty">
+          <strong>No Gmail threads yet</strong>
+          Nothing in your inbox with this email address. Once Dr. Khan replies, the thread will show up here automatically.
+        </div>
+      </div>
+      <p class="note">Shown when the Gmail search for this lead&apos;s email returns 0. Also used when the lead has no email on file — copy changes to "Add an email to this lead to see Gmail threads."</p>
+    </div>
+
+    <!-- not-connected yet from a lead panel -->
+    <div>
+      <p class="state-label">You haven&apos;t connected Gmail yet (shown inside a lead panel)</p>
+      <div class="card">
+        <div class="card-head">
+          <span class="gmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 6v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6l-10 7L2 6Z" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M2 6l10 7 10-7" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h2>Gmail</h2>
+        </div>
+        <div class="card-body">
+          <p>Connect your Gmail to see and reply to your email threads with this lead right here.</p>
+          <div class="row">
+            <a class="btn btn-primary" href="/settings/gmail">Connect Gmail</a>
+            <a class="btn btn-ghost" href="#">Dismiss</a>
+          </div>
+        </div>
+      </div>
+      <p class="note">Dismiss is per-browser (localStorage) so the nudge doesn&apos;t follow Ben around once he&apos;s decided not to right now.</p>
+    </div>
+
+    <!-- Rate limit note -->
+    <div>
+      <p class="state-label">Rate-limit note (hit 60 reads / minute)</p>
+      <div class="card">
+        <div class="card-head">
+          <span class="gmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2 6v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6l-10 7L2 6Z" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M2 6l10 7 10-7" stroke="oklch(45% 0.15 25)" stroke-width="2" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <h2>Gmail with Dr. Patel</h2>
+        </div>
+        <div class="card-body">
+          <div class="error">Taking a quick breath — we&apos;ve asked Gmail a lot of times in the last minute. Try again in ~30 seconds.</div>
+          <p>Shows your cached threads from the last successful read.</p>
+        </div>
+      </div>
+      <p class="note">Real rate limit: 60 reads/min and 10 sends/min per user. Protects both Google&apos;s API quota and us from a runaway refresh.</p>
+    </div>
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- ─────────────── Section C: Thread + Reply ─────────────── -->
+  <div>
+    <h2 class="section-title">C. Open a thread + Reply</h2>
+    <p class="section-sub">Click any thread → full messages, Reply box at the bottom. Reply sends from the signed-in user&apos;s Gmail and threads correctly.</p>
+  </div>
+
+  <div class="thread-view">
+    <div class="tv-head">
+      <h3>Re: Direct Mail quote for January</h3>
+      <small>Priya Patel · patel@example.com · 4 messages</small>
+    </div>
+
+    <div class="messages">
+      <div class="msg">
+        <div class="msg-head">
+          <span class="msg-from">Priya Patel &lt;patel@example.com&gt;</span>
+          <span class="msg-time">Nov 24, 2026 · 9:12 AM</span>
+        </div>
+        <div class="msg-body">Hi Ben — great meeting last week. Can you send over a quote for a January direct-mail drop? We&apos;re thinking about 2,500 postcards.</div>
+      </div>
+      <div class="msg">
+        <div class="msg-head">
+          <span class="msg-from">Ben Collins &lt;ben@venturepractices.com&gt;</span>
+          <span class="msg-time">Nov 24, 2026 · 2:48 PM</span>
+        </div>
+        <div class="msg-body">Priya — thanks! Attaching the quote. Standard postcard, 2,500 pieces, two creative splits.</div>
+      </div>
+      <div class="msg">
+        <div class="msg-head">
+          <span class="msg-from">Priya Patel &lt;patel@example.com&gt;</span>
+          <span class="msg-time">Yesterday · 4:03 PM</span>
+        </div>
+        <div class="msg-body">Looks good. One question on the list — can we exclude anyone we&apos;ve already treated this year?</div>
+      </div>
+      <div class="msg">
+        <div class="msg-head">
+          <span class="msg-from">Priya Patel &lt;patel@example.com&gt;</span>
+          <span class="msg-time">Today · 11:42 AM</span>
+        </div>
+        <div class="msg-body">(bump)</div>
+      </div>
+    </div>
+
+    <div class="reply">
+      <div class="reply-label">Reply as ben@venturepractices.com</div>
+      <textarea placeholder="Yes, we can suppress against your existing-patient list — can you send it as a CSV? I&#39;ll have the vendor run the exclusion before print."></textarea>
+      <div class="reply-foot">
+        <small>Sends from <strong>your</strong> Gmail — lands in your Sent folder, threads with Priya&apos;s replies.</small>
+        <div class="row">
+          <button class="btn btn-ghost">Cancel</button>
+          <button class="btn btn-primary">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Send reply
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="note">
+    Under the hood: send goes through <code>users.messages.send</code> with an RFC 2822 message that carries the <code>threadId</code> plus <code>In-Reply-To</code> and <code>References</code> headers. That&apos;s what makes Gmail thread the reply correctly on both sides. Every send is audit-logged and rate-limited.
+  </p>
+
+  <div class="divider"></div>
+
+  <!-- ─────────────── Section D: What stays safe ─────────────── -->
+  <div>
+    <h2 class="section-title">D. What keeps this safe</h2>
+    <p class="section-sub">Short version in plain English, for the PR description.</p>
+  </div>
+
+  <div class="card">
+    <div class="card-body" style="padding:22px;">
+      <div class="what" style="margin:0;">
+        <strong>Bulletproof checklist (every box ticked in the shipped code):</strong>
+        <ul>
+          <li><strong>Google-issued keys are encrypted at rest</strong> with the existing <code style="font-family:var(--font-mono);font-size:12px;background:var(--surface);padding:1px 5px;border-radius:4px;border:1px solid var(--border);">CREDENTIALS_ENCRYPTION_KEY</code> — same helper Calendar and HighLevel already use.</li>
+          <li><strong>The handshake happens on the server only.</strong> No Google key ever enters the browser or a client component.</li>
+          <li><strong>CSRF-safe.</strong> A one-time cookie (<code style="font-family:var(--font-mono);font-size:12px;background:var(--surface);padding:1px 5px;border-radius:4px;border:1px solid var(--border);">gmail_oauth_state</code>) has to match the <code style="font-family:var(--font-mono);font-size:12px;background:var(--surface);padding:1px 5px;border-radius:4px;border:1px solid var(--border);">state</code> Google returns. Mismatch → rejected.</li>
+          <li><strong>Narrow permissions.</strong> Phase 1 asks Google for <code style="font-family:var(--font-mono);font-size:12px;background:var(--surface);padding:1px 5px;border-radius:4px;border:1px solid var(--border);">gmail.readonly</code> only. Phase 2 adds <code style="font-family:var(--font-mono);font-size:12px;background:var(--surface);padding:1px 5px;border-radius:4px;border:1px solid var(--border);">gmail.send</code>. Nothing beyond that.</li>
+          <li><strong>Every step is on the record.</strong> Connect, disconnect, each thread viewed, each reply sent — all hit the existing ActivityLog table (no bodies, no subjects stored).</li>
+          <li><strong>Rate-limited.</strong> 60 reads/min and 10 sends/min per user. Protects Google quota, protects us.</li>
+          <li><strong>Reversible from both sides.</strong> Disconnect calls Google&apos;s revoke endpoint and wipes the encrypted row. The person can also revoke us anytime at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">myaccount.google.com/permissions</a>.</li>
+          <li><strong>If the app dies, Gmail is unaffected.</strong> We never move or change their Gmail — we only read it and send on their behalf.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>

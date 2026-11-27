@@ -36,7 +36,7 @@ export const BACKUP_MODEL_KEYS: readonly string[] = [
   "aiConversation", "aiMessage", "issue", "issueRecommendation", "rock", "taskStatusOption",
   "priorityLevelOption", "privateProject", "taskSubtask", "workflowTemplateFolder", "archivedCampaign",
   "archivedWorkflowInstance", "archivedClientNote", "archivedMeetingNote", "teamMemberCalendarConnection",
-  "teamMemberBusyBlock",
+  "teamMemberBusyBlock", "teamMemberGmailConnection",
   "salesPipeline", "salesStage", "salesOrganization", "salesPerson", "salesLead", "salesDeal",
   "salesActivity", "salesNote", "salesFile", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
   "botToken", "salesSettings",
@@ -118,6 +118,7 @@ type SnapshotTables = {
   archivedMeetingNotes: unknown[];
   teamMemberCalendarConnections: unknown[];
   teamMemberBusyBlocks: unknown[];
+  teamMemberGmailConnections: unknown[];
   salesPipelines: unknown[];
   salesStages: unknown[];
   salesOrganizations: unknown[];
@@ -205,6 +206,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     archivedMeetingNotes,
     teamMemberCalendarConnections,
     teamMemberBusyBlocks,
+    teamMemberGmailConnections,
     salesPipelines,
     salesStages,
     salesOrganizations,
@@ -281,6 +283,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     prisma.archivedMeetingNote.findMany(),
     prisma.teamMemberCalendarConnection.findMany(),
     prisma.teamMemberBusyBlock.findMany(),
+    prisma.teamMemberGmailConnection.findMany(),
     prisma.salesPipeline.findMany(),
     prisma.salesStage.findMany(),
     prisma.salesOrganization.findMany(),
@@ -359,6 +362,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     archivedMeetingNotes,
     teamMemberCalendarConnections,
     teamMemberBusyBlocks,
+    teamMemberGmailConnections,
     salesPipelines,
     salesStages,
     salesOrganizations,

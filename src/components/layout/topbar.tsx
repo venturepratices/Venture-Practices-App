@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CalendarDays, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, Mail, SlidersHorizontal } from "lucide-react";
 
 import { signOut } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,15 @@ export function TopBar({
           render={<Link href="/settings/notifications" />}
         >
           <SlidersHorizontal className="size-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Gmail settings"
+          title="Connect Gmail"
+          render={<Link href="/settings/gmail" />}
+        >
+          <Mail className="size-4" />
         </Button>
         <Button
           variant="ghost"
