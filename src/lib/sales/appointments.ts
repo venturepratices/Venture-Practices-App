@@ -236,7 +236,7 @@ const withLine = (note: string | null, line: string) => (note ? `${note}\n${line
 async function recordMeetingEvent(
   tx: Prisma.TransactionClient,
   activityId: string,
-  action: Exclude<AppointmentEvent, "booked"> | "booked" | "rescheduled",
+  action: AppointmentEvent | "rescheduled",
   appt: AppointmentIntake,
   dealId: string | null,
   meta: Meta,

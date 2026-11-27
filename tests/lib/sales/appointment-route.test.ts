@@ -174,9 +174,7 @@ describe("appointment events: what it answers", () => {
 
   it("answers 400 with a clear message to a booking with no appointment id, and applies nothing", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { customData, ...rest } = BOOKING;
-    const { appointment_id: _id, ...custom } = customData;
-    const { status, body } = await answer(await route.POST(post({ ...rest, customData: custom }, HEADER)));
+    const { status, body } = await answer(await route.POST(post({ ...BOOKING, customData: { ...BOOKING.customData, appointment_id: undefined } }, HEADER)));
     expect(status).toBe(400);
     expect(String(body.error)).toMatch(/appointment_id/);
     expect(mocks.apply).not.toHaveBeenCalled();

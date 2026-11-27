@@ -93,8 +93,8 @@ describe("parseLeadIntake: a booking", () => {
   });
 
   it("reads the event from Custom Data as well as the top level", () => {
-    const { event: _event, ...rest } = BOOKED;
-    expect(appointment({ ...rest, customData: { ...BOOKED.customData, event: "appointment_booked" } }).event).toBe("booked");
+    const withoutTopLevelEvent = { ...BOOKED, event: undefined };
+    expect(appointment({ ...withoutTopLevelEvent, customData: { ...BOOKED.customData, event: "appointment_booked" } }).event).toBe("booked");
   });
 
   it("makes the end, the title, the host and the email optional", () => {
@@ -201,8 +201,7 @@ describe("parseLeadIntake: appointment events that cannot work are refused", () 
   it.each(["appointment_booked", "appointment_cancelled", "appointment_no_show", "appointment_completed"])(
     "%s with no appointment id",
     (event) => {
-      const { appointment_id: _id, ...custom } = BOOKED.customData;
-      expect(rejected({ ...BOOKED, event, customData: custom })).toMatch(/appointment_id/);
+      expect(rejected({ ...BOOKED, event, customData: { ...BOOKED.customData, appointment_id: undefined } })).toMatch(/appointment_id/);
     },
   );
 
@@ -217,8 +216,7 @@ describe("parseLeadIntake: appointment events that cannot work are refused", () 
     ["a date with no time", "2026-11-30"],
     ["an impossible date", "2026-02-30 10:00"],
   ])("a booking with %s as the start", (_label, start) => {
-    const { appointment_start: _start, ...custom } = BOOKED.customData;
-    const customData = start === undefined ? custom : { ...custom, appointment_start: start };
+    const customData = { ...BOOKED.customData, appointment_start: start };
     expect(rejected({ ...BOOKED, customData })).toMatch(/appointment_start/);
   });
 
