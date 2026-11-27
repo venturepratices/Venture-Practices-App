@@ -82,6 +82,9 @@ export const TERRITORY_HOLD_FIELD_KEY = "territory-hold-expiry";
 /** Key of the lead custom field that holds the practice's ZIP (the Inbox's "· ZIP {zip}" line). */
 export const PRACTICE_ZIP_FIELD_KEY = "practice-zip";
 
+/** `createdBy` on an activity the HighLevel link made on its own (a new lead's first call, a booked meeting), the way "rule:no-show" names a rule's. */
+export const WEBHOOK_ACTIVITY_CREATOR = "webhook:highlevel";
+
 /** Delivery pipelines hold deals that are already won, so the board lists only these kinds. */
 export const BOARD_PIPELINE_KINDS = ["SALES", "CONSULTING"] as const;
 

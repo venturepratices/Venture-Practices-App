@@ -1,7 +1,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { recordSalesAudit, type SalesRequestMeta, type SalesSystemActor } from "@/lib/sales/audit";
-import { PRACTICE_ZIP_FIELD_KEY, TITLE_MAX } from "@/lib/sales/constants";
+import { PRACTICE_ZIP_FIELD_KEY, TITLE_MAX, WEBHOOK_ACTIVITY_CREATOR } from "@/lib/sales/constants";
 import { emailKey, nameKey, organizationKeys, personKeys, phoneKey } from "@/lib/sales/contact-keys";
 import { normalizeFieldValue } from "@/lib/sales/custom-fields";
 import { activityDueAt } from "@/lib/sales/format";
@@ -25,8 +25,7 @@ import { dateInputValue } from "@/lib/utils";
 
 const WEBHOOK: SalesSystemActor = { system: "webhook" };
 
-/** `createdBy` on the first call, the way "rule:no-show" names a rule's. */
-const WEBHOOK_CREATOR = "webhook:highlevel";
+const WEBHOOK_CREATOR = WEBHOOK_ACTIVITY_CREATOR;
 const FIRST_CALL_SUBJECT = "Reach out within 1 business day";
 
 /** A runaway workflow (a loop, a replay) is stopped after this many webhook-made leads in this many minutes, or in one day. */
@@ -294,14 +293,14 @@ const LIMIT_MESSAGES: Record<IntakeLimit, string> = {
 
 /**
  * Tells every admin, in the app only, that the link hit a limit, at most once
- * an hour for each limit. Written straight to the table (the way the bot alerts
- * are), because Sales code never messages a shared channel. Best effort: it
- * never fails the request that raised it.
+ * an hour for each `alertKey`. Written straight to the table (the way the bot
+ * alerts are), because Sales code never messages a shared channel. Best
+ * effort: it never fails the request that raised it.
  */
-export async function alertAdminsOfIntakeLimit(limit: IntakeLimit, now: Date): Promise<void> {
+export async function alertAdminsOnce(alertKey: string, message: string, now: Date): Promise<void> {
   try {
     const recent = await prisma.notification.findFirst({
-      where: { type: "BOT_ALERT", entityType: "LeadLink", entityId: limit, createdAt: { gte: new Date(now.getTime() - 60 * 60_000) } },
+      where: { type: "BOT_ALERT", entityType: "LeadLink", entityId: alertKey, createdAt: { gte: new Date(now.getTime() - 60 * 60_000) } },
       select: { id: true },
     });
     if (recent) return;
@@ -312,13 +311,18 @@ export async function alertAdminsOfIntakeLimit(limit: IntakeLimit, now: Date): P
         recipientId: admin.id,
         type: "BOT_ALERT" as const,
         entityType: "LeadLink",
-        entityId: limit,
+        entityId: alertKey,
         entityLabel: "HighLevel lead link",
-        message: LIMIT_MESSAGES[limit],
+        message,
         linkPath: "/sales/leads",
       })),
     });
   } catch (error) {
     console.warn("Lead link alert could not be written:", error instanceof Error ? error.message : "unknown error");
   }
+}
+
+/** Tells every admin the link refused new leads (see `alertAdminsOnce`). */
+export async function alertAdminsOfIntakeLimit(limit: IntakeLimit, now: Date): Promise<void> {
+  await alertAdminsOnce(limit, LIMIT_MESSAGES[limit], now);
 }

@@ -6,12 +6,12 @@ import { isPrismaError } from "@/lib/prisma-errors";
 import { SALES_MEMBER_WHERE, type SalesActor } from "@/lib/sales/access";
 import type { SalesRequestMeta } from "@/lib/sales/audit";
 import { isBoardPipeline } from "@/lib/sales/board";
-import { BOARD_PIPELINE_KINDS, BULK_CONVERT_MAX, CONVERT_FIRST_CALL_SUBJECT } from "@/lib/sales/constants";
+import { BOARD_PIPELINE_KINDS, BULK_CONVERT_MAX, CONVERT_FIRST_CALL_SUBJECT, WEBHOOK_ACTIVITY_CREATOR } from "@/lib/sales/constants";
 import { checkContactRefs, contactRefSchema, createContacts, type ResolvedContacts } from "@/lib/sales/contact-write";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { moneySchema } from "@/lib/sales/deals";
 import { fail, type SalesFail } from "@/lib/sales/http";
-import { findLeadForEdit, LEAD_ARCHIVED, LEAD_JUST_CHANGED } from "@/lib/sales/lead-access";
+import { findLeadForEdit, LEAD_ARCHIVED, LEAD_JUST_CHANGED, LEAD_NOT_FOUND } from "@/lib/sales/lead-access";
 import { recordLeadAudit } from "@/lib/sales/lead-audit";
 import { checkStageMove } from "@/lib/sales/rules";
 import { dateInputValue, endOfDay } from "@/lib/utils";
@@ -160,7 +160,7 @@ const CONVERT_LEAD_SELECT = {
   person: { select: { id: true, name: true } },
 } satisfies Prisma.SalesLeadSelect;
 
-type ConvertLeadResult = { ok: true; deal: { id: string; pipelineKey: string; pipelineName: string } } | SalesFail;
+export type ConvertLeadResult = { ok: true; deal: { id: string; pipelineKey: string; pipelineName: string } } | SalesFail;
 
 /**
  * Converts one open lead into a deal owned by the lead owner, with the lead's
@@ -188,16 +188,54 @@ export async function convertLead(
   }
 }
 
+/**
+ * The same convert for the HighLevel link (a booking from someone with an open
+ * lead), run as the webhook inside the caller's transaction, so the lead, its
+ * deal and the meeting added after commit or roll back together. There is no
+ * signed-in person: no one's visibility or edit rights are checked, the deal
+ * (and its history) say the webhook made it, and a lead with neither a person
+ * nor an organization is refused (nobody is there to pick one). Everything
+ * else is `convertLead`'s: the lead's owner, title, source and contacts carry
+ * over, and its open activities and notes move to the deal.
+ */
+export async function convertLeadInTransaction(
+  tx: Prisma.TransactionClient,
+  actor: WebhookActor,
+  leadId: string,
+  input: ConvertLeadInput,
+  meta: Meta,
+  now: Date,
+): Promise<ConvertLeadResult> {
+  return retryIfRaced(() => attemptConvert(tx, actor, leadId, input, meta, now));
+}
+
+/** The HighLevel link, as history names it (see audit.ts). */
+type WebhookActor = { system: "webhook" };
+
+/** Who a lead is converted for: a signed-in person or bot, or the HighLevel link. */
+type ConvertActor = SalesActor | WebhookActor;
+
+/** The open lead the link was pointed at, for a convert: not deleted, whoever owns it. 404 when there is none. */
+async function findLeadForWebhook(
+  tx: Prisma.TransactionClient,
+  leadId: string,
+): Promise<{ ok: true; lead: Prisma.SalesLeadGetPayload<{ select: typeof CONVERT_LEAD_SELECT }> } | SalesFail> {
+  const lead = await tx.salesLead.findFirst({ where: { id: leadId, archivedAt: null }, select: CONVERT_LEAD_SELECT });
+  return lead ? { ok: true, lead } : fail(404, LEAD_NOT_FOUND);
+}
+
 /** One try at a convert: every check on a fresh read, then the guarded status write, the deal, the moves and the history. */
 async function attemptConvert(
   tx: Prisma.TransactionClient,
-  actor: SalesActor,
+  actor: ConvertActor,
   leadId: string,
   input: ConvertLeadInput,
   meta: Meta,
   now: Date,
 ): Promise<ConvertLeadResult | typeof RACED> {
-  const found = await findLeadForEdit(tx, actor, leadId, CONVERT_LEAD_SELECT);
+  // The link has no visibility rules to apply: it converts the open lead it was pointed at.
+  const found =
+    "system" in actor ? await findLeadForWebhook(tx, leadId) : await findLeadForEdit(tx, actor, leadId, CONVERT_LEAD_SELECT);
   if (!found.ok) return found;
   const lead = found.lead;
   if (lead.status === "CONVERTED") return fail(409, ALREADY_CONVERTED);
@@ -218,9 +256,10 @@ async function attemptConvert(
   const contactInput = hasOwnContacts
     ? { organization: null, person: null }
     : { organization: input.organization ?? null, person: input.person ?? null };
-  if (!hasOwnContacts && !contactInput.organization && !contactInput.person) return fail(400, NEED_CONTACT);
+  // The link can pick no one, so a lead with neither is refused for it.
+  if (!hasOwnContacts && ("system" in actor || (!contactInput.organization && !contactInput.person))) return fail(400, NEED_CONTACT);
   let picked: ResolvedContacts | null = null;
-  if (!hasOwnContacts) {
+  if (!hasOwnContacts && !("system" in actor)) {
     const checked = await checkContactRefs(tx, actor, contactInput);
     if (!checked.ok) return checked;
     picked = checked.picked;
@@ -238,7 +277,8 @@ async function attemptConvert(
   });
   if (guarded.count === 0) return RACED;
 
-  const contacts: ResolvedContacts = picked
+  // `picked` is only ever set for a person (the link picks no one, see above).
+  const contacts: ResolvedContacts = picked && !("system" in actor)
     ? await createContacts(tx, actor, contactInput, picked, lead.ownerId, meta)
     : { organization: lead.organization, person: lead.person };
 
@@ -275,6 +315,7 @@ async function attemptConvert(
   }
 
   // A deal always has a next step: with none moved, the owner gets a call today.
+  const createdBy = "system" in actor ? WEBHOOK_ACTIVITY_CREATOR : actor.userId;
   let firstCall: { id: string; dueAt: Date } | null = null;
   if (movedActivityIds.length === 0) {
     const dueAt = endOfDay(dateInputValue(now));
@@ -287,7 +328,7 @@ async function attemptConvert(
         ownerId: lead.ownerId,
         dealId: deal.id,
         personId: contacts.person?.id ?? null,
-        createdBy: actor.userId,
+        createdBy,
       },
       select: { id: true },
     });
@@ -314,7 +355,7 @@ async function attemptConvert(
           subject: CONVERT_FIRST_CALL_SUBJECT,
           dueAt: firstCall.dueAt.toISOString(),
           hasTime: false,
-          createdBy: actor.userId,
+          createdBy,
         },
       },
       meta,
