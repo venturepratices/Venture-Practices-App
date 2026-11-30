@@ -1,7 +1,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { recordSalesAudit, type SalesRequestMeta, type SalesSystemActor } from "@/lib/sales/audit";
-import { PRACTICE_ZIP_FIELD_KEY, TITLE_MAX } from "@/lib/sales/constants";
+import { PRACTICE_ZIP_FIELD_KEY, TITLE_MAX, WEBHOOK_ACTIVITY_CREATOR } from "@/lib/sales/constants";
 import { emailKey, nameKey, organizationKeys, personKeys, phoneKey } from "@/lib/sales/contact-keys";
 import { normalizeFieldValue } from "@/lib/sales/custom-fields";
 import { activityDueAt } from "@/lib/sales/format";
@@ -25,8 +25,7 @@ import { dateInputValue } from "@/lib/utils";
 
 const WEBHOOK: SalesSystemActor = { system: "webhook" };
 
-/** `createdBy` on the first call, the way "rule:no-show" names a rule's. */
-const WEBHOOK_CREATOR = "webhook:highlevel";
+const WEBHOOK_CREATOR = WEBHOOK_ACTIVITY_CREATOR;
 const FIRST_CALL_SUBJECT = "Reach out within 1 business day";
 
 /** A runaway workflow (a loop, a replay) is stopped after this many webhook-made leads in this many minutes, or in one day. */
@@ -161,83 +160,107 @@ async function makePerson(
 }
 
 /**
- * Makes the lead for one HighLevel opt-in, or finds the open one it repeats.
- * A repeat writes nothing (apart from remembering HighLevel's contact id on an
- * open lead that had none) and does not use up anyone's turn in the rotation.
+ * Takes a Postgres advisory lock on each name, in the order given (callers
+ * sort them), for the rest of the transaction. Two requests for the same
+ * identity then take turns instead of both finding nothing and both writing.
  */
-export async function createLeadFromIntake(intake: LeadIntake, meta: Meta, now: Date): Promise<IntakeResult> {
+export async function lockNamesInTransaction(tx: Prisma.TransactionClient, names: string[]): Promise<void> {
+  for (const name of names) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${name}, 0))`;
+  }
+}
+
+/** The lock names one contact's requests take, sorted. See `lockNamesInTransaction`. */
+export function contactLockNames(intake: LeadIntake): string[] {
+  return lockNames(intake, emailKey(intake.email), phoneKey(intake.phone));
+}
+
+/**
+ * The lead for one HighLevel opt-in, made or found, inside a transaction that
+ * already holds the contact's locks (`contactLockNames`). Finds the open lead a
+ * repeat belongs to; otherwise makes the practice, the person, the lead, its
+ * ZIP and its first call. A repeat writes nothing (apart from remembering
+ * HighLevel's contact id on an open lead that had none) and does not use up
+ * anyone's turn in the rotation.
+ */
+export async function findOrMakeLead(tx: Prisma.TransactionClient, intake: LeadIntake, meta: Meta, now: Date): Promise<IntakeResult> {
   const email = emailKey(intake.email);
   const phone = phoneKey(intake.phone);
 
+  const open = await findOpenLead(tx, intake, email, phone);
+  if (open) {
+    if (intake.ghlContactId && open.ghlContactId === null) {
+      await tx.salesLead.update({ where: { id: open.id }, data: { ghlContactId: intake.ghlContactId } });
+    }
+    return { created: false, leadId: open.id };
+  }
+
+  // The lead is new: from here on everything writes, starting with the owner's turn.
+  const ownerId = await assignLeadOwner(tx);
+  const found = await findPerson(tx, email, phone);
+
+  const organization = intake.practiceName
+    ? await findOrMakeOrganization(tx, { ...intake, practiceName: intake.practiceName }, ownerId, meta)
+    : (found?.organization ?? null);
+  const person = found ?? (intake.personName ? await makePerson(tx, { ...intake, personName: intake.personName }, organization?.id ?? null, ownerId, meta) : null);
+
+  const fields = {
+    title: (organization?.name ?? person?.name ?? "").slice(0, TITLE_MAX),
+    ownerId,
+    source: leadSourceFor(intake.formType),
+    organizationId: organization?.id ?? null,
+    personId: person?.id ?? null,
+  };
+  const lead = await tx.salesLead.create({ data: { ...fields, ghlContactId: intake.ghlContactId }, select: { id: true } });
+  await recordLeadAudit(tx, WEBHOOK, lead.id, { action: "created", after: fields }, meta);
+
+  // The ZIP lives in the Practice ZIP lead field; with that field gone it is left out rather than losing the lead.
+  if (intake.practiceZip) {
+    const field = await tx.salesCustomField.findFirst({
+      where: { key: PRACTICE_ZIP_FIELD_KEY, entity: "LEAD", archivedAt: null },
+      select: LEAD_FIELD_SELECT,
+    });
+    const zip = field ? normalizeFieldValue(field, intake.practiceZip) : null;
+    if (field && zip?.ok && zip.value !== null) await writeLeadField(tx, WEBHOOK, lead.id, field, null, zip.value, meta);
+  }
+
+  const dueAt = activityDueAt(nextBusinessDay(dateInputValue(now)), null);
+  const activity = await tx.salesActivity.create({
+    data: {
+      type: "CALL",
+      subject: FIRST_CALL_SUBJECT,
+      dueAt,
+      hasTime: false,
+      ownerId,
+      leadId: lead.id,
+      personId: person?.id ?? null,
+      createdBy: WEBHOOK_CREATOR,
+    },
+    select: { id: true },
+  });
+  await recordLeadAudit(
+    tx,
+    WEBHOOK,
+    lead.id,
+    {
+      action: "activity_added",
+      after: { activityId: activity.id, type: "CALL", subject: FIRST_CALL_SUBJECT, dueAt: dueAt.toISOString(), hasTime: false, createdBy: WEBHOOK_CREATOR },
+    },
+    meta,
+  );
+
+  return { created: true, leadId: lead.id, ownerId, title: fields.title };
+}
+
+/**
+ * Makes the lead for one HighLevel opt-in, or finds the open one it repeats
+ * (see `findOrMakeLead`), in one transaction that first takes the contact's locks.
+ */
+export async function createLeadFromIntake(intake: LeadIntake, meta: Meta, now: Date): Promise<IntakeResult> {
   return prisma.$transaction(
     async (tx): Promise<IntakeResult> => {
-      for (const name of lockNames(intake, email, phone)) {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${name}, 0))`;
-      }
-
-      const open = await findOpenLead(tx, intake, email, phone);
-      if (open) {
-        if (intake.ghlContactId && open.ghlContactId === null) {
-          await tx.salesLead.update({ where: { id: open.id }, data: { ghlContactId: intake.ghlContactId } });
-        }
-        return { created: false, leadId: open.id };
-      }
-
-      // The lead is new: from here on everything writes, starting with the owner's turn.
-      const ownerId = await assignLeadOwner(tx);
-      const found = await findPerson(tx, email, phone);
-
-      const organization = intake.practiceName
-        ? await findOrMakeOrganization(tx, { ...intake, practiceName: intake.practiceName }, ownerId, meta)
-        : (found?.organization ?? null);
-      const person = found ?? (intake.personName ? await makePerson(tx, { ...intake, personName: intake.personName }, organization?.id ?? null, ownerId, meta) : null);
-
-      const fields = {
-        title: (organization?.name ?? person?.name ?? "").slice(0, TITLE_MAX),
-        ownerId,
-        source: leadSourceFor(intake.formType),
-        organizationId: organization?.id ?? null,
-        personId: person?.id ?? null,
-      };
-      const lead = await tx.salesLead.create({ data: { ...fields, ghlContactId: intake.ghlContactId }, select: { id: true } });
-      await recordLeadAudit(tx, WEBHOOK, lead.id, { action: "created", after: fields }, meta);
-
-      // The ZIP lives in the Practice ZIP lead field; with that field gone it is left out rather than losing the lead.
-      if (intake.practiceZip) {
-        const field = await tx.salesCustomField.findFirst({
-          where: { key: PRACTICE_ZIP_FIELD_KEY, entity: "LEAD", archivedAt: null },
-          select: LEAD_FIELD_SELECT,
-        });
-        const zip = field ? normalizeFieldValue(field, intake.practiceZip) : null;
-        if (field && zip?.ok && zip.value !== null) await writeLeadField(tx, WEBHOOK, lead.id, field, null, zip.value, meta);
-      }
-
-      const dueAt = activityDueAt(nextBusinessDay(dateInputValue(now)), null);
-      const activity = await tx.salesActivity.create({
-        data: {
-          type: "CALL",
-          subject: FIRST_CALL_SUBJECT,
-          dueAt,
-          hasTime: false,
-          ownerId,
-          leadId: lead.id,
-          personId: person?.id ?? null,
-          createdBy: WEBHOOK_CREATOR,
-        },
-        select: { id: true },
-      });
-      await recordLeadAudit(
-        tx,
-        WEBHOOK,
-        lead.id,
-        {
-          action: "activity_added",
-          after: { activityId: activity.id, type: "CALL", subject: FIRST_CALL_SUBJECT, dueAt: dueAt.toISOString(), hasTime: false, createdBy: WEBHOOK_CREATOR },
-        },
-        meta,
-      );
-
-      return { created: true, leadId: lead.id, ownerId, title: fields.title };
+      await lockNamesInTransaction(tx, contactLockNames(intake));
+      return findOrMakeLead(tx, intake, meta, now);
     },
     // A request queued behind another for the same contact waits inside this limit, so it is generous.
     { timeout: 20_000 },
@@ -270,14 +293,14 @@ const LIMIT_MESSAGES: Record<IntakeLimit, string> = {
 
 /**
  * Tells every admin, in the app only, that the link hit a limit, at most once
- * an hour for each limit. Written straight to the table (the way the bot alerts
- * are), because Sales code never messages a shared channel. Best effort: it
- * never fails the request that raised it.
+ * an hour for each `alertKey`. Written straight to the table (the way the bot
+ * alerts are), because Sales code never messages a shared channel. Best
+ * effort: it never fails the request that raised it.
  */
-export async function alertAdminsOfIntakeLimit(limit: IntakeLimit, now: Date): Promise<void> {
+export async function alertAdminsOnce(alertKey: string, message: string, now: Date): Promise<void> {
   try {
     const recent = await prisma.notification.findFirst({
-      where: { type: "BOT_ALERT", entityType: "LeadLink", entityId: limit, createdAt: { gte: new Date(now.getTime() - 60 * 60_000) } },
+      where: { type: "BOT_ALERT", entityType: "LeadLink", entityId: alertKey, createdAt: { gte: new Date(now.getTime() - 60 * 60_000) } },
       select: { id: true },
     });
     if (recent) return;
@@ -288,13 +311,18 @@ export async function alertAdminsOfIntakeLimit(limit: IntakeLimit, now: Date): P
         recipientId: admin.id,
         type: "BOT_ALERT" as const,
         entityType: "LeadLink",
-        entityId: limit,
+        entityId: alertKey,
         entityLabel: "HighLevel lead link",
-        message: LIMIT_MESSAGES[limit],
+        message,
         linkPath: "/sales/leads",
       })),
     });
   } catch (error) {
     console.warn("Lead link alert could not be written:", error instanceof Error ? error.message : "unknown error");
   }
+}
+
+/** Tells every admin the link refused new leads (see `alertAdminsOnce`). */
+export async function alertAdminsOfIntakeLimit(limit: IntakeLimit, now: Date): Promise<void> {
+  await alertAdminsOnce(limit, LIMIT_MESSAGES[limit], now);
 }

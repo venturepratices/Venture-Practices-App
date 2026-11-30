@@ -1,20 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The HighLevel lead webhook route (spec 9.1): who may call it, what it answers
-// for each kind of request, and that a lead is only made for a caller with the
-// shared secret. The lead-making itself is covered in lead-intake.test.ts, so
-// it is mocked here. Nothing reaches a real database.
+// for each kind of request, and that a lead is only made (or an appointment
+// event applied) for a caller with the shared secret. The lead-making is
+// covered in lead-intake.test.ts and the appointment events in
+// appointments.test.ts, so both are mocked here. Nothing reaches a real database.
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   limitHit: vi.fn(),
   alertAdmins: vi.fn(),
+  apply: vi.fn(),
+  appointmentLimitHit: vi.fn(),
+  alertAdminsOfAppointmentLimit: vi.fn(),
 }));
 
 vi.mock("@/lib/sales/lead-intake", () => ({
   createLeadFromIntake: mocks.create,
   intakeLimitHit: mocks.limitHit,
   alertAdminsOfIntakeLimit: mocks.alertAdmins,
+}));
+vi.mock("@/lib/sales/appointments", () => ({
+  applyAppointment: mocks.apply,
+  appointmentLimitHit: mocks.appointmentLimitHit,
+  alertAdminsOfAppointmentLimit: mocks.alertAdminsOfAppointmentLimit,
 }));
 
 import * as route from "@/app/api/webhooks/leads/intake/route";
@@ -59,6 +68,9 @@ beforeEach(() => {
   mocks.limitHit.mockResolvedValue(null);
   mocks.alertAdmins.mockResolvedValue(undefined);
   mocks.create.mockResolvedValue({ created: true, leadId: "lead-1", ownerId: "owner-1", title: "Oak Creek Dental" });
+  mocks.appointmentLimitHit.mockResolvedValue(null);
+  mocks.alertAdminsOfAppointmentLimit.mockResolvedValue(undefined);
+  mocks.apply.mockResolvedValue({ outcome: "booked", activityId: "meeting-1", dealId: "deal-1" });
 });
 
 afterEach(() => {

@@ -90,15 +90,24 @@ function activityLine(p: Payload, verb: string): string {
   return `${activityTypeLabel(p)} ${verb}${subject ? `: ${subject}` : ""}`;
 }
 
+/** " (Nov 6)" for the activity's stored due time, "" when there is none or it does not read. */
+function dueSuffix(p: Payload): string {
+  const dueAt = str(p, "dueAt");
+  return dueAt && !Number.isNaN(Date.parse(dueAt)) ? ` (${formatDate(dueAt, { month: "short", day: "numeric" })})` : "";
+}
+
 /** "Call scheduled: First call (Nov 6)", or "Call added by the No Show rule: ..." for a rule's activity. */
 function activityAddedLine(p: Payload): string {
   const createdBy = str(p, "createdBy");
   const rule = createdBy?.startsWith("rule:") ? (RULE_NAMES[createdBy] ?? "a rule") : null;
   const subject = str(p, "subject");
-  const dueAt = str(p, "dueAt");
-  const due = dueAt && !Number.isNaN(Date.parse(dueAt)) ? formatDate(dueAt, { month: "short", day: "numeric" }) : null;
   const head = rule ? `${activityTypeLabel(p)} added by ${rule}` : `${activityTypeLabel(p)} scheduled`;
-  return `${head}${subject ? `: ${subject}` : ""}${due ? ` (${due})` : ""}`;
+  return `${head}${subject ? `: ${subject}` : ""}${dueSuffix(p)}`;
+}
+
+/** "Meeting rescheduled: Demo with Ben S. (Dec 3)": a HighLevel event moved the meeting. */
+function activityRescheduledLine(p: Payload): string {
+  return `${activityLine(p, "rescheduled")}${dueSuffix(p)}`;
 }
 
 /** "Expected close set to Nov 30" for a stored "YYYY-MM-DD" day, "Expected close cleared" for null. */
@@ -285,6 +294,10 @@ export function describeAuditRow(
       return { icon: "activity", text: activityLine(after, "reopened") };
     case "activity_missed":
       return { icon: "missed", text: activityLine(after, "missed") };
+    case "activity_cancelled":
+      return { icon: "missed", text: activityLine(after, "cancelled") };
+    case "activity_rescheduled":
+      return { icon: "activity", text: activityRescheduledLine(after) };
     case "activity_removed":
       return { icon: "activity", text: activityLine(before, "removed") };
     case "note_added":

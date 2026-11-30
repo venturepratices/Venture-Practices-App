@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { alertAdminsOfAppointmentLimit, applyAppointment, appointmentLimitHit } from "@/lib/sales/appointments";
 import { requestMeta } from "@/lib/sales/audit";
 import { alertAdminsOfIntakeLimit, createLeadFromIntake, intakeLimitHit } from "@/lib/sales/lead-intake";
 import { intakeSecret, parseLeadIntake } from "@/lib/sales/lead-intake-payload";
@@ -21,6 +22,15 @@ const reply = (body: Record<string, unknown>, status = 200) => NextResponse.json
  * message goes anywhere (Sales code never messages a shared channel), so the
  * team's text alert stays a HighLevel workflow of its own.
  *
+ * The same address takes HighLevel's appointment events too (`event` is
+ * appointment_booked, appointment_cancelled, appointment_no_show or
+ * appointment_completed): the person lands on a New Mover Mail deal at Demo
+ * Scheduled with a meeting for the host, or that meeting is cancelled, marked a
+ * no-show or ticked done (src/lib/sales/appointments.ts). They have their own
+ * limit, apart from the leads', and a payload that can never work (no
+ * appointment id, no usable start time) is answered 400, where the old events
+ * answer such a payload 200.
+ *
  * The caller proves itself with the shared secret in WEBHOOK_INBOUND_SECRET,
  * sent as the `x-shared-secret` header (or, only for a workflow that cannot set
  * a header, as `customData.secret` in the body). WEBHOOK_INBOUND_SECRET_NEXT is
@@ -30,10 +40,13 @@ const reply = (body: Record<string, unknown>, status = 200) => NextResponse.json
  * beyond the lead's own fields.
  *
  * Answers: 401 wrong or missing secret; 413 and 400 for a body that is too
- * large or not JSON; 429 when the link has made too many leads too fast (and
- * the admins are told); 200 `{ lead_id, created }` for a lead made or found,
- * `{ ignored }` for a text reply, and `{ error }` for a payload that can never
- * work (the spec keeps those at 200 so HighLevel does not retry them).
+ * large or not JSON; 429 when the link has made too many leads (or, for an
+ * appointment event, too many appointment changes) too fast, and the admins are
+ * told; 200 `{ lead_id, created }` for a lead made or found, `{ appointment,
+ * meeting_id, deal_id }` for an appointment event applied, `{ ignored }` for a
+ * text reply or an event for an appointment the app has never seen, and `{ error }`
+ * for a lead payload that can never work (the spec keeps those at 200 so
+ * HighLevel does not retry them).
  * Anything unexpected throws, so the platform answers 500, Sentry records it,
  * and HighLevel retries; a retry is safe because a repeat of a lead makes
  * nothing new.
@@ -65,13 +78,29 @@ export async function POST(request: Request) {
   if (body === undefined) return reply({ error: "The request body is not valid JSON." }, 400);
 
   const now = new Date();
+  const parsed = parseLeadIntake(body);
+
+  if (parsed.kind === "rejected") {
+    console.warn("[lead-intake] refused an appointment payload:", parsed.error);
+    return reply({ error: parsed.error }, 400);
+  }
+  if (parsed.kind === "appointment") {
+    const appointmentLimit = await appointmentLimitHit(now);
+    if (appointmentLimit) {
+      await alertAdminsOfAppointmentLimit(appointmentLimit, now);
+      return reply({ error: "Too many appointment events too fast. Try again in a few minutes." }, 429);
+    }
+    const result = await applyAppointment(parsed.appointment, requestMeta(request), now);
+    if (result.outcome === "ignored") return reply({ ignored: true, reason: result.reason });
+    return reply({ appointment: result.outcome, meeting_id: result.activityId, deal_id: result.dealId });
+  }
+
   const limit = await intakeLimitHit(now);
   if (limit) {
     await alertAdminsOfIntakeLimit(limit, now);
     return reply({ error: "Too many leads too fast. Try again in a few minutes." }, 429);
   }
 
-  const parsed = parseLeadIntake(body);
   if (parsed.kind === "ignored") return reply({ ignored: true, reason: parsed.reason });
   if (parsed.kind === "invalid") {
     console.warn("[lead-intake] refused a payload:", parsed.error);
