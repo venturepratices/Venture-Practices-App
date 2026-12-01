@@ -33,6 +33,7 @@ import type {
   StageRottingInput,
   UpdateSettingsInput,
 } from "@/lib/sales/settings";
+import type { HistoryAnswer, HistoryResume } from "@/lib/sales/pipedrive/history-types";
 import type { PullAnswer, PullRunView } from "@/lib/sales/pipedrive/file-pull-view";
 import type { UserMatch } from "@/lib/sales/pipedrive/import-decide";
 import type { ImportStatus, SavedCheck } from "@/lib/sales/pipedrive/import-view-model";
@@ -387,6 +388,11 @@ export function continueImportRequest(
 /** Admin: check the latest real copy against Pipedrive and save the report. */
 export function checkImportRequest(): Promise<ApiResult<SavedCheck>> {
   return send("POST", "/api/sales/import/check", {});
+}
+
+/** Admin: the emails-and-calls pull. "count" reads one page per list and writes nothing; "pull" stores one chunk. */
+export function pipedriveHistoryRequest(body: { mode: "count" } | { mode: "pull"; resume: HistoryResume | null }): Promise<ApiResult<HistoryAnswer>> {
+  return send("POST", "/api/sales/import/history", body);
 }
 
 /** Admin: where the copy stands. Never calls Pipedrive. */

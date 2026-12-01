@@ -1986,11 +1986,12 @@ model SalesOrganization {
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
 
-  people SalesPerson[]
-  leads  SalesLead[]
-  deals  SalesDeal[]
-  notes  SalesNote[]
-  files  SalesFile[]
+  people  SalesPerson[]
+  leads   SalesLead[]
+  deals   SalesDeal[]
+  notes   SalesNote[]
+  files   SalesFile[]
+  history SalesHistoryEntry[]
 
   @@index([ownerId])
   @@index([archivedAt, name])
@@ -2028,6 +2029,7 @@ model SalesPerson {
   activities SalesActivity[]
   notes      SalesNote[]
   files      SalesFile[]
+  history    SalesHistoryEntry[]
 
   @@index([organizationId])
   @@index([ownerId])
@@ -2064,6 +2066,7 @@ model SalesLead {
   notes        SalesNote[]
   files        SalesFile[]
   customValues SalesCustomFieldValue[]
+  history      SalesHistoryEntry[]
 
   @@index([status, createdAt])
   @@index([ownerId, status, createdAt])
@@ -2108,6 +2111,7 @@ model SalesDeal {
   notes             SalesNote[]
   files             SalesFile[]
   customValues      SalesCustomFieldValue[]
+  history           SalesHistoryEntry[]
 
   @@index([pipelineId, status, stageId])
   @@index([pipelineId, status, updatedAt])
@@ -2214,6 +2218,53 @@ model SalesFile {
   @@index([personId])
   @@index([organizationId])
   @@index([uploadedById, createdAt])
+}
+
+enum SalesHistoryKind {
+  EMAIL
+  CALL
+  NOTE
+  ACTIVITY_NOTE
+}
+
+enum SalesHistoryDirection {
+  INBOUND
+  OUTBOUND
+  INTERNAL
+}
+
+// Read-only history copied from Pipedrive before it was switched off: emails
+// and call logs (notes and activity notes already have their own tables).
+// Never edited in the app. `pipedriveId` is prefixed with the kind
+// ("email:123", "call:abc") and unique, so a repeat pull never doubles a row.
+model SalesHistoryEntry {
+  id             String                @id @default(cuid())
+  kind           SalesHistoryKind
+  occurredAt     DateTime
+  direction      SalesHistoryDirection
+  title          String
+  // Plain text, never HTML.
+  body           String
+  fromName       String?
+  fromEmail      String?
+  toNames        String[]
+  pipedriveId    String                @unique
+  source         String                @default("pipedrive")
+  personId       String?
+  person         SalesPerson?          @relation(fields: [personId], references: [id], onDelete: Restrict)
+  dealId         String?
+  deal           SalesDeal?            @relation(fields: [dealId], references: [id], onDelete: Restrict)
+  leadId         String?
+  lead           SalesLead?            @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  organizationId String?
+  organization   SalesOrganization?    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@index([personId, occurredAt(sort: Desc)])
+  @@index([dealId, occurredAt(sort: Desc)])
+  @@index([leadId])
+  @@index([organizationId])
 }
 
 // One run of the Pipedrive person/organization file pull: its place in the file list,

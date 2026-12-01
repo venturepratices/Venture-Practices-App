@@ -386,9 +386,9 @@ describe("read-only by construction", () => {
     }
   });
 
-  it("exposes only pages, pageBatches and download", () => {
+  it("exposes only pages, pageBatches, download and getOne (all GET-only)", () => {
     const { client } = makeClient([json({})]);
-    expect(Object.keys(client).sort()).toEqual(["download", "pageBatches", "pages"]);
+    expect(Object.keys(client).sort()).toEqual(["download", "getOne", "pageBatches", "pages"]);
   });
 });
 
