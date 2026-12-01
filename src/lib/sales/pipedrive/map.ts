@@ -519,8 +519,28 @@ const BLOCK_TAGS = "p|div|h[1-6]|li|tr|blockquote|pre";
 /** A mark for "start a new line here unless one just started". Control characters were removed first, so none can be real. */
 const SOFT_BREAK = "\u0001";
 
+/** An anchor and its inner text. The inner text stops at the next "<a", so an anchor that is never closed cannot make every later one rescan the rest of the text. */
+const ANCHOR = /<a\b([^<>]*)>((?:(?!<a\b|<\/a\s*>)[\s\S])*)<\/a\s*>/gi;
+const ENTITY_RE = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,9}));/g;
+
+/** A link as text so the URL survives: just the URL when the visible text is the URL, else "text (url)". */
+function anchorToText(_whole: string, attrs: string, inner: string): string {
+  // Inner stays encoded here: the entity decode at the end handles it once.
+  const label = inner.replace(/<\/?[a-zA-Z][^<>]*>/g, "");
+  const m = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attrs);
+  const href = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+  const dec = (s: string) => s.replace(ENTITY_RE, decodeEntity).replace(/\s+/g, " ").trim();
+  const hrefText = dec(href);
+  const labelText = dec(label);
+  if (hrefText === "" || hrefText.startsWith("#") || /^javascript:/i.test(hrefText)) return label;
+  const norm = (s: string) => s.replace(/\/+$/, "").toLowerCase();
+  if (labelText === "" || norm(labelText) === norm(hrefText)) return href;
+  return `${label} (${href})`;
+}
+
 /**
- * HTML as plain text. Scripts, styles and comments go with their contents, every
+ * HTML as plain text. Links keep their URL ("text (url)", or just the URL when
+ * the text already is it). Scripts, styles and comments go with their contents, every
  * other tag goes, `<br>`, paragraphs and list items keep their line breaks, and
  * the common entities are decoded. Entities are decoded last and once, so an
  * encoded tag ("&lt;script&gt;") stays as the text it spells and nothing is
@@ -537,6 +557,7 @@ export function htmlToPlainText(html: string | null | undefined): { text: string
     .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
     .replace(/<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, "")
     // A tag body may not hold "<", so a "<a" with no ">" stops at the next "<" instead of every one rescanning the rest of the text.
+    .replace(ANCHOR, anchorToText)
     .replace(/<br\b[^<>]*>/gi, "\n")
     .replace(new RegExp(`<(?:${BLOCK_TAGS})\\b[^<>]*>`, "gi"), SOFT_BREAK)
     .replace(new RegExp(`</(?:${BLOCK_TAGS})\\s*>`, "gi"), "\n")
