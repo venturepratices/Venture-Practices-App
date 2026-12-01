@@ -247,6 +247,8 @@ const CONTACT_PANEL: PersonPanelData = {
     owner: MEMBERS[0],
     createdAt: "2026-11-02T15:00:00.000Z",
   },
+  notes: [],
+  noteCount: 0,
   deals: [
     { id: "d1", title: "Oak Creek Dental", status: "OPEN", stageName: "Demo Booked", valueCents: 1440000 },
   ],
