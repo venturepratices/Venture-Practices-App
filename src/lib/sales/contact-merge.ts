@@ -49,9 +49,10 @@ const MERGE_TRANSACTION = { timeout: 30_000, maxWait: 5_000 };
  * one needs its own entry in the repoint tables below.
  */
 export const MERGE_REPOINTS = {
-  person: ["salesActivity.personId", "salesDeal.personId", "salesLead.personId", "salesNote.personId"],
+  person: ["salesActivity.personId", "salesDeal.personId", "salesFile.personId", "salesLead.personId", "salesNote.personId"],
   organization: [
     "salesDeal.organizationId",
+    "salesFile.organizationId",
     "salesLead.organizationId",
     "salesNote.organizationId",
     "salesPerson.organizationId",
@@ -212,6 +213,7 @@ type Repoint = (tx: Prisma.TransactionClient, from: string, to: string) => Promi
 const PERSON_REPOINTS: Record<(typeof MERGE_REPOINTS.person)[number], Repoint> = {
   "salesActivity.personId": (tx, from, to) => tx.salesActivity.updateMany({ where: { personId: from }, data: { personId: to } }),
   "salesDeal.personId": (tx, from, to) => tx.salesDeal.updateMany({ where: { personId: from }, data: { personId: to } }),
+  "salesFile.personId": (tx, from, to) => tx.salesFile.updateMany({ where: { personId: from }, data: { personId: to } }),
   "salesLead.personId": (tx, from, to) => tx.salesLead.updateMany({ where: { personId: from }, data: { personId: to } }),
   "salesNote.personId": (tx, from, to) => tx.salesNote.updateMany({ where: { personId: from }, data: { personId: to } }),
 };
@@ -219,6 +221,8 @@ const PERSON_REPOINTS: Record<(typeof MERGE_REPOINTS.person)[number], Repoint> =
 const ORGANIZATION_REPOINTS: Record<(typeof MERGE_REPOINTS.organization)[number], Repoint> = {
   "salesDeal.organizationId": (tx, from, to) =>
     tx.salesDeal.updateMany({ where: { organizationId: from }, data: { organizationId: to } }),
+  "salesFile.organizationId": (tx, from, to) =>
+    tx.salesFile.updateMany({ where: { organizationId: from }, data: { organizationId: to } }),
   "salesLead.organizationId": (tx, from, to) =>
     tx.salesLead.updateMany({ where: { organizationId: from }, data: { organizationId: to } }),
   "salesNote.organizationId": (tx, from, to) =>

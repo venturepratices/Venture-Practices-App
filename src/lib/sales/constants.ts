@@ -60,6 +60,12 @@ export const FILE_BYTES_PER_PERSON_DAY = 100 * 1024 * 1024;
 export const FILE_NAME_MAX = 200;
 /** Every Sales file's pathname in the store starts with this; downloads refuse anything else. */
 export const FILE_PATH_PREFIX = "sales-files/";
+/**
+ * Largest file the one-time Pipedrive file pull copies. It runs on the server (no browser upload body
+ * to fit under Vercel's 4 MB limit), so it takes more than FILE_MAX_BYTES. A file over it is NOT
+ * silently dropped: it is named in the pull's report so the team can fetch it by hand.
+ */
+export const PIPEDRIVE_PULL_FILE_MAX_BYTES = 25 * 1024 * 1024;
 
 /** Days an open deal can sit in a stage before it rots (amber card). */
 export const DEFAULT_ROTTING_DAYS = 14;

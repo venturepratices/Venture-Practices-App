@@ -101,6 +101,7 @@ const db = {
   salesDeal: linkedDelegate(() => state.deals),
   salesLead: linkedDelegate(() => state.leads),
   salesNote: linkedDelegate(() => state.notes),
+  salesFile: linkedDelegate(() => []),
   salesActivity: linkedDelegate(() => state.activities),
   salesAuditLog: {
     create: vi.fn(async (args: { data: Row }) => args.data),
@@ -187,6 +188,7 @@ const writes = () => [
   ...db.salesDeal.updateMany.mock.calls,
   ...db.salesLead.updateMany.mock.calls,
   ...db.salesNote.updateMany.mock.calls,
+  ...db.salesFile.updateMany.mock.calls,
   ...db.salesActivity.updateMany.mock.calls,
   ...db.salesAuditLog.create.mock.calls,
   ...db.salesAuditLog.createMany.mock.calls,
@@ -386,7 +388,7 @@ describe("mergeContacts: people", () => {
     ]);
 
     // Every link moves, whatever state the linked row is in.
-    for (const delegate of [db.salesDeal, db.salesLead, db.salesActivity, db.salesNote]) {
+    for (const delegate of [db.salesDeal, db.salesLead, db.salesActivity, db.salesNote, db.salesFile]) {
       expect(delegate.updateMany.mock.calls).toEqual([[{ where: { personId: "p2" }, data: { personId: "p1" } }]]);
     }
     expect(db.salesOrganization.updateMany).not.toHaveBeenCalled();
