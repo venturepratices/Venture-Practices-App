@@ -108,7 +108,7 @@ export function FilePullPanel({ initial }: { initial: PullRunView | null }) {
       </div>
       <div className={BODY}>
         <p className="m-0 max-w-[65ch] text-muted-foreground">
-          Copies the files attached to Pipedrive people and organizations into the app, before Pipedrive is switched off. Any file type, up
+          Copies every Pipedrive file (on people, organizations, emails, activities, or loose in the file library) into the app, before Pipedrive is switched off. Any file type, up
           to 25 MB. Safe to run again: a file already pulled is never pulled twice.
         </p>
 
@@ -139,6 +139,8 @@ export function FilePullPanel({ initial }: { initial: PullRunView | null }) {
             <dl className="mt-3 mb-0 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-[13px]">
               <dt className="text-muted-foreground">Pulled</dt>
               <dd className="m-0 text-right tabular-nums">{run.pulled}</dd>
+              <dt className="text-muted-foreground">Saved as orphan (no person, organization or deal match)</dt>
+              <dd className="m-0 text-right tabular-nums">{run.orphans}</dd>
               <dt className="text-muted-foreground">Skipped</dt>
               <dd className="m-0 text-right tabular-nums">{run.skipped}</dd>
               <dt className="text-muted-foreground">Errors</dt>

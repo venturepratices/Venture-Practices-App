@@ -28,6 +28,10 @@ export type PullRow = {
   leadId: string | null;
   personId: number | null;
   orgId: number | null;
+  /** Pipedrive's email message id (as text) when the file came in on an email, else null. */
+  emailId: string | null;
+  activityId: number | null;
+  noteId: number | null;
 };
 
 /** One line of trimmed text; control characters, direction overrides and lone surrogates become spaces. */
@@ -38,6 +42,13 @@ export function plain(value: unknown): string {
     .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function idText(value: unknown): string | null {
+  const raw = value !== null && typeof value === "object" ? (value as { value?: unknown }).value : value;
+  if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) return String(raw);
+  if (typeof raw === "string" && raw.trim() !== "") return raw.trim().slice(0, 200);
+  return null;
 }
 
 export function readPullRow(raw: Record<string, unknown>): PullRow {
@@ -53,6 +64,9 @@ export function readPullRow(raw: Record<string, unknown>): PullRow {
     leadId: leadRef(raw.lead_id),
     personId: refId(raw.person_id),
     orgId: refId(raw.org_id),
+    emailId: idText(raw.email_message_id) ?? idText(raw.mail_message_id),
+    activityId: refId(raw.activity_id),
+    noteId: refId(raw.note_id),
   };
 }
 
@@ -104,23 +118,40 @@ export type SkipReason =
   | "no-id"
   | "too-big";
 
-/** Reasons the team must act on: each is named in the report. */
+/** Reasons the team must act on: each is named in the report. (no-person-or-org and parent-not-copied are no longer produced: those files are saved as orphans.) */
 export const ALERT_REASONS: ReadonlySet<SkipReason> = new Set<SkipReason>([
   "linked-drive",
-  "no-person-or-org",
-  "parent-not-copied",
   "no-id",
   "too-big",
 ]);
 
-export type PullTarget = { personId: string | null; organizationId: string | null; ownerId: string };
+export type PullTarget = {
+  personId: string | null;
+  organizationId: string | null;
+  dealId: string | null;
+  leadId: string | null;
+  ownerId: string;
+  /** True when nothing in the app matched: saved anyway so no file is lost. */
+  orphan: boolean;
+  /** Where Pipedrive had it when nothing matched a person or organization ("email:123", "activity:5", "note:7"), for sorting out later. */
+  sourceRef: string | null;
+};
 
 export type Decision = { kind: "pull"; target: PullTarget } | { kind: "skip"; reason: SkipReason };
 
 /** An app person or organization a Pipedrive id was matched to. */
 export type Matched = { id: string; ownerId: string };
 
+/** Where a file's email, activity or note sits in the app. */
+export type Placed = { personId: string | null; organizationId: string | null; dealId: string | null; leadId: string | null };
+
 export type DecideContext = {
+  /** Who owns files that match nothing (the admin who started the pull). */
+  fallbackOwnerId: string;
+  /** SalesHistoryEntry rows by pipedriveId ("email:123"). */
+  history: ReadonlyMap<string, Placed>;
+  activities: ReadonlyMap<number, Placed>;
+  notes: ReadonlyMap<number, Placed>;
   /** Pipedrive file ids that already have a row (the deduper). */
   pulled: ReadonlySet<number>;
   persons: ReadonlyMap<number, Matched>;
@@ -134,15 +165,42 @@ export function decideRow(row: PullRow, ctx: DecideContext): Decision {
   if (ctx.pulled.has(row.id)) return { kind: "skip", reason: "already-pulled" };
   // Deal and lead files belong to the main copy.
   if (row.dealId !== null || row.leadId !== null) return { kind: "skip", reason: "on-deal-or-lead" };
-  if (row.personId === null && row.orgId === null) return { kind: "skip", reason: "no-person-or-org" };
   if (row.remote) return { kind: "skip", reason: "linked-drive" };
   if (row.size > PIPEDRIVE_PULL_FILE_MAX_BYTES) return { kind: "skip", reason: "too-big" };
 
   const person = row.personId === null ? undefined : ctx.persons.get(row.personId);
   const org = row.orgId === null ? undefined : ctx.orgs.get(row.orgId);
   const owner = person ?? org;
-  if (!owner) return { kind: "skip", reason: "parent-not-copied" };
-  return { kind: "pull", target: { personId: person?.id ?? null, organizationId: org?.id ?? null, ownerId: owner.ownerId } };
+  if (owner) {
+    return {
+      kind: "pull",
+      target: {
+        personId: person?.id ?? null,
+        organizationId: org?.id ?? null,
+        dealId: null,
+        leadId: null,
+        ownerId: owner.ownerId,
+        orphan: false,
+        sourceRef: null,
+      },
+    };
+  }
+
+  // No person or organization match: try the email, activity or note the file hangs on.
+  const sourceRef =
+    row.emailId !== null ? `email:${row.emailId}` : row.activityId !== null ? `activity:${row.activityId}` : row.noteId !== null ? `note:${row.noteId}` : null;
+  const placed =
+    (row.emailId !== null ? ctx.history.get(`email:${row.emailId}`) : undefined) ??
+    (row.activityId !== null ? ctx.activities.get(row.activityId) : undefined) ??
+    (row.noteId !== null ? ctx.notes.get(row.noteId) : undefined);
+  if (placed && (placed.personId || placed.organizationId || placed.dealId || placed.leadId)) {
+    return { kind: "pull", target: { ...placed, ownerId: ctx.fallbackOwnerId, orphan: false, sourceRef } };
+  }
+  // Nothing matched: still saved, as an orphan, so the file is not lost.
+  return {
+    kind: "pull",
+    target: { personId: null, organizationId: null, dealId: null, leadId: null, ownerId: ctx.fallbackOwnerId, orphan: true, sourceRef },
+  };
 }
 
 /** The plain-words line for a skipped file. */

@@ -13,6 +13,8 @@ export type PullRunView = {
   /** Files looked at so far. */
   seen: number;
   pulled: number;
+  /** Of the pulled files, how many matched nothing and were saved as orphans. */
+  orphans: number;
   skipped: number;
   errors: number;
   counts: Record<string, number>;

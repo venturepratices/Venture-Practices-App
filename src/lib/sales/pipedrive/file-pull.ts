@@ -37,6 +37,7 @@ import {
   SKIP_TEXT,
   storedType,
   type Matched,
+  type Placed,
   type PullRow,
   type PullTarget,
   type SkipReason,
@@ -119,6 +120,10 @@ export async function pullOneFile(args: {
         uploadedById: target.ownerId,
         personId: target.personId,
         organizationId: target.organizationId,
+        dealId: target.dealId,
+        leadId: target.leadId,
+        orphan: target.orphan,
+        sourceRef: target.sourceRef,
         finalConfirmedAt: addedAt,
         pipedriveId: file.id,
       },
@@ -167,6 +172,7 @@ export function toPullRunView(run: {
     total: readPullCursor(run.cursor).total,
     seen: counts["files.seen"] ?? 0,
     pulled: counts["files.pulled"] ?? 0,
+    orphans: counts["files.orphans"] ?? 0,
     skipped: counts["files.skipped"] ?? 0,
     errors: counts["files.errors"] ?? 0,
     counts,
@@ -202,11 +208,15 @@ function lookup<T extends { pipedriveId: number | null; id: string; ownerId: str
 }
 
 /** One page's lookups: which files are already pulled, and which app people and organizations the rest point at. */
-async function pageContext(page: PullRow[]) {
+async function pageContext(page: PullRow[], fallbackOwnerId: string) {
   const fileIds = [...new Set(page.flatMap((row) => (row.id === null ? [] : [row.id])))];
   const personIds = [...new Set(page.flatMap((row) => (row.personId === null ? [] : [row.personId])))];
   const orgIds = [...new Set(page.flatMap((row) => (row.orgId === null ? [] : [row.orgId])))];
-  const [pulledRows, people, orgs] = await Promise.all([
+  const emailKeys = [...new Set(page.flatMap((row) => (row.emailId === null ? [] : [`email:${row.emailId}`])))];
+  const activityIds = [...new Set(page.flatMap((row) => (row.activityId === null ? [] : [row.activityId])))];
+  const noteIds = [...new Set(page.flatMap((row) => (row.noteId === null ? [] : [row.noteId])))];
+  const placeSelect = { personId: true, organizationId: true, dealId: true, leadId: true } as const;
+  const [pulledRows, people, orgs, historyRows, activityRows, noteRows] = await Promise.all([
     fileIds.length ? prisma.salesFile.findMany({ where: { pipedriveId: { in: fileIds } }, select: { pipedriveId: true } }) : [],
     personIds.length
       ? prisma.salesPerson.findMany({ where: { pipedriveId: { in: personIds } }, select: { id: true, pipedriveId: true, ownerId: true, mergedIntoId: true } })
@@ -214,8 +224,25 @@ async function pageContext(page: PullRow[]) {
     orgIds.length
       ? prisma.salesOrganization.findMany({ where: { pipedriveId: { in: orgIds } }, select: { id: true, pipedriveId: true, ownerId: true, mergedIntoId: true } })
       : [],
+    emailKeys.length ? prisma.salesHistoryEntry.findMany({ where: { pipedriveId: { in: emailKeys } }, select: { pipedriveId: true, ...placeSelect } }) : [],
+    activityIds.length ? prisma.salesActivity.findMany({ where: { pipedriveId: { in: activityIds } }, select: { pipedriveId: true, personId: true, dealId: true, leadId: true } }) : [],
+    noteIds.length ? prisma.salesNote.findMany({ where: { pipedriveId: { in: noteIds } }, select: { pipedriveId: true, ...placeSelect } }) : [],
   ]);
+  const placedBy = <K extends string | number>(
+    rows: { pipedriveId: K | null; personId: string | null; organizationId?: string | null; dealId: string | null; leadId: string | null }[],
+  ) => {
+    const found = new Map<K, Placed>();
+    for (const r of rows) {
+      if (r.pipedriveId === null) continue;
+      found.set(r.pipedriveId, { personId: r.personId, organizationId: r.organizationId ?? null, dealId: r.dealId, leadId: r.leadId });
+    }
+    return found;
+  };
   return {
+    fallbackOwnerId,
+    history: placedBy<string>(historyRows),
+    activities: placedBy<number>(activityRows),
+    notes: placedBy<number>(noteRows),
     pulled: new Set(pulledRows.flatMap((row) => (row.pipedriveId === null ? [] : [row.pipedriveId]))),
     persons: lookup(people),
     orgs: lookup(orgs),
@@ -293,7 +320,7 @@ export async function continueFilePull(args: {
     const resumeAt: PageToken | null = cursor.start > 0 ? { start: cursor.start } : null;
     for await (const { page, pageStart, nextPage } of listAllFiles(client, resumeAt)) {
       if (outOfTime()) return result(false);
-      const context = await pageContext(page);
+      const context = await pageContext(page, run.startedById);
 
       let noStorage = false;
       for (let index = 0; index < page.length; index++) {
@@ -335,6 +362,7 @@ export async function continueFilePull(args: {
           addedAt: row.addedAt ?? run.startedAt,
         });
         if (outcome.ok) {
+          if (decision.target.orphan) bump(counts, "files.orphans");
           tally("pulled");
         } else if (outcome.reason === "no-storage") {
           // Nothing can be stored, so one issue and no more tries (not one issue per file).

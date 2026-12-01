@@ -32,6 +32,9 @@ const db = {
   runs: [] as RunRow[],
   files: [] as Row[],
   people: [] as Row[],
+  history: [] as Row[],
+  activities: [] as Row[],
+  notes: [] as Row[],
   orgs: [] as Row[],
   clock: 1_000,
 };
@@ -75,6 +78,9 @@ const prismaFake = {
     },
   },
   salesPerson: { findMany: async (a: { where: { pipedriveId?: { in: number[] } } }) => db.people.filter((p) => inList(a.where, p.pipedriveId)) },
+  salesHistoryEntry: { findMany: async (a: { where: { pipedriveId: { in: string[] } } }) => db.history.filter((h) => a.where.pipedriveId.in.includes(h.pipedriveId as string)) },
+  salesActivity: { findMany: async (a: { where: { pipedriveId: { in: number[] } } }) => db.activities.filter((h) => a.where.pipedriveId.in.includes(h.pipedriveId as number)) },
+  salesNote: { findMany: async (a: { where: { pipedriveId: { in: number[] } } }) => db.notes.filter((h) => a.where.pipedriveId.in.includes(h.pipedriveId as number)) },
   salesOrganization: { findMany: async (a: { where: { pipedriveId?: { in: number[] } } }) => db.orgs.filter((o) => inList(a.where, o.pipedriveId)) },
 };
 vi.mock("@/lib/prisma", () => ({ prisma: prismaFake }));
@@ -130,6 +136,9 @@ beforeEach(() => {
   blob.del.mockReset().mockResolvedValue(undefined);
   db.runs = [];
   db.files = [];
+  db.history = [];
+  db.activities = [];
+  db.notes = [];
   db.people = [{ id: "p5", pipedriveId: 5, ownerId: "m1", mergedIntoId: null }];
   db.orgs = [{ id: "o8", pipedriveId: 8, ownerId: "m2", mergedIntoId: null }];
 });
@@ -163,9 +172,10 @@ describe("the file pull", () => {
       uploadedById: "m1",
       personId: "p5",
       organizationId: null,
+      orphan: false,
       pipedriveId: 101,
     });
-    expect(db.files[0].dealId).toBeUndefined();
+    expect(db.files[0].dealId).toBeNull();
     expect((db.files[0].finalConfirmedAt as Date).toISOString()).toBe("2025-03-01T10:00:00.000Z");
 
     const manifest = await loadLatestPullRun();
@@ -199,13 +209,58 @@ describe("the file pull", () => {
     expect(db.runs).toHaveLength(1);
   });
 
+  it("saves a file with no person, organization or deal as an orphan, and never pulls it twice", async () => {
+    const bytes = ascii("%PDF-orphan");
+    const { client, download } = fakePipedrive([file(300, { person_id: null, name: "Loose.pdf" })], { 300: bytes });
+
+    const { id } = await runToEnd(client);
+
+    expect(db.files).toHaveLength(1);
+    expect(db.files[0]).toMatchObject({
+      name: "Loose.pdf",
+      orphan: true,
+      personId: null,
+      organizationId: null,
+      dealId: null,
+      leadId: null,
+      pipedriveId: 300,
+      uploadedById: "admin",
+    });
+    const run = (await loadLatestPullRun())!;
+    expect(run).toMatchObject({ pulled: 1, orphans: 1, skipped: 0, errors: 0 });
+    expect(run.issues).toHaveLength(0);
+
+    const again = await startFilePull("admin");
+    await runToEnd(client, again.runId);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(db.files).toHaveLength(1);
+  });
+
+  it("attaches an email-only file to the matching email's deal, and an activity-only file to the activity's person", async () => {
+    db.history = [{ pipedriveId: "email:77", personId: null, organizationId: null, dealId: "d1", leadId: null }];
+    db.activities = [{ pipedriveId: 55, personId: "p5", dealId: null, leadId: null }];
+    const list = [
+      file(401, { person_id: null, email_message_id: 77 }),
+      file(402, { person_id: null, activity_id: 55 }),
+      file(403, { person_id: null, email_message_id: 99 }),
+    ];
+    const { client } = fakePipedrive(list, { 401: ascii("%PDF-a"), 402: ascii("%PDF-b"), 403: ascii("%PDF-c") });
+
+    await runToEnd(client);
+
+    const byId = (id: number) => db.files.find((f) => f.pipedriveId === id)!;
+    expect(byId(401)).toMatchObject({ dealId: "d1", orphan: false, sourceRef: "email:77" });
+    expect(byId(402)).toMatchObject({ personId: "p5", dealId: null, orphan: false, sourceRef: "activity:55" });
+    expect(byId(403)).toMatchObject({ orphan: true, dealId: null, sourceRef: "email:99" });
+    expect((await loadLatestPullRun())!).toMatchObject({ pulled: 3, orphans: 1 });
+  });
+
   it("skips deal files, Google Drive links and over-25-MB files, naming the ones the team must handle", async () => {
     const list = [
       file(1, { deal_id: 9 }),
       file(2, { remote_location: "googledocs", name: "Drive plan" }),
       file(3, { file_size: 26 * 1024 * 1024, name: "Huge.zip" }),
       file(4, { active_flag: false }),
-      file(5, { person_id: 999, name: "Orphan.pdf" }),
       file(6),
     ];
     const { client, download } = fakePipedrive(list, { 6: ascii("%PDF-ok") });
@@ -216,14 +271,13 @@ describe("the file pull", () => {
     expect(download).toHaveBeenCalledTimes(1);
     expect(db.files.map((f) => f.pipedriveId)).toEqual([6]);
     const run = (await loadLatestPullRun())!;
-    expect(run).toMatchObject({ seen: 6, pulled: 1, skipped: 5, errors: 0 });
-    expect(run.counts).toMatchObject({ "skip.on-deal-or-lead": 1, "skip.linked-drive": 1, "skip.too-big": 1, "skip.deleted": 1, "skip.parent-not-copied": 1 });
+    expect(run).toMatchObject({ seen: 5, pulled: 1, skipped: 4, errors: 0 });
+    expect(run.counts).toMatchObject({ "skip.on-deal-or-lead": 1, "skip.linked-drive": 1, "skip.too-big": 1, "skip.deleted": 1 });
     const messages = run.issues.map((i) => i.message);
     expect(messages.some((m) => m.includes('"Drive plan"') && m.includes("Google Drive"))).toBe(true);
     expect(messages.some((m) => m.includes('"Huge.zip"') && m.includes("25 MB"))).toBe(true);
-    expect(messages.some((m) => m.includes('"Orphan.pdf"'))).toBe(true);
     // Deleted and deal files are normal: no alert line for them.
-    expect(messages).toHaveLength(3);
+    expect(messages).toHaveLength(2);
   });
 
   it("takes any type and a file bigger than the old 4 MB limit", async () => {
