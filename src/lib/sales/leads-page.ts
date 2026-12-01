@@ -5,7 +5,14 @@ import { dealOwnerWhere, type SalesActor } from "@/lib/sales/access";
 import { loadSalesMembers, type SalesMemberOption } from "@/lib/sales/board";
 import { LEADS_PAGE_SIZE, PRACTICE_ZIP_FIELD_KEY } from "@/lib/sales/constants";
 import { loadAssignmentSummary, type AssignmentSummary } from "@/lib/sales/lead-assignment";
+import { DEFAULT_LEADS_FILTER, rangeDays, type LeadsFilter } from "@/lib/sales/leads-filter";
 import type { LeadsQuery } from "@/lib/sales/leads-query";
+import { startOfDay, todayDateString } from "@/lib/utils";
+
+const STATUS_BY_FILTER = { open: "OPEN", converted: "CONVERTED", archived: "ARCHIVED" } as const satisfies Record<
+  Exclude<LeadsFilter["status"], "all">,
+  string
+>;
 
 // What the Marketing Inbox lists: open leads, newest first, in pages of 50. Lead
 // visibility is the deal rule (Decision 5): a rep set to see only their own
@@ -46,6 +53,8 @@ export type LeadsPageData = {
   canSeeEveryone: boolean;
   /** Who gets new leads, for the footer line. */
   assignment: AssignmentSummary;
+  /** Distinct `source` values found on leads this person may see, for the Source filter. Default to [] for render-only tests. */
+  sources?: string[];
 };
 
 const ROW_SELECT = {
@@ -68,12 +77,19 @@ type NextStep = NonNullable<LeadRow["next"]>;
  * see everyone's (and theirs under "Just me" whoever they are), matching the
  * search on the title, the organization or the person.
  */
-export function leadsInboxWhere(actor: SalesActor, query: LeadsQuery): Prisma.SalesLeadWhereInput {
+export function leadsInboxWhere(actor: SalesActor, query: LeadsQuery, now: Date = new Date()): Prisma.SalesLeadWhereInput {
   const contains = { contains: query.q, mode: "insensitive" } as const;
+  const filter = query.filter ?? DEFAULT_LEADS_FILTER;
+  const days = rangeDays(filter.range);
+  const since = days === null ? null : days === 0 ? startOfDay(todayDateString()) : new Date(now.getTime() - days * 86_400_000);
+  const scoped = dealOwnerWhere(actor, query.scope);
   return {
-    status: "OPEN",
+    ...(filter.status === "all" ? {} : { status: STATUS_BY_FILTER[filter.status] }),
     archivedAt: null,
-    ...dealOwnerWhere(actor, query.scope),
+    // Whose leads this person may see wins over the Owner filter.
+    ...(scoped.ownerId ? scoped : filter.owner ? { ownerId: filter.owner } : {}),
+    ...(filter.source ? { source: filter.source } : {}),
+    ...(since ? { createdAt: { gte: since } } : {}),
     ...(query.q ? { OR: [{ title: contains }, { organization: { name: contains } }, { person: { name: contains } }] } : {}),
   };
 }
@@ -150,10 +166,17 @@ export async function loadLeadRows(actor: SalesActor, query: LeadsQuery, db: Lea
  */
 export async function loadLeadsPage(actor: SalesActor, query: LeadsQuery, db: LeadsDb = prisma): Promise<LeadsPageData> {
   const firstPage = { ...query, cursor: null };
-  const [page, members, assignment] = await Promise.all([
+  const [page, members, assignment, sourceRows] = await Promise.all([
     loadLeadRows(actor, firstPage, db),
     loadSalesMembers(db),
     loadAssignmentSummary(db),
+    // Every source on file among the leads this person may see, for the Source filter.
+    db.salesLead.findMany({
+      where: { archivedAt: null, ...dealOwnerWhere(actor, "everyone") },
+      distinct: ["source"],
+      select: { source: true },
+      orderBy: { source: "asc" },
+    }),
   ]);
   return {
     query: firstPage,
@@ -162,5 +185,6 @@ export async function loadLeadsPage(actor: SalesActor, query: LeadsQuery, db: Le
     members,
     canSeeEveryone: actor.isAdmin || actor.seesAllDeals,
     assignment,
+    sources: Array.from(new Set(sourceRows.map((row) => row.source).filter((source): source is string => Boolean(source)))),
   };
 }

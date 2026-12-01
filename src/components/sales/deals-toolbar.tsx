@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { List, ListFilter, Plus, Search, SquareKanban } from "lucide-react";
+import Link from "next/link";
+import { List, ListFilter, Plus, Search, Settings, SquareKanban } from "lucide-react";
 
 import type { BoardPageData } from "@/lib/sales/board";
 import { activeFilterCount, dealsSummary, hasActiveFilters } from "@/lib/sales/board-client";
@@ -62,6 +63,7 @@ export function DealsToolbar({
   onNewDeal,
   onClearFilters,
   savedViewsSlot,
+  isAdmin,
 }: {
   data: BoardPageData;
   /** The query the controls show: the server's, or the one just asked for while it loads (so a click shows at once). */
@@ -71,6 +73,8 @@ export function DealsToolbar({
   onClearFilters: () => void;
   /** The Views menu, rendered right after the Filter menu. The toolbar owns the layout; its contents come from the view. */
   savedViewsSlot?: React.ReactNode;
+  /** Admins only: shows the "Edit pipelines" shortcut to Sales settings (the page itself is admin-only too). */
+  isAdmin: boolean;
 }) {
   const searchRef = useRef<HTMLInputElement>(null);
   const filterCount = activeFilterCount(controls);
@@ -278,6 +282,18 @@ export function DealsToolbar({
       >
         {dealsSummary(data.totals.valueCents, data.totals.count)}
       </p>
+
+      {isAdmin ? (
+        <Button
+          variant="outline"
+          aria-label="Edit pipelines"
+          render={<Link href="/sales/settings" />}
+          className="pointer-coarse:h-10"
+        >
+          <Settings aria-hidden="true" />
+          Edit pipelines
+        </Button>
+      ) : null}
 
       <ShortcutsButton className="max-sm:hidden" />
     </div>

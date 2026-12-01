@@ -2,6 +2,8 @@
 // prisma and no server imports, so the server page, the toolbar and the "Show
 // more" fetch all share one parser and one serializer.
 
+import { hasActiveLeadsFilter, parseLeadsFilter, writeLeadsFilter, type LeadsFilter } from "@/lib/sales/leads-filter";
+
 const SCOPES = ["everyone", "mine"] as const;
 
 const SEARCH_MAX = 100;
@@ -14,6 +16,8 @@ export type LeadsQuery = {
   q: string;
   /** Page cursor for "Show more" requests. Never written to a page URL. */
   cursor: string | null;
+  /** Owner, status, source and date filters. Absent when none is set, so a plain Inbox query has no extra keys. */
+  filter?: LeadsFilter;
 };
 
 type RawParams = Record<string, string | string[] | undefined>;
@@ -32,10 +36,12 @@ export function parseLeadsQuery(params: RawParams): LeadsQuery {
   const scope = first(params.scope);
   const search = (first(params.q) ?? "").trim().slice(0, SEARCH_MAX);
   const cursor = first(params.cursor);
+  const filter = parseLeadsFilter(params);
   return {
     scope: SCOPES.find((candidate) => candidate === scope) ?? "everyone",
     q: search.length < SEARCH_MIN ? "" : search,
     cursor: cursor !== undefined && cursor.length >= 1 && cursor.length <= CURSOR_MAX ? cursor : null,
+    ...(hasActiveLeadsFilter(filter) ? { filter } : {}),
   };
 }
 
@@ -47,5 +53,6 @@ export function leadsQueryToSearch(query: LeadsQuery): string {
   const search = new URLSearchParams();
   if (query.scope !== "everyone") search.set("scope", query.scope);
   if (query.q) search.set("q", query.q);
+  if (query.filter) writeLeadsFilter(query.filter, search);
   return search.toString();
 }

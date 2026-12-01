@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SheetClose } from "@/components/ui/sheet";
+import { DealMovePipelineDialog } from "@/components/sales/deal-move-pipeline-dialog";
 import { MUTED_TONE, OwnerAvatar } from "@/components/sales/sales-pills";
 import type { MoveHooks, MovableDeal, useDealMoves } from "@/components/sales/use-deal-moves";
 
@@ -49,6 +50,7 @@ export function DealPanelHeader({
 }) {
   const { deal, pipeline, stages, canEdit } = data;
   const [statusBusy, setStatusBusy] = useState(false);
+  const [pipelineOpen, setPipelineOpen] = useState(false);
   const stage = stages.find((option) => option.id === deal.stageId) ?? null;
   const movable: MovableDeal = {
     id: deal.id,
@@ -126,6 +128,16 @@ export function DealPanelHeader({
         <OwnerPicker data={data} onChanged={onChanged} />
 
         <span className="ml-auto flex gap-1.5 max-sm:ml-0 max-sm:w-full">
+          {open && canEdit ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setPipelineOpen(true)}
+              className="max-sm:flex-1 pointer-coarse:min-h-10"
+            >
+              Move pipeline
+            </Button>
+          ) : null}
           {open ? (
             <>
               <Button
@@ -162,6 +174,8 @@ export function DealPanelHeader({
           )}
         </span>
       </div>
+
+      <DealMovePipelineDialog dealId={deal.id} open={pipelineOpen} onOpenChange={setPipelineOpen} onMoved={onChanged} />
 
       {/* Keyed by where the deal is stored, so a shown-early move resets once the reload lands. */}
       <StageBar

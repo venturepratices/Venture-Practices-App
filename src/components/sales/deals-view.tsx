@@ -181,6 +181,7 @@ export function DealsView({
         onNavigate={navigate}
         onNewDeal={() => setNewDealOpen(true)}
         onClearFilters={clearFilters}
+        isAdmin={viewer.isAdmin}
         savedViewsSlot={
           <SavedViewsMenu
             items={savedViewsLocal}
