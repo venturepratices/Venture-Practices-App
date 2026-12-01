@@ -592,7 +592,6 @@ export function buildRfc2822(input: BuildRfcInput): string {
 
 function encodeSubject(subject: string): string {
   // Fast-path for ASCII. Non-ASCII goes through RFC 2047 base64.
-  // eslint-disable-next-line no-control-regex
   if (/^[\x00-\x7F]*$/.test(subject)) return subject;
   const encoded = Buffer.from(subject, "utf8").toString("base64");
   return `=?UTF-8?B?${encoded}?=`;

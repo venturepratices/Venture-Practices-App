@@ -78,10 +78,12 @@ export function GmailThreadsSection({
 
   useEffect(() => {
     if (!email) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setState({ kind: "no-email" });
       return;
     }
     const ticket = ++latestLoad.current;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setState({ kind: "loading" });
     const params = new URLSearchParams({ email });
     if (leadId) params.set("leadId", leadId);
@@ -274,6 +276,7 @@ function ThreadBody({ threadId, replyTo }: { threadId: string; replyTo: string }
 
   useEffect(() => {
     const ticket = ++latestLoad.current;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setState({ kind: "loading" });
     void fetch(`/api/gmail/threads/${encodeURIComponent(threadId)}`, { cache: "no-store" })
       .then(async (res) => {
