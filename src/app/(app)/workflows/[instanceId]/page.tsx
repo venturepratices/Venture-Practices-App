@@ -12,7 +12,7 @@ export default async function WorkflowInstanceDetailPage({ params }: { params: P
   const perms = await loadPermissions();
 
   const { instanceId } = await params;
-  const [instance, teamMembers, statusOptions, priorityLevelOptions] = await Promise.all([
+  const [instance, teamMembers, templateFolders, statusOptions, priorityLevelOptions] = await Promise.all([
     prisma.workflowInstance.findFirst({
       where: { id: instanceId, clientId: null },
       include: {
@@ -34,6 +34,7 @@ export default async function WorkflowInstanceDetailPage({ params }: { params: P
       },
     }),
     canManage ? prisma.teamMember.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }) : Promise.resolve([]),
+    canManage ? prisma.workflowTemplateFolder.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }) : Promise.resolve([]),
     getTaskStatusOptions(),
     getPriorityLevelOptions(),
   ]);
@@ -59,6 +60,7 @@ export default async function WorkflowInstanceDetailPage({ params }: { params: P
       backLabel="Projects"
       redirectOnDelete="/workflows"
       teamMembers={teamMembers}
+      templateFolders={templateFolders}
       recentActivity={recentActivity}
       statusOptions={statusOptions}
       priorityLevelOptions={priorityLevelOptions}

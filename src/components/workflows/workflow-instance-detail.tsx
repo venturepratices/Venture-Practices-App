@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 
 import { AddStageInput } from "@/components/workflows/add-stage-input";
+import { SaveAsTemplateDialog } from "@/components/workflows/save-as-template-dialog";
 import { WorkflowFolderSelect } from "@/components/workflows/workflow-folder-select";
 import { WorkflowInstanceControls } from "@/components/workflows/workflow-instance-controls";
 import { WORKFLOW_STATUS_LABEL, WORKFLOW_STATUS_TONE } from "@/components/workflows/workflow-instance-card";
@@ -46,6 +47,7 @@ export function WorkflowInstanceDetail({
   redirectOnDelete,
   teamMembers = [],
   folders = [],
+  templateFolders = [],
   recentActivity = [],
   statusOptions = [],
   priorityLevelOptions = [],
@@ -57,6 +59,8 @@ export function WorkflowInstanceDetail({
   redirectOnDelete: string;
   teamMembers?: { id: string; name: string }[];
   folders?: { id: string; name: string }[];
+  /** Agency-wide library folders for Save-as-template. */
+  templateFolders?: { id: string; name: string }[];
   recentActivity?: { id: string; description: string; createdAt: Date }[];
   statusOptions?: StatusOptionLite[];
   priorityLevelOptions?: PriorityLevelOptionLite[];
@@ -89,6 +93,7 @@ export function WorkflowInstanceDetail({
         {canManage ? (
           <div className="flex items-center gap-2">
             {instance.clientId ? <WorkflowFolderSelect instanceId={instance.id} folderId={instance.folderId} folders={folders} /> : null}
+            <SaveAsTemplateDialog instanceId={instance.id} instanceName={instance.name} templateFolders={templateFolders} />
             <WorkflowInstanceControls instanceId={instance.id} instanceName={instance.name} status={instance.status} redirectOnDelete={redirectOnDelete} />
           </div>
         ) : null}
