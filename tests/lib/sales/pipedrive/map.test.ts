@@ -226,7 +226,7 @@ describe("htmlToPlainText", () => {
       "<ul><li>One</li><li>Two &lt;3</li></ul>" +
       '<p><a href="https://evil.example" onclick="steal()">a &quot;link&quot; isn&#39;t shown as HTML</a></p>';
     expect(htmlToPlainText(html)).toEqual({
-      text: 'Hello & welcome\nSecond line\nthird\nfourth\nOne\nTwo <3\na "link" isn\'t shown as HTML',
+      text: 'Hello & welcome\nSecond line\nthird\nfourth\nOne\nTwo <3\na "link" isn\'t shown as HTML (https://evil.example)',
       issues: [],
     });
   });

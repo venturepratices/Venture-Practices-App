@@ -164,28 +164,28 @@ enum RoleTag {
 }
 
 model TeamMember {
-  id                 String  @id @default(cuid())
-  name               String
-  email              String  @unique
-  passwordHash       String
+  id                      String  @id @default(cuid())
+  name                    String
+  email                   String  @unique
+  passwordHash            String
   // True when an admin has just set this person's password for them (a
   // temporary/recovery password) — forces them to /change-password on their
   // next login before they can do anything else. Cleared once they set their
   // own new password.
-  mustChangePassword Boolean @default(false)
+  mustChangePassword      Boolean @default(false)
   // Slack Bot API user id for personal-DM notification delivery (see
   // src/lib/slack.ts). Doubles as both a manual admin-set override (paste a
   // specific Slack Member ID) AND the cache for the auto-resolved
   // email-lookup result — whichever set it first, it's the source of truth
   // for where this person's notifications get DMed.
-  slackUserId        String?
+  slackUserId             String?
   // Self-service notification preferences (Slack master switch, per-category
   // mutes, ambient-digest toggle) — see src/lib/notification-preferences.ts
   // for the shape + parsing. Null means "use defaults," which is identical
   // to today's behavior for everyone until they visit /settings/notifications
   // and change something — no migration/backfill needed for existing rows.
   notificationPreferences Json?
-  role               Role    @default(AGENCY)
+  role                    Role    @default(AGENCY)
   // Access control. Admins bypass every check below (full access + team/
   // permission management + granting others admin/permissions). Members are
   // gated by these granular per-feature flags + the ClientAccess join (WHICH
@@ -193,8 +193,8 @@ model TeamMember {
   // request via src/lib/permissions.ts, NOT baked into the JWT — so revoking
   // access takes effect immediately. Deliberately NOT auto-granted on create —
   // an admin checks exactly the boxes they want each person to have, every time.
-  isAdmin            Boolean @default(false)
-  allClientsAccess   Boolean @default(false) // Member sees every client without a per-client ClientAccess row
+  isAdmin                 Boolean @default(false)
+  allClientsAccess        Boolean @default(false) // Member sees every client without a per-client ClientAccess row
 
   // Clients
   canCreateClients Boolean @default(false)
@@ -282,7 +282,7 @@ model TeamMember {
   // Marketing — the follow-up system map (email sequence editor + stats). Off
   // for everyone until an admin checks it (admins pass automatically). NOT in
   // the "Full member access" preset.
-  canUseMarketing   Boolean @default(false)
+  canUseMarketing Boolean @default(false)
 
   // Sales — the deals/leads/activities module. Off for everyone until an admin
   // checks it (admins pass automatically). NOT in the "Full member access"
@@ -303,7 +303,7 @@ model TeamMember {
   assignedTasks                Task[]                         @relation("TaskAssignee")
   taskAssignments              TaskAssignee[]
   createdTasks                 Task[]                         @relation("TaskCreatedBy")
-  privateProjects               PrivateProject[]
+  privateProjects              PrivateProject[]
   archivedTasks                ArchivedTask[]                 @relation("ArchivedBy")
   archivedCampaigns            ArchivedCampaign[]             @relation("ArchivedCampaignBy")
   archivedWorkflowInstances    ArchivedWorkflowInstance[]     @relation("ArchivedWorkflowInstanceBy")
@@ -345,20 +345,19 @@ model TeamMember {
  * A user's personal "Ask Viktor" conversation. One TeamMember can have many
  * — each new chat is a new row. Cascades so deleting a team member wipes
  * their conversation history with them (no orphans, no cross-user access).
- *
  * viktorThreadId is Viktor's own thread id, once we start passing it back
  * to Viktor's API for multi-turn context. Null until the first successful
  * reply lands. `title` is the first user message truncated, generated
  * server-side on the first send.
  */
 model AiConversation {
-  id             String       @id @default(cuid())
+  id             String     @id @default(cuid())
   teamMemberId   String
-  teamMember     TeamMember   @relation(fields: [teamMemberId], references: [id], onDelete: Cascade)
+  teamMember     TeamMember @relation(fields: [teamMemberId], references: [id], onDelete: Cascade)
   title          String?
   viktorThreadId String?
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
 
   messages AiMessage[]
 
@@ -478,42 +477,42 @@ model Client {
   secondaryContactPhone String?
   website               String?
   address               String?
-  about                 String? @db.Text
+  about                 String?     @db.Text
   // Free-text: where this client came from (referral, ad, cold outreach...).
   source                String?
   // Private Slack channel for this client's headline notifications (workflow
   // handoffs/completion, overdue tasks, asset approvals) — auto-created and
   // cached here on first use, or manually set to point at an existing
   // channel. See src/lib/slack.ts's ensureClientChannel.
-  slackChannelId String?
+  slackChannelId        String?
   // The one team member who owns this client day to day (asked for by Ben in
   // the 2026-11-20 meeting). Optional. If that person is removed from the
   // team the client simply becomes "not assigned", it is never deleted.
-  accountManagerId String?
-  accountManager   TeamMember? @relation("ClientAccountManager", fields: [accountManagerId], references: [id], onDelete: SetNull)
+  accountManagerId      String?
+  accountManager        TeamMember? @relation("ClientAccountManager", fields: [accountManagerId], references: [id], onDelete: SetNull)
 
-  tasks                Task[]
-  notes                ClientNote[]
-  meetingNotes         MeetingNote[]
-  landingPages         LandingPage[]
-  links                ClientLink[]
-  credentials          ClientCredential[]
-  highLevelConnection       ClientHighLevelConnection?
-  conversationMessages      ConversationMessage[]
-  highLevelCallSummaries    HighLevelCallSummary[]
-  highLevelTrackingNumbers  HighLevelTrackingNumber[]
-  clientAccess         ClientAccess[]
-  assets               Asset[]
-  assetFolders         AssetFolder[]
-  clientUsers          ClientUser[]
-  campaigns            Campaign[]
-  intake               ClientIntake?
-  workflowInstances    WorkflowInstance[]
-  workflowFolders      WorkflowFolder[]
-  planningItems        PlanningItem[]
-  planningFolders      PlanningFolder[]
-  orders               ClientOrder[]
-  issues               Issue[]
+  tasks                    Task[]
+  notes                    ClientNote[]
+  meetingNotes             MeetingNote[]
+  landingPages             LandingPage[]
+  links                    ClientLink[]
+  credentials              ClientCredential[]
+  highLevelConnection      ClientHighLevelConnection?
+  conversationMessages     ConversationMessage[]
+  highLevelCallSummaries   HighLevelCallSummary[]
+  highLevelTrackingNumbers HighLevelTrackingNumber[]
+  clientAccess             ClientAccess[]
+  assets                   Asset[]
+  assetFolders             AssetFolder[]
+  clientUsers              ClientUser[]
+  campaigns                Campaign[]
+  intake                   ClientIntake?
+  workflowInstances        WorkflowInstance[]
+  workflowFolders          WorkflowFolder[]
+  planningItems            PlanningItem[]
+  planningFolders          PlanningFolder[]
+  orders                   ClientOrder[]
+  issues                   Issue[]
 
   @@index([accountManagerId])
 }
@@ -653,10 +652,10 @@ model ConversationMessage {
 // Robert's Muse bot read weekly call numbers through the app rather than
 // through HighLevel's HIPAA-locked API.
 model HighLevelCallSummary {
-  id                String   @id @default(cuid())
+  id                String    @id @default(cuid())
   clientId          String
-  client            Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  ghlConversationId String   @unique
+  client            Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  ghlConversationId String    @unique
   ghlContactId      String
   contactName       String?
   callerPhone       String?
@@ -665,9 +664,9 @@ model HighLevelCallSummary {
   status            String?
   lastCallAt        DateTime?
   lastMessageType   String?
-  firstSeenAt       DateTime @default(now())
-  lastSyncedAt      DateTime @default(now()) @updatedAt
-  createdAt         DateTime @default(now())
+  firstSeenAt       DateTime  @default(now())
+  lastSyncedAt      DateTime  @default(now()) @updatedAt
+  createdAt         DateTime  @default(now())
 
   @@index([clientId, lastCallAt])
   @@index([clientId, trackingNumber])
@@ -731,24 +730,24 @@ enum RockStatus {
 // company-wide or tied to one client. Removing one sets archivedAt (kept for
 // history, hidden from the list) rather than hard-deleting it.
 model Issue {
-  id          String      @id @default(cuid())
-  title       String
-  description String?     @db.Text
-  kind        IssueKind   @default(PROBLEM)
-  status      IssueStatus @default(OPEN)
+  id              String      @id @default(cuid())
+  title           String
+  description     String?     @db.Text
+  kind            IssueKind   @default(PROBLEM)
+  status          IssueStatus @default(OPEN)
   // 1–3 = this week's "Top 3" to discuss first; null = the rest of the list.
-  topRank     Int?
-  clientId    String?
-  client      Client?     @relation(fields: [clientId], references: [id], onDelete: SetNull)
-  raisedById  String?
-  raisedBy    TeamMember? @relation("IssueRaisedBy", fields: [raisedById], references: [id], onDelete: SetNull)
+  topRank         Int?
+  clientId        String?
+  client          Client?     @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  raisedById      String?
+  raisedBy        TeamMember? @relation("IssueRaisedBy", fields: [raisedById], references: [id], onDelete: SetNull)
   // Provenance only — set when "Turn into task" / "Make it a Rock" ran.
   convertedTaskId String?
   rockId          String?
-  solvedAt    DateTime?
-  archivedAt  DateTime?
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
+  solvedAt        DateTime?
+  archivedAt      DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
 
   recommendations IssueRecommendation[]
 
@@ -807,19 +806,19 @@ enum PlanningStatus {
 // (see POST /api/planning-items/[id]/convert), at which point this row is
 // kept (status CONVERTED + convertedTaskId) for history, not deleted.
 model PlanningItem {
-  id            String         @id @default(cuid())
-  clientId      String
-  client        Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  title         String
-  description   String?        @db.Text
-  status        PlanningStatus @default(IDEA)
-  folderId      String?
-  folder        PlanningFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
-  createdById   String?
-  createdBy     TeamMember?    @relation("PlanningItemCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  id              String          @id @default(cuid())
+  clientId        String
+  client          Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  title           String
+  description     String?         @db.Text
+  status          PlanningStatus  @default(IDEA)
+  folderId        String?
+  folder          PlanningFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  createdById     String?
+  createdBy       TeamMember?     @relation("PlanningItemCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   convertedTaskId String?
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
 
   links PlanningItemLink[]
 
@@ -883,42 +882,42 @@ model OrderTemplate {
 //     their values, so an old document still renders its original field
 //     labels/types even after the shared OrderTemplate changes later.)
 model ClientOrder {
-  id                String          @id @default(cuid())
-  clientId          String
+  id                 String          @id @default(cuid())
+  clientId           String
   // Restrict, not Cascade: Orders are permanent billing history (see the
   // comment above — no PATCH/DELETE route exists for this model at all), so
   // deleting a Client can never silently take its Orders down with it. The
   // client-delete route checks for these up front and blocks with a clear
   // message rather than ever hitting this constraint.
-  client            Client          @relation(fields: [clientId], references: [id], onDelete: Restrict)
-  type              ClientOrderType
-  sequenceNumber    Int
+  client             Client          @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  type               ClientOrderType
+  sequenceNumber     Int
   // Groups documents into an independent "order line": null on the ORDER row
   // that starts a line (that row IS the root — its own id is used as the
   // grouping key), set to the line's root id on every CHANGE_ORDER that
   // amends it. Multiple order lines can be simultaneously active per client —
   // creating a brand-new Order never touches another line's root/rootOrderId.
-  rootOrderId       String?
+  rootOrderId        String?
   // The exact document this one was created FROM (the Change Order flow's
   // fromOrderId) — null on the root. Distinct from rootOrderId: a Change
   // Order can be based on any past document in its line, not only the
   // latest, so the immediate parent isn't always the same as the root.
   // Lets the UI show "amended from X" and walk the version chain, without
   // relying on a user-facing sequence number that jumps between order lines.
-  parentOrderId     String?
-  title             String?
-  services          Json
-  adBudgetCents     Int?
-  notes             String?         @db.Text
-  customFieldValues Json            @default("[]")
+  parentOrderId      String?
+  title              String?
+  services           Json
+  adBudgetCents      Int?
+  notes              String?         @db.Text
+  customFieldValues  Json            @default("[]")
   // Denormalized name of the OrderTemplate this document was started from —
   // null when started blank, or when it's a Change Order continuing a line
   // that was itself started blank. A bare string (no relation) so it stays
   // meaningful even if the template is later renamed or deleted.
   sourceTemplateName String?
-  createdById       String?
-  createdBy         TeamMember?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt         DateTime        @default(now())
+  createdById        String?
+  createdBy          TeamMember?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime        @default(now())
 
   @@unique([clientId, sequenceNumber])
   @@index([clientId])
@@ -1002,10 +1001,10 @@ model TaskStatusOption {
 // sequenceNumber), but nothing auto-advances off a priority level, so there's
 // no isComplete-equivalent flag.
 model PriorityLevelOption {
-  id             String   @id @default(cuid())
-  label          String
-  color          String // hex, user-pickable via the color picker in Settings
-  sequenceNumber Int
+  id                     String   @id @default(cuid())
+  label                  String
+  color                  String // hex, user-pickable via the color picker in Settings
+  sequenceNumber         Int
   // Optional auto-escalation trigger: when a task's deadline is this many
   // days out (or fewer) and its current priority is less urgent than this
   // level, the daily cron (src/app/api/cron/priority-auto-escalate/route.ts)
@@ -1013,8 +1012,8 @@ model PriorityLevelOption {
   // Escalation only ever raises priority, never lowers it — see that route
   // for the full rule, confirmed with the user.
   autoApplyDaysBeforeDue Int?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
 
   tasks Task[]
 
@@ -1027,31 +1026,31 @@ model PriorityLevelOption {
 // admins. Deleting one does not delete its tasks — they just fall back to
 // "no project" (Task.privateProjectId set null).
 model PrivateProject {
-  id        String      @id @default(cuid())
+  id        String     @id @default(cuid())
   label     String
   ownerId   String
-  owner     TeamMember  @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  owner     TeamMember @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
   tasks     Task[]
 
   @@index([ownerId])
 }
 
 model Task {
-  id          String         @id @default(cuid())
-  title       String
-  description String?        @db.Text
+  id                       String               @id @default(cuid())
+  title                    String
+  description              String?              @db.Text
   // Deprecated shadow column from the single-assignee era. Data has been
   // migrated into TaskAssignee (see that model); reads/writes now go through
   // `assignees`. Kept for one release as a safety net, not read by app code —
   // drop in a follow-up cleanup once Slice 2 has been live a while.
-  assigneeId String?
-  assignee   TeamMember?    @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
-  assignees  TaskAssignee[]
-  clientId   String? // null = internal/agency task, not tied to a client
-  client     Client?        @relation(fields: [clientId], references: [id], onDelete: SetNull)
-  occurrence TaskOccurrence @default(NON_RECURRING)
+  assigneeId               String?
+  assignee                 TeamMember?          @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  assignees                TaskAssignee[]
+  clientId                 String? // null = internal/agency task, not tied to a client
+  client                   Client?              @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  occurrence               TaskOccurrence       @default(NON_RECURRING)
   // Only meaningful when occurrence is RECURRING_CUSTOM — "repeat every
   // {customRecurrenceInterval} {customRecurrenceUnit}". Null for every other
   // occurrence value, including the fixed presets above.
@@ -1061,17 +1060,17 @@ model Task {
   // above. Dual-written alongside statusId during the migration; reads
   // should go through statusId/TaskStatusOption once every consumer has
   // switched over, then this column and the TaskStatus enum type get dropped.
-  status     TaskStatus       @default(NEXT_UP)
-  statusId   String           @default("NEXT_UP")
-  statusOption TaskStatusOption @relation(fields: [statusId], references: [id], onDelete: Restrict)
+  status                   TaskStatus           @default(NEXT_UP)
+  statusId                 String               @default("NEXT_UP")
+  statusOption             TaskStatusOption     @relation(fields: [statusId], references: [id], onDelete: Restrict)
   // Independent of status — Low/Medium/High/Urgent by default, admin-editable
   // in Settings (see PriorityLevelOption above). Nullable: most tasks have no
   // priority set at all, unlike status which always has a value.
-  priorityLevelId String?
-  priorityLevel   PriorityLevelOption? @relation(fields: [priorityLevelId], references: [id], onDelete: SetNull)
-  deadline   DateTime?
-  createdAt  DateTime       @default(now())
-  updatedAt  DateTime       @updatedAt
+  priorityLevelId          String?
+  priorityLevel            PriorityLevelOption? @relation(fields: [priorityLevelId], references: [id], onDelete: SetNull)
+  deadline                 DateTime?
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
 
   // Direct Mail attachment — a Task may optionally belong to a Campaign+Stage
   // (a per-mailing task inside a stage like "Approve geographies"). Nullable +
@@ -1272,18 +1271,18 @@ model TaskTemplate {
 // which called for a named-stage pipeline with per-stage task buckets. See
 // "Feature: Workflow Templates" in the plan file for full design rationale.
 model WorkflowTemplate {
-  id          String   @id @default(cuid())
-  name        String   @unique
+  id          String                  @id @default(cuid())
+  name        String                  @unique
   description String?
-  isActive    Boolean  @default(true)
+  isActive    Boolean                 @default(true)
   // Optional folder for organizing the template library (Settings → Project
   // Templates). SetNull so deleting a folder drops its templates back into
   // "All templates" rather than deleting them — same convention as
   // WorkflowInstance.folderId / Asset.folderId.
   folderId    String?
   folder      WorkflowTemplateFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
 
   stageTemplates WorkflowStageTemplate[]
   instances      WorkflowInstance[]
@@ -1570,28 +1569,28 @@ model ArchivedTask {
 // survive live, unattached — see the DELETE route); this is what makes the
 // campaign row itself recoverable instead of a permanent hard delete.
 model ArchivedCampaign {
-  id                String        @id @default(cuid())
+  id                 String        @id @default(cuid())
   originalCampaignId String
-  clientId          String?
-  clientName        String?
-  name              String?
-  sequenceNumber    Int
-  mailDate          DateTime?
-  creativeDueDate   DateTime?
-  approvalDueDate   DateTime?
-  printDueDate      DateTime?
-  currentStage      CampaignStage
-  quantity          Int?
-  geography         String?
-  budgetCents       Int?
-  offer             String?
-  cta               String?
-  stagesSnapshot    Json?
-  campaignCreatedAt DateTime
-  campaignUpdatedAt DateTime
-  deletedAt         DateTime      @default(now())
-  deletedById       String?
-  deletedBy         TeamMember?   @relation("ArchivedCampaignBy", fields: [deletedById], references: [id], onDelete: SetNull)
+  clientId           String?
+  clientName         String?
+  name               String?
+  sequenceNumber     Int
+  mailDate           DateTime?
+  creativeDueDate    DateTime?
+  approvalDueDate    DateTime?
+  printDueDate       DateTime?
+  currentStage       CampaignStage
+  quantity           Int?
+  geography          String?
+  budgetCents        Int?
+  offer              String?
+  cta                String?
+  stagesSnapshot     Json?
+  campaignCreatedAt  DateTime
+  campaignUpdatedAt  DateTime
+  deletedAt          DateTime      @default(now())
+  deletedById        String?
+  deletedBy          TeamMember?   @relation("ArchivedCampaignBy", fields: [deletedById], references: [id], onDelete: SetNull)
 
   @@index([originalCampaignId])
   @@index([clientId])
@@ -1987,10 +1986,11 @@ model SalesOrganization {
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
 
-  people SalesPerson[]
+  people  SalesPerson[]
   leads   SalesLead[]
   deals   SalesDeal[]
   notes   SalesNote[]
+  files   SalesFile[]
   history SalesHistoryEntry[]
 
   @@index([ownerId])
@@ -2028,6 +2028,7 @@ model SalesPerson {
   deals      SalesDeal[]
   activities SalesActivity[]
   notes      SalesNote[]
+  files      SalesFile[]
   history    SalesHistoryEntry[]
 
   @@index([organizationId])
@@ -2184,30 +2185,38 @@ model SalesNote {
 }
 
 model SalesFile {
-  id               String     @id @default(cuid())
+  id               String             @id @default(cuid())
   name             String
   blobPathname     String
   contentType      String
   sizeBytes        Int
   sha256           String
   uploadedById     String
-  uploadedBy       TeamMember @relation("SalesFileUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  uploadedBy       TeamMember         @relation("SalesFileUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
   dealId           String?
-  deal             SalesDeal? @relation(fields: [dealId], references: [id], onDelete: Restrict)
+  deal             SalesDeal?         @relation(fields: [dealId], references: [id], onDelete: Restrict)
   leadId           String?
-  lead             SalesLead? @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  lead             SalesLead?         @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  // A file kept on a person or an organization (Pipedrive lets files sit there with no deal).
+  // Only the Pipedrive file pull sets these; admins read them.
+  personId         String?
+  person           SalesPerson?       @relation(fields: [personId], references: [id], onDelete: Restrict)
+  organizationId   String?
+  organization     SalesOrganization? @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   // When the uploader confirmed this is the final version the client received.
   finalConfirmedAt DateTime
   // The deal's stage when the file was added.
   stageName        String?
   // Id of the file in Pipedrive, for the one-time import.
-  pipedriveId      Int?       @unique
+  pipedriveId      Int?               @unique
   archivedAt       DateTime?
-  createdAt        DateTime   @default(now())
-  updatedAt        DateTime   @updatedAt
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
 
   @@index([dealId])
   @@index([leadId])
+  @@index([personId])
+  @@index([organizationId])
   @@index([uploadedById, createdAt])
 }
 
@@ -2256,6 +2265,23 @@ model SalesHistoryEntry {
   @@index([dealId, occurredAt(sort: Desc)])
   @@index([leadId])
   @@index([organizationId])
+}
+
+// One run of the Pipedrive person/organization file pull: its place in the file list,
+// its counts and its report (the manifest). Kept apart from SalesImportRun so it can
+// never block, lock or be mistaken for the main copy.
+model SalesFilePullRun {
+  id          String    @id @default(cuid())
+  // RUNNING, DONE or FAILED.
+  status      String
+  // Where the next file starts in Pipedrive's file list: { start: number }.
+  cursor      Json?
+  counts      Json
+  issues      Json
+  startedById String
+  startedAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  finishedAt  DateTime?
 }
 
 // An admin-defined extra field on deals or leads. pipelineKeys empty = shown
@@ -2332,19 +2358,19 @@ model SalesAuditLog {
 // SHA-256 hash of the key is stored; the key itself is shown once, on create or
 // rotate. Deleting the person deletes their bots. pipelineKeys empty = every pipeline.
 model BotToken {
-  id           String          @id @default(cuid())
-  name         String
-  actingForId  String
-  actingFor    TeamMember      @relation("BotTokenActingFor", fields: [actingForId], references: [id], onDelete: Cascade)
-  scopes       String[]
-  pipelineKeys String[]
-  tokenHash    String          @unique
-  tokenLast4   String
-  enabled      Boolean         @default(true)
-  createdById  String
-  createdAt    DateTime        @default(now())
-  lastUsedAt   DateTime?
-  rotatedAt    DateTime?
+  id             String          @id @default(cuid())
+  name           String
+  actingForId    String
+  actingFor      TeamMember      @relation("BotTokenActingFor", fields: [actingForId], references: [id], onDelete: Cascade)
+  scopes         String[]
+  pipelineKeys   String[]
+  tokenHash      String          @unique
+  tokenLast4     String
+  enabled        Boolean         @default(true)
+  createdById    String
+  createdAt      DateTime        @default(now())
+  lastUsedAt     DateTime?
+  rotatedAt      DateTime?
   // The key stops working at this time (90 days at most after it is made or rotated).
   expiresAt      DateTime?
   // false = only the pipelines in pipelineKeys (an empty list means none).

@@ -34,6 +34,7 @@ import type {
   UpdateSettingsInput,
 } from "@/lib/sales/settings";
 import type { HistoryAnswer, HistoryResume } from "@/lib/sales/pipedrive/history-types";
+import type { PullAnswer, PullRunView } from "@/lib/sales/pipedrive/file-pull-view";
 import type { UserMatch } from "@/lib/sales/pipedrive/import-decide";
 import type { ImportStatus, SavedCheck } from "@/lib/sales/pipedrive/import-view-model";
 import type { DealStatusInput, MoveDealInput, MoveResult, setDealStatus } from "@/lib/sales/stage-moves";
@@ -402,4 +403,16 @@ export function getImportStatus(): Promise<ApiResult<ImportStatus>> {
 /** Admin: which team member a Pipedrive user's records go to. Answers the owner list as it now stands. */
 export function saveImportUserRequest(body: { pipedriveUserId: number; memberId: string }): Promise<ApiResult<{ users: UserMatch[] }>> {
   return send("PUT", "/api/sales/import/users", body);
+}
+
+// --- Pipedrive person/organization file pull (admin) ---
+
+/** Admin: start the file pull (no runId) or work its next chunk. Answers where it stands. */
+export function pullPipedriveFilesRequest(runId: string | null): Promise<ApiResult<PullAnswer>> {
+  return send("POST", "/api/sales/admin/pipedrive/pull-files", runId ? { runId } : {});
+}
+
+/** Admin: where the latest file pull stands. Never calls Pipedrive. */
+export function getFilePullStatus(): Promise<ApiResult<{ run: PullRunView | null }>> {
+  return get("/api/sales/admin/pipedrive/pull-files");
 }
