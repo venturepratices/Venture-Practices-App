@@ -132,7 +132,7 @@ const PANEL: DealPanelData = {
     source: null,
     owner: MEMBERS[0],
     organization: { id: "o1", name: "Bright Smile Dental" },
-    person: { id: "pe1", name: "Sarah K." },
+    person: { id: "pe1", name: "Sarah K.", email: null },
     expectedCloseDate: null,
   },
   pipeline: PIPELINE,
