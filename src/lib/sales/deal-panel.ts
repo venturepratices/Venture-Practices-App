@@ -14,6 +14,7 @@ import {
 import { ACTIVITIES_PAGE_SIZE, FILES_PER_DEAL_MAX, TERRITORY_HOLD_FIELD_KEY } from "@/lib/sales/constants";
 import { visibleDealWhere } from "@/lib/sales/deal-access";
 import { shortName } from "@/lib/sales/format";
+import { loadRelatedNotes, type RelatedNote } from "@/lib/sales/related-notes";
 import { dateInputValue } from "@/lib/utils";
 
 // What the slide-in deal panel shows: the deal, its stage bar, the open next
@@ -23,7 +24,7 @@ import { dateInputValue } from "@/lib/utils";
 
 type PanelDb = Pick<
   typeof prisma,
-  "salesDeal" | "salesStage" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesFile"
+  "salesDeal" | "salesStage" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesFile" | "salesNote"
 >;
 
 export type PanelActivity = {
@@ -119,6 +120,8 @@ export type DealPanelData = {
   territoryHold: { expiry: string; checkDueAt: string | null } | null;
   /** The live final-version files, newest first, at most FILES_PER_DEAL_MAX. */
   files: PanelFile[];
+  /** Notes on the deal, its person and its organization, newest first (read-only). */
+  notes: RelatedNote[];
 };
 
 const PANEL_DEAL_SELECT = {
@@ -133,6 +136,8 @@ const PANEL_DEAL_SELECT = {
   lostComment: true,
   source: true,
   ownerId: true,
+  personId: true,
+  organizationId: true,
   owner: { select: { id: true, name: true } },
   organization: { select: { id: true, name: true } },
   person: { select: { id: true, name: true } },
@@ -157,7 +162,7 @@ export async function loadDealPanel(
   const pipeline = deal.pipeline;
   if (!isBoardPipeline(pipeline)) return null;
 
-  const [stages, activities, customFields, values, members, files] = await Promise.all([
+  const [stages, activities, customFields, values, members, files, notes] = await Promise.all([
     loadBoardStages(pipeline.id, db),
     db.salesActivity.findMany({
       where: { dealId, doneAt: null, archivedAt: null },
@@ -178,6 +183,7 @@ export async function loadDealPanel(
       take: FILES_PER_DEAL_MAX,
       select: PANEL_FILE_SELECT,
     }),
+    loadRelatedNotes(db, { dealId, personId: deal.personId, organizationId: deal.organizationId }),
   ]);
   const canEdit = canEditDeal(actor, deal);
 
@@ -226,5 +232,6 @@ export async function loadDealPanel(
     canEdit,
     territoryHold: holdExpiry ? { expiry: holdExpiry, checkDueAt: holdCheck?.dueAt ?? null } : null,
     files: files.map((file) => toPanelFile(file, canEdit)),
+    notes,
   };
 }

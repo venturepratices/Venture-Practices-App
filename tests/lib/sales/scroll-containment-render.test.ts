@@ -143,6 +143,7 @@ const PANEL: DealPanelData = {
   canEdit: true,
   territoryHold: null,
   files: [],
+  notes: [],
 };
 
 // Every box filled, so every row's pills, avatars and screen-reader words render.
