@@ -87,6 +87,28 @@ export const moveDealSchema = z.strictObject({
 /** A bot key may send only the stage: no value, no undo (key safety: a "move" permission moves, nothing more). */
 export const botMoveDealSchema = z.strictObject({ stageId: id });
 
+/** Moving a deal to a stage of another pipeline. */
+export const movePipelineSchema = z.strictObject({ pipelineId: id, stageId: id });
+export type MovePipelineInput = z.infer<typeof movePipelineSchema>;
+
+type PipelineSpot = { pipelineId: string; pipelineName: string; stageId: string; stageName: string };
+
+/**
+ * The history row for a deal moved to another pipeline: the pipeline and stage
+ * it left and the ones it entered, by id and by the names they had then.
+ */
+export function pipelineChangedAudit(
+  from: PipelineSpot,
+  to: PipelineSpot,
+): { action: "pipeline_changed"; before: PipelineSpot; after: PipelineSpot } {
+  return { action: "pipeline_changed", before: { ...from }, after: { ...to } };
+}
+
+/** A stage a deal can be moved into from another pipeline: open ones only (winning or losing is a status, not a move). */
+export function isMoveTargetStage(stage: { isWon: boolean; isLost: boolean }): boolean {
+  return !stage.isWon && !stage.isLost;
+}
+
 export const BOTS_CANNOT_CLOSE = "Bots cannot close deals.";
 
 const PICK_REASON = "Pick a reason.";

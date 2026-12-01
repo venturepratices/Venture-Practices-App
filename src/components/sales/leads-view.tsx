@@ -32,6 +32,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { ConvertDialog, type ConvertLead, type ConvertResult } from "@/components/sales/convert-dialog";
 import { SEGMENT, SEGMENT_GROUP } from "@/components/sales/deals-toolbar";
+import { LeadsFilterBar } from "@/components/sales/leads-filter-bar";
 import { DeleteLeadsDialog, LeadsBulkBar } from "@/components/sales/lead-bulk-dialogs";
 import { NewLeadDialog } from "@/components/sales/new-lead-dialog";
 import { MUTED_TEXT, NextStepPill, OwnerAvatar } from "@/components/sales/sales-pills";
@@ -383,6 +384,12 @@ export function LeadsView({
           ) : null}
         </div>
       )}
+
+      <LeadsFilterBar
+        members={data.members}
+        sources={data.sources ?? []}
+        canPickOwner={data.canSeeEveryone}
+      />
 
       <div
         aria-busy={pending}

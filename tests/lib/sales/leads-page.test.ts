@@ -278,6 +278,7 @@ describe("loadLeadsPage", () => {
       members: MEMBERS,
       canSeeEveryone: false,
       assignment: { mode: "ROUND_ROBIN", names: [], fallbackName: "Dana E." },
+      sources: ["Added by hand"],
     });
   });
 
