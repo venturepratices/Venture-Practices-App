@@ -2209,10 +2209,15 @@ model SalesFile {
   stageName        String?
   // Id of the file in Pipedrive, for the one-time import.
   pipedriveId      Int?               @unique
+  // True for a Pipedrive file that matched no person, organization, deal or lead. Admins find and sort these later.
+  orphan           Boolean            @default(false)
+  // Where Pipedrive had an orphan or email/activity file ("email:123", "activity:5", "note:7"), for sorting out later.
+  sourceRef        String?
   archivedAt       DateTime?
   createdAt        DateTime           @default(now())
   updatedAt        DateTime           @updatedAt
 
+  @@index([orphan])
   @@index([dealId])
   @@index([leadId])
   @@index([personId])

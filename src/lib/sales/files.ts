@@ -204,7 +204,12 @@ export async function findFileForDownload(
   if (!file && actor.isAdmin) {
     // A file pulled from Pipedrive onto a person or organization has no deal to check: admins only.
     const pulled = await db.salesFile.findFirst({
-      where: { id: fileId, archivedAt: null, dealId: null, leadId: null, OR: [{ personId: { not: null } }, { organizationId: { not: null } }] },
+      where: {
+        id: fileId,
+        archivedAt: null,
+        pipedriveId: { not: null },
+        OR: [{ personId: { not: null } }, { organizationId: { not: null } }, { orphan: true }, { leadId: { not: null } }],
+      },
       select: { blobPathname: true, name: true, contentType: true, sizeBytes: true },
     });
     if (!pulled || !isSalesFilePathname(pulled.blobPathname)) return null;

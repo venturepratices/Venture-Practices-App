@@ -52,10 +52,17 @@ const row = (extra: Partial<PullRow> = {}): PullRow => ({
   leadId: null,
   personId: 5,
   orgId: null,
+  emailId: null,
+  activityId: null,
+  noteId: null,
   ...extra,
 });
 
 const ctx = (over: Partial<DecideContext> = {}): DecideContext => ({
+  fallbackOwnerId: "admin",
+  history: new Map([["email:77", { personId: null, organizationId: null, dealId: "d1", leadId: null }]]),
+  activities: new Map([[55, { personId: "p5", organizationId: null, dealId: null, leadId: null }]]),
+  notes: new Map(),
   pulled: new Set(),
   persons: new Map([[5, { id: "p5", ownerId: "m1" }]]),
   orgs: new Map([[8, { id: "o8", ownerId: "m2" }]]),
@@ -137,15 +144,15 @@ describe("listAllFiles (the pager)", () => {
 
 describe("decideRow (the deduper and the other decisions)", () => {
   it("pulls a person file and names the person and the owner", () => {
-    expect(decideRow(row(), ctx())).toEqual({ kind: "pull", target: { personId: "p5", organizationId: null, ownerId: "m1" } });
+    expect(decideRow(row(), ctx())).toEqual({ kind: "pull", target: { personId: "p5", organizationId: null, dealId: null, leadId: null, ownerId: "m1", orphan: false, sourceRef: null } });
   });
 
   it("links both a person and an organization when both are known, owned by the person's owner", () => {
-    expect(decideRow(row({ orgId: 8 }), ctx())).toEqual({ kind: "pull", target: { personId: "p5", organizationId: "o8", ownerId: "m1" } });
+    expect(decideRow(row({ orgId: 8 }), ctx())).toEqual({ kind: "pull", target: { personId: "p5", organizationId: "o8", dealId: null, leadId: null, ownerId: "m1", orphan: false, sourceRef: null } });
   });
 
   it("links an organization-only file to the organization", () => {
-    expect(decideRow(row({ personId: null, orgId: 8 }), ctx())).toEqual({ kind: "pull", target: { personId: null, organizationId: "o8", ownerId: "m2" } });
+    expect(decideRow(row({ personId: null, orgId: 8 }), ctx())).toEqual({ kind: "pull", target: { personId: null, organizationId: "o8", dealId: null, leadId: null, ownerId: "m2", orphan: false, sourceRef: null } });
   });
 
   it("skips a file that was already pulled (dedupe by Pipedrive id)", () => {
@@ -177,9 +184,35 @@ describe("decideRow (the deduper and the other decisions)", () => {
     expect(decideRow(row({ size: 5 * 1024 * 1024 }), ctx()).kind).toBe("pull");
   });
 
-  it("skips a file whose person and organization are not in the app, and one with neither", () => {
-    expect(decideRow(row({ personId: 999 }), ctx())).toEqual({ kind: "skip", reason: "parent-not-copied" });
-    expect(decideRow(row({ personId: null, orgId: null }), ctx())).toEqual({ kind: "skip", reason: "no-person-or-org" });
+  const orphan = (sourceRef: string | null) => ({
+    kind: "pull",
+    target: { personId: null, organizationId: null, dealId: null, leadId: null, ownerId: "admin", orphan: true, sourceRef },
+  });
+
+  it("saves a file whose person is not in the app, and one attached to nothing, as orphans (never skipped)", () => {
+    expect(decideRow(row({ personId: 999 }), ctx())).toEqual(orphan(null));
+    expect(decideRow(row({ personId: null, orgId: null }), ctx())).toEqual(orphan(null));
+  });
+
+  it("puts a file on an email's deal when the email is in the app, else keeps it as an orphan with the email noted", () => {
+    expect(decideRow(row({ personId: null, emailId: "77" }), ctx())).toEqual({
+      kind: "pull",
+      target: { personId: null, organizationId: null, dealId: "d1", leadId: null, ownerId: "admin", orphan: false, sourceRef: "email:77" },
+    });
+    expect(decideRow(row({ personId: null, emailId: "88" }), ctx())).toEqual(orphan("email:88"));
+  });
+
+  it("puts a file on its activity's person when the activity is in the app, else orphan", () => {
+    expect(decideRow(row({ personId: null, activityId: 55 }), ctx())).toEqual({
+      kind: "pull",
+      target: { personId: "p5", organizationId: null, dealId: null, leadId: null, ownerId: "admin", orphan: false, sourceRef: "activity:55" },
+    });
+    expect(decideRow(row({ personId: null, activityId: 56 }), ctx())).toEqual(orphan("activity:56"));
+  });
+
+  it("reads the email, activity and note ids a file lists", () => {
+    expect(readPullRow({ id: 1, email_message_id: 77, activity_id: 55, note_id: 3 })).toMatchObject({ emailId: "77", activityId: 55, noteId: 3 });
+    expect(readPullRow({ id: 1, mail_message_id: "abc" })).toMatchObject({ emailId: "abc" });
   });
 });
 
