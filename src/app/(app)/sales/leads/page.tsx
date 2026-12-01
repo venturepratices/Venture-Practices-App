@@ -1,7 +1,6 @@
 import { loadLeadsPage } from "@/lib/sales/leads-page";
 import { parseLeadsQuery } from "@/lib/sales/leads-query";
 import { requireSalesPage } from "@/lib/sales/page-gate";
-import { LeadsFilterBar } from "@/components/sales/leads-filter-bar";
 import { LeadsView } from "@/components/sales/leads-view";
 
 // The Marketing Inbox (Decision 11): open leads, newest first, for Everyone or Just

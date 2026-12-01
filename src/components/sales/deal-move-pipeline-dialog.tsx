@@ -34,19 +34,49 @@ export function DealMovePipelineDialog({
   /** After the deal moved: reload the panel and the page behind. */
   onMoved: () => void;
 }) {
+  const [saving, setSaving] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
+      <DialogContent className="sm:max-w-[420px]">
+        <DialogHeader>
+          <DialogTitle>Move to another pipeline</DialogTitle>
+          <DialogDescription>The deal starts in the stage you pick, as of now.</DialogDescription>
+        </DialogHeader>
+        {open ? (
+          <MovePipelineBody
+            key={dealId}
+            dealId={dealId}
+            saving={saving}
+            onSavingChange={setSaving}
+            onOpenChange={onOpenChange}
+            onMoved={onMoved}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function MovePipelineBody({
+  dealId,
+  saving,
+  onSavingChange,
+  onOpenChange,
+  onMoved,
+}: {
+  dealId: string;
+  saving: boolean;
+  onSavingChange: (saving: boolean) => void;
+  onOpenChange: (open: boolean) => void;
+  onMoved: () => void;
+}) {
   const [pipelines, setPipelines] = useState<PipelineOption[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pipelineId, setPipelineId] = useState("");
   const [stageId, setStageId] = useState("");
-  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
-    setPipelines(null);
-    setLoadError(null);
-    setPipelineId("");
-    setStageId("");
     (async () => {
       try {
         const response = await fetch(`/api/sales/deals/${dealId}/move-pipeline`);
@@ -66,7 +96,7 @@ export function DealMovePipelineDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, dealId]);
+  }, [dealId]);
 
   const selected = pipelines?.find((option) => option.id === pipelineId) ?? null;
   const pipelineItems = Object.fromEntries((pipelines ?? []).map((option) => [option.id, option.name]));
@@ -80,7 +110,7 @@ export function DealMovePipelineDialog({
 
   async function submit() {
     if (!selected || !stageId || saving) return;
-    setSaving(true);
+    onSavingChange(true);
     try {
       const response = await fetch(`/api/sales/deals/${dealId}/move-pipeline`, {
         method: "POST",
@@ -97,70 +127,63 @@ export function DealMovePipelineDialog({
     } catch {
       toast.error(MOVE_ERROR);
     } finally {
-      setSaving(false);
+      onSavingChange(false);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-[420px]">
-        <DialogHeader>
-          <DialogTitle>Move to another pipeline</DialogTitle>
-          <DialogDescription>The deal starts in the stage you pick, as of now.</DialogDescription>
-        </DialogHeader>
-
-        {loadError ? (
-          <p role="alert" className="text-sm text-destructive">
-            {loadError}
-          </p>
-        ) : pipelines === null ? (
-          <p className="text-sm text-muted-foreground">Loading pipelines...</p>
-        ) : pipelines.length === 0 ? (
-          <p className="text-sm text-muted-foreground">There is no other pipeline to move this deal to.</p>
-        ) : (
-          <div className="space-y-4 py-1">
-            <div className="space-y-1.5">
-              <Label id="move-pipeline-label">Pipeline</Label>
-              <Select items={pipelineItems} value={pipelineId} onValueChange={pickPipeline}>
-                <SelectTrigger aria-labelledby="move-pipeline-label" className="w-full pointer-coarse:h-10">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {pipelines.map((option) => (
-                    <SelectItem key={option.id} value={option.id} className="pointer-coarse:min-h-10">
-                      {option.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label id="move-stage-label">Stage</Label>
-              <Select items={stageItems} value={stageId} onValueChange={(next) => typeof next === "string" && setStageId(next)}>
-                <SelectTrigger aria-labelledby="move-stage-label" className="w-full pointer-coarse:h-10">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {(selected?.stages ?? []).map((stage) => (
-                    <SelectItem key={stage.id} value={stage.id} className="pointer-coarse:min-h-10">
-                      {stage.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+    <>
+      {loadError ? (
+        <p role="alert" className="text-sm text-destructive">
+          {loadError}
+        </p>
+      ) : pipelines === null ? (
+        <p className="text-sm text-muted-foreground">Loading pipelines...</p>
+      ) : pipelines.length === 0 ? (
+        <p className="text-sm text-muted-foreground">There is no other pipeline to move this deal to.</p>
+      ) : (
+        <div className="space-y-4 py-1">
+          <div className="space-y-1.5">
+            <Label id="move-pipeline-label">Pipeline</Label>
+            <Select items={pipelineItems} value={pipelineId} onValueChange={pickPipeline}>
+              <SelectTrigger aria-labelledby="move-pipeline-label" className="w-full pointer-coarse:h-10">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {pipelines.map((option) => (
+                  <SelectItem key={option.id} value={option.id} className="pointer-coarse:min-h-10">
+                    {option.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
-        )}
+          <div className="space-y-1.5">
+            <Label id="move-stage-label">Stage</Label>
+            <Select items={stageItems} value={stageId} onValueChange={(next) => typeof next === "string" && setStageId(next)}>
+              <SelectTrigger aria-labelledby="move-stage-label" className="w-full pointer-coarse:h-10">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(selected?.stages ?? []).map((stage) => (
+                  <SelectItem key={stage.id} value={stage.id} className="pointer-coarse:min-h-10">
+                    {stage.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      )}
 
-        <DialogFooter>
-          <Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)} className="pointer-coarse:min-h-10">
-            Cancel
-          </Button>
-          <Button disabled={saving || !selected || !stageId} onClick={() => void submit()} className="pointer-coarse:min-h-10">
-            Move deal
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      <DialogFooter>
+        <Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)} className="pointer-coarse:min-h-10">
+          Cancel
+        </Button>
+        <Button disabled={saving || !selected || !stageId} onClick={() => void submit()} className="pointer-coarse:min-h-10">
+          Move deal
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
