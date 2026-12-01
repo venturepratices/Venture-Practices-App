@@ -15,7 +15,7 @@ const TABLE_MODELS = [
   "aiConversation", "aiMessage", "issue", "issueRecommendation", "rock", "taskStatusOption",
   "priorityLevelOption", "privateProject", "taskSubtask", "workflowTemplateFolder", "archivedCampaign",
   "archivedWorkflowInstance", "archivedClientNote", "archivedMeetingNote", "teamMemberCalendarConnection",
-  "teamMemberBusyBlock",
+  "teamMemberBusyBlock", "teamMemberGmailConnection",
   "salesPipeline", "salesStage", "salesOrganization", "salesPerson", "salesLead", "salesDeal",
   "salesActivity", "salesNote", "salesFile", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
   "botToken", "salesSettings", "salesHistoryEntry",

@@ -39,7 +39,7 @@ function panel(extra: Partial<LeadPanelData> = {}, lead: Partial<LeadPanelData["
       createdAt: "2026-11-02T15:00:00.000Z",
       owner: { id: "b", name: "Ben S." },
       organization: { id: "o1", name: "Crestview Dental" },
-      person: { id: "p1", name: "Laura B." },
+      person: { id: "p1", name: "Laura B.", email: null },
       ...lead,
     },
     convertedDeal: null,

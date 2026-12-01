@@ -101,6 +101,7 @@ async function main() {
         await tx.salesPipeline.deleteMany();
         if (has("teamMemberBusyBlocks")) await tx.teamMemberBusyBlock.deleteMany();
         if (has("teamMemberCalendarConnections")) await tx.teamMemberCalendarConnection.deleteMany();
+        if (has("teamMemberGmailConnections")) await tx.teamMemberGmailConnection.deleteMany();
         if (has("archivedMeetingNotes")) await tx.archivedMeetingNote.deleteMany();
         if (has("archivedClientNotes")) await tx.archivedClientNote.deleteMany();
         if (has("archivedWorkflowInstances")) await tx.archivedWorkflowInstance.deleteMany();
@@ -254,6 +255,8 @@ async function main() {
         if (t.teamMemberCalendarConnections?.length)
           await tx.teamMemberCalendarConnection.createMany({ data: t.teamMemberCalendarConnections as never });
         if (t.teamMemberBusyBlocks?.length) await tx.teamMemberBusyBlock.createMany({ data: t.teamMemberBusyBlocks as never });
+        if (t.teamMemberGmailConnections?.length)
+          await tx.teamMemberGmailConnection.createMany({ data: t.teamMemberGmailConnections as never });
 
         // Sales (after TeamMember). Deals go in before Leads because
         // SalesLead.convertedDealId points at a deal.
@@ -346,6 +349,7 @@ async function main() {
       archivedMeetingNotes: await prisma.archivedMeetingNote.count(),
       teamMemberCalendarConnections: await prisma.teamMemberCalendarConnection.count(),
       teamMemberBusyBlocks: await prisma.teamMemberBusyBlock.count(),
+      teamMemberGmailConnections: await prisma.teamMemberGmailConnection.count(),
       salesPipelines: await prisma.salesPipeline.count(),
       salesStages: await prisma.salesStage.count(),
       salesOrganizations: await prisma.salesOrganization.count(),

@@ -27,6 +27,7 @@ import { ConvertDialog, type ConvertLead, type ConvertResult } from "@/component
 import { DealHistory, type HistoryState } from "@/components/sales/deal-history";
 import { PanelCloseButton } from "@/components/sales/deal-panel-header";
 import { NoticeBar, PANEL_BODY } from "@/components/sales/deal-panel";
+import { GmailThreadsSection } from "@/components/sales/gmail-threads-section";
 import { LeadDetails } from "@/components/sales/lead-details";
 import { NextSteps } from "@/components/sales/next-steps";
 import { OwnerAvatar } from "@/components/sales/sales-pills";
@@ -369,6 +370,12 @@ export function LeadPanelBody({
         ) : null}
 
         <LeadDetails data={data} onSaved={onChanged} />
+
+        <GmailThreadsSection
+          leadId={lead.id}
+          email={lead.person?.email ?? null}
+          personName={lead.person?.name ?? null}
+        />
 
         <DealHistory
           history={shownHistory}

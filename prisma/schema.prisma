@@ -325,6 +325,7 @@ model TeamMember {
   clientOrders                 ClientOrder[]
   calendarConnection           TeamMemberCalendarConnection?
   busyBlocks                   TeamMemberBusyBlock[]
+  gmailConnection              TeamMemberGmailConnection?
   aiConversations              AiConversation[]
   raisedIssues                 Issue[]                        @relation("IssueRaisedBy")
   issueRecommendations         IssueRecommendation[]          @relation("IssueRecommendationAuthor")
@@ -1877,6 +1878,34 @@ model TeamMemberBusyBlock {
   lastSyncAt   DateTime   @default(now())
 
   @@index([teamMemberId, startTime, endTime])
+}
+
+// Self-service Gmail connection per TeamMember (feature: Gmail in-app). Each
+// person goes through Google OAuth themselves — nobody can connect it for
+// someone else. Access + refresh tokens are encrypted at rest via
+// src/lib/credential-crypto.ts (the same helper the Credentials vault and
+// Calendar connection already use). Scope is NARROW on purpose: Phase 1
+// stores "gmail.readonly"; Phase 2 adds "gmail.send". `scopes` is written on
+// every (re)connect so the UI and the server both know exactly what this
+// token is allowed to do. We NEVER cache message bodies or subjects in our
+// database — reads go straight to Google every time (within a per-user rate
+// limit), so a disconnect leaves nothing behind.
+model TeamMemberGmailConnection {
+  id                    String     @id @default(cuid())
+  teamMemberId          String     @unique
+  teamMember            TeamMember @relation(fields: [teamMemberId], references: [id], onDelete: Cascade)
+  googleEmail           String?
+  encryptedAccessToken  String
+  encryptedRefreshToken String
+  accessTokenExpiresAt  DateTime
+  // Space-separated list of scopes this token was granted, e.g.
+  // "https://www.googleapis.com/auth/gmail.readonly" in Phase 1. Written on
+  // connect + refresh; the UI uses it to decide whether Reply is possible.
+  scopes                String
+  connectedAt           DateTime   @default(now())
+  lastReadAt            DateTime?
+  lastReadError         String?
+  updatedAt             DateTime   @updatedAt
 }
 
 // ---------------------------------------------------------------------------

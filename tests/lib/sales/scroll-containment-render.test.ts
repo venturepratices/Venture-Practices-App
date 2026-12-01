@@ -271,7 +271,7 @@ const LEAD_PANEL: LeadPanelData = {
     createdAt: "2026-11-02T15:00:00.000Z",
     owner: MEMBERS[0],
     organization: { id: "o1", name: "Crestview Dental" },
-    person: { id: "pe1", name: "Laura B." },
+    person: { id: "pe1", name: "Laura B.", email: null },
   },
   convertedDeal: null,
   openActivities: [
