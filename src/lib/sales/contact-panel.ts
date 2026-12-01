@@ -16,7 +16,7 @@ import { findOrganizationDuplicates, findPersonDuplicates, type DuplicateInfo } 
 // lookup every read runs side by side in one Promise.all. History pages
 // separately (timeline.ts). Plain serializable values, dates as ISO strings.
 
-type ContactPanelDb = Pick<typeof prisma, "salesPerson" | "salesOrganization" | "salesDeal" | "salesLead">;
+type ContactPanelDb = Pick<typeof prisma, "salesPerson" | "salesOrganization" | "salesDeal" | "salesLead" | "salesNote">;
 
 export type ContactLinkedDeal = {
   id: string;
@@ -28,7 +28,17 @@ export type ContactLinkedDeal = {
 
 export type ContactLinkedLead = { id: string; title: string; status: "OPEN" | "CONVERTED" | "ARCHIVED" };
 
+/** One note on a person or organization, read-only here. */
+export type ContactNote = { id: string; body: string; authorName: string; pinned: boolean; createdAt: string };
+
+/** The newest notes the panel loads per contact. */
+export const CONTACT_NOTES_TAKE = 50;
+
 type PanelCommon = {
+  /** Newest first, at most CONTACT_NOTES_TAKE. */
+  notes: ContactNote[];
+  /** All of the contact's notes, not just the ones loaded. */
+  noteCount: number;
   deals: ContactLinkedDeal[];
   leads: ContactLinkedLead[];
   duplicates: DuplicateInfo;
@@ -133,6 +143,30 @@ function linkedRecords(db: ContactPanelDb, actor: SalesActor, link: ContactLink)
   ] as const;
 }
 
+/** The newest notes on a contact (author named) and their true count. */
+function linkedNotes(db: ContactPanelDb, link: ContactLink) {
+  const where: Prisma.SalesNoteWhereInput = { ...link, archivedAt: null };
+  return [
+    db.salesNote.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: CONTACT_NOTES_TAKE,
+      select: { id: true, body: true, pinned: true, createdAt: true, author: { select: { name: true } } },
+    }),
+    db.salesNote.count({ where }),
+  ] as const;
+}
+
+function toContactNotes(rows: Awaited<ReturnType<typeof linkedNotes>[0]>): ContactNote[] {
+  return rows.map((row) => ({
+    id: row.id,
+    body: row.body,
+    authorName: row.author.name,
+    pinned: row.pinned,
+    createdAt: row.createdAt.toISOString(),
+  }));
+}
+
 function toLinkedDeal(deal: Prisma.SalesDealGetPayload<{ select: typeof DEAL_SELECT }>): ContactLinkedDeal {
   return { id: deal.id, title: deal.title, status: deal.status, stageName: deal.stage.name, valueCents: deal.valueCents };
 }
@@ -150,8 +184,9 @@ async function loadPersonPanel(
   const person = await db.salesPerson.findFirst({ where: { id, ...visiblePersonWhere(actor, "everyone") }, select: PERSON_SELECT });
   if (!person) return null;
 
-  const [[deals, leads, dealCount, leadCount], organizationVisible, duplicates] = await Promise.all([
+  const [[deals, leads, dealCount, leadCount], [notes, noteCount], organizationVisible, duplicates] = await Promise.all([
     Promise.all(linkedRecords(db, actor, { personId: person.id })),
+    Promise.all(linkedNotes(db, { personId: person.id })),
     person.organizationId
       ? db.salesOrganization
           .findFirst({ where: { id: person.organizationId, ...visibleOrganizationWhere(actor, "everyone") }, select: { id: true } })
@@ -174,6 +209,8 @@ async function loadPersonPanel(
     },
     deals: deals.map(toLinkedDeal),
     leads,
+    notes: toContactNotes(notes),
+    noteCount,
     counts: { deals: dealCount, leads: leadCount },
     duplicates,
     ...rights(actor, person),
@@ -194,10 +231,11 @@ async function loadOrganizationPanel(
   if (!organization) return null;
 
   const peopleWhere: Prisma.SalesPersonWhereInput = { organizationId: organization.id, ...visiblePersonWhere(actor, "everyone") };
-  const [people, peopleCount, [deals, leads, dealCount, leadCount], duplicates] = await Promise.all([
+  const [people, peopleCount, [deals, leads, dealCount, leadCount], [notes, noteCount], duplicates] = await Promise.all([
     db.salesPerson.findMany({ where: peopleWhere, orderBy: BY_NAME, take: CONTACT_LINKED_ROWS, select: { id: true, name: true } }),
     db.salesPerson.count({ where: peopleWhere }),
     Promise.all(linkedRecords(db, actor, { organizationId: organization.id })),
+    Promise.all(linkedNotes(db, { organizationId: organization.id })),
     findOrganizationDuplicates(db, actor, organization),
   ]);
 
@@ -216,6 +254,8 @@ async function loadOrganizationPanel(
     people,
     deals: deals.map(toLinkedDeal),
     leads,
+    notes: toContactNotes(notes),
+    noteCount,
     counts: { people: peopleCount, deals: dealCount, leads: leadCount },
     duplicates,
     ...rights(actor, organization),

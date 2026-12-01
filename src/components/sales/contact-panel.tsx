@@ -25,6 +25,7 @@ import { appendPage } from "@/lib/sales/board-client";
 import type {
   ContactLinkedDeal,
   ContactLinkedLead,
+  ContactNote,
   ContactPanelData,
   OrganizationPanelData,
   PersonPanelData,
@@ -37,7 +38,8 @@ import {
   type DuplicateNotice,
 } from "@/lib/sales/contacts-client";
 import type { ContactKind } from "@/lib/sales/contacts-query";
-import { endSentence, formatMoney, shortName } from "@/lib/sales/format";
+import { dayLabel, endSentence, formatMoney, shortName } from "@/lib/sales/format";
+import { linkifyParts } from "@/lib/sales/linkify";
 import { DEAL_PANEL_SHEET_CLASS } from "@/lib/sales/panel-client";
 import { activePanel, changePanelUrl, panelHref, refreshAfterWrite } from "@/lib/sales/panel-url";
 import type { TimelineCursor, TimelinePage } from "@/lib/sales/timeline";
@@ -362,6 +364,8 @@ export function ContactPanelBody({
         <DealsList data={data} />
 
         <LeadsList data={data} />
+
+        <NotesSection notes={data.notes} total={data.noteCount} now={now} />
 
         <DealHistory
           history={history}
@@ -692,6 +696,58 @@ function LeadsList({ data }: { data: ContactPanelData }) {
           {listCap(leads.length, counts.leads)}
         </>
       )}
+    </section>
+  );
+}
+
+const NOTES_SHOWN = 3;
+
+/** Notes on this contact (read-only), newest first: three at first, the rest on request. No notes, no section. */
+export function NotesSection({ notes, total, now }: { notes: ContactNote[]; total: number; now: Date }) {
+  const [showAll, setShowAll] = useState(false);
+  if (notes.length === 0) return null;
+  const visible = showAll ? notes : notes.slice(0, NOTES_SHOWN);
+  const hidden = notes.length - visible.length;
+
+  return (
+    <section className="grid gap-2" aria-label="Notes">
+      <SectionHead label="Notes" count={total} />
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {visible.map((note) => (
+          <li key={note.id} className="min-w-0 rounded-[9px] border bg-amber-50/60 px-2.5 py-2 text-[13px] dark:bg-amber-950/20">
+            <p className="m-0 mb-1 text-xs text-muted-foreground">
+              {note.authorName} · {dayLabel(new Date(note.createdAt), now)}
+            </p>
+            <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {linkifyParts(note.body).map((part, index) =>
+                part.type === "link" ? (
+                  <a
+                    key={index}
+                    href={part.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-sm font-medium text-cyan-700 underline underline-offset-2 hover:decoration-current focus-visible:ring-3 focus-visible:ring-ring/50 outline-none dark:text-sky-300"
+                  >
+                    {part.text}
+                  </a>
+                ) : (
+                  part.text
+                ),
+              )}
+            </p>
+          </li>
+        ))}
+      </ul>
+      {hidden > 0 ? (
+        <Button type="button" variant="ghost" size="sm" onClick={() => setShowAll(true)} className="justify-self-start pointer-coarse:min-h-10">
+          Show all {total} notes
+        </Button>
+      ) : null}
+      {showAll && total > notes.length ? (
+        <p className="m-0 text-xs text-muted-foreground">
+          Showing the newest {notes.length} of {total}.
+        </p>
+      ) : null}
     </section>
   );
 }
