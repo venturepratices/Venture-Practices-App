@@ -46,6 +46,7 @@ import {
   stepLabel,
   stepPosition,
 } from "@/lib/sales/pipedrive/import-view-model";
+import { HistoryPullCard } from "@/components/sales/history-pull-card";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -302,6 +303,8 @@ export function ImportView({ initial }: { initial: ImportStatus }) {
           onCheck={check}
         />
       ) : null}
+
+      {status.token.set ? <HistoryPullCard disabled={working || showRunning} /> : null}
 
       {status.token.set || status.locked ? (
         <OwnersCard status={status} disabled={working || state === "locked" || showRunning} onPick={pickOwner} />

@@ -140,6 +140,7 @@ describe("Sales tables in the restore script", () => {
     ["salesFiles", "salesFile"],
     ["salesCustomFields", "salesCustomField"],
     ["salesCustomFieldValues", "salesCustomFieldValue"],
+    ["salesHistoryEntries", "salesHistoryEntry"],
   ] as const;
   const at = (needle: string) => {
     const i = script.indexOf(needle);

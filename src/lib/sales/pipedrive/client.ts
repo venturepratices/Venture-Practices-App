@@ -102,6 +102,11 @@ export type PipedriveClient = {
   download(path: string): Promise<{ bytes: Uint8Array; contentType: string }>;
 };
 
+/** Reading one record by its own path. Kept apart from PipedriveClient so the import's test fakes need not carry it. */
+export type PipedriveGetOne = {
+  getOne(path: string, params?: Record<string, string | number>): Promise<Record<string, unknown> | null>;
+};
+
 export function createPipedriveClient(opts: {
   token: string;
   baseUrl?: string;
@@ -110,7 +115,7 @@ export function createPipedriveClient(opts: {
   /** When the caller's time is up. Retries and timeouts stay inside it; past it the client answers with a pause (429). */
   deadline?: Date;
   now?: () => Date;
-}): PipedriveClient {
+}): PipedriveClient & PipedriveGetOne {
   // A token pasted into an env var often carries a trailing newline, which is
   // not a legal header value, so it is trimmed here once.
   const token = opts.token.trim();
@@ -287,7 +292,14 @@ export function createPipedriveClient(opts: {
     };
   }
 
-  return { pages, pageBatches, download };
+  /** One GET of a single record ("/v1/mailbox/mailMessages/{id}"): the data object, or null when there is none. */
+  async function getOne(path: string, params: Record<string, string | number> = {}): Promise<Record<string, unknown> | null> {
+    const body = await getJson(buildUrl(path, params));
+    const data = body.data;
+    return data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  }
+
+  return { pages, pageBatches, download, getOne };
 }
 
 /**
