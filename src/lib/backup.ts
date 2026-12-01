@@ -39,7 +39,7 @@ export const BACKUP_MODEL_KEYS: readonly string[] = [
   "teamMemberBusyBlock", "teamMemberGmailConnection",
   "salesPipeline", "salesStage", "salesOrganization", "salesPerson", "salesLead", "salesDeal",
   "salesActivity", "salesNote", "salesFile", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
-  "botToken", "salesSettings",
+  "botToken", "salesSettings", "salesHistoryEntry",
 ];
 
 export const BACKUP_EXCLUDED_MODELS: Record<string, string> = {
@@ -47,6 +47,8 @@ export const BACKUP_EXCLUDED_MODELS: Record<string, string> = {
   BotTokenUsage: "Short-lived rate-limit counters, rebuilt by use",
   SalesImportRun:
     "One-time Pipedrive import progress log; the imported rows live in the backed-up Sales tables.",
+  SalesFilePullRun:
+    "One-time Pipedrive file pull progress log; the pulled files live in SalesFile, which is backed up.",
   SalesImportUserMap:
     "Admin's Pipedrive-user-to-team-member picks for the one-time import, re-entered on the import screen",
   BotCallLog: "Bot call log, kept 90 days only; every change a bot makes is also in SalesAuditLog, which is backed up",
@@ -133,6 +135,7 @@ type SnapshotTables = {
   salesAuditLogs: unknown[];
   botTokens: unknown[];
   salesSettings: unknown[];
+  salesHistoryEntries: unknown[];
 };
 
 export type DatabaseSnapshot = {
@@ -221,6 +224,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     salesAuditLogs,
     botTokens,
     salesSettings,
+    salesHistoryEntries,
   ] = await Promise.all([
     prisma.teamMember.findMany(),
     prisma.clientAccess.findMany(),
@@ -298,6 +302,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     prisma.salesAuditLog.findMany(),
     prisma.botToken.findMany(),
     prisma.salesSettings.findMany(),
+    prisma.salesHistoryEntry.findMany(),
   ]);
 
   const tables: SnapshotTables = {
@@ -377,6 +382,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     salesAuditLogs,
     botTokens,
     salesSettings,
+    salesHistoryEntries,
   };
 
   const counts = Object.fromEntries(

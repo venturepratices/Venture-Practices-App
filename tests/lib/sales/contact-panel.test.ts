@@ -46,6 +46,8 @@ const state = {
   counts: { people: 0, deals: 0, leads: 0 },
   duplicates: [] as Row[],
   hiddenDuplicate: null as Row | null,
+  /** Notes on whichever contact is loaded (the timeline's `id in` lookup gets none). */
+  notes: [] as Row[],
 };
 
 /** One `findFirst` for both contact tables: the merged-link lookup, the hidden-duplicate check, or the visible lookup by id. */
@@ -81,7 +83,10 @@ const db = {
     count: vi.fn<(args: Args) => Promise<unknown>>(async () => state.counts.leads),
   },
   salesAuditLog: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => []) },
-  salesNote: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => []) },
+  salesNote: {
+    findMany: vi.fn<(args: Args) => Promise<unknown>>(async (args) => ("id" in args.where ? [] : state.notes)),
+    count: vi.fn<(args: Args) => Promise<unknown>>(async () => state.notes.length),
+  },
   teamMember: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => []) },
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -145,7 +150,47 @@ beforeEach(() => {
   state.counts = { people: 0, deals: 0, leads: 0 };
   state.duplicates = [];
   state.hiddenDuplicate = null;
+  state.notes = [];
   requireSalesUserMock.mockReset().mockResolvedValue(rep);
+});
+
+const storedNote = (id: string, body: string, createdAt: string) => ({
+  id,
+  body,
+  pinned: false,
+  createdAt: new Date(createdAt),
+  author: { name: "Ben S." },
+});
+
+describe("loadContactPanel: notes", () => {
+  it("returns the notes attached to a person, newest first, with the author and a count", async () => {
+    state.people.set("p1", storedSarah());
+    state.notes = [storedNote("n2", "Call back Friday", "2026-11-04T10:00:00.000Z"), storedNote("n1", "Intro", "2026-11-01T10:00:00.000Z")];
+
+    const panel = await loadContactPanel(rep, "person", "p1");
+
+    expect(db.salesNote.findMany.mock.calls[0][0]).toMatchObject({
+      where: { personId: "p1", archivedAt: null },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 50,
+    });
+    expect(panel?.noteCount).toBe(2);
+    expect(panel?.notes).toEqual([
+      { id: "n2", body: "Call back Friday", authorName: "Ben S.", pinned: false, createdAt: "2026-11-04T10:00:00.000Z" },
+      { id: "n1", body: "Intro", authorName: "Ben S.", pinned: false, createdAt: "2026-11-01T10:00:00.000Z" },
+    ]);
+  });
+
+  it("returns the notes attached to an organization", async () => {
+    state.organizations.set("o1", storedOak());
+    state.notes = [storedNote("n1", "Drive: https://drive.google.com/drive/folders/abc", "2026-11-01T10:00:00.000Z")];
+
+    const panel = await loadContactPanel(rep, "organization", "o1");
+
+    expect(db.salesNote.findMany.mock.calls[0][0]).toMatchObject({ where: { organizationId: "o1", archivedAt: null } });
+    expect(panel?.noteCount).toBe(1);
+    expect(panel?.notes[0].body).toContain("drive.google.com");
+  });
 });
 
 describe("loadContactPanel: a person", () => {
@@ -197,6 +242,8 @@ describe("loadContactPanel: a person", () => {
       },
       deals: [{ id: "d1", title: "Oak Creek Dental", status: "OPEN", stageName: "Proposal Sent", valueCents: 1_440_000 }],
       leads: [{ id: "l1", title: "Oak Creek Dental", status: "CONVERTED" }],
+      notes: [],
+      noteCount: 0,
       counts: { deals: 1, leads: 1 },
       duplicates: { matches: [{ id: "p2", name: "Sarah Example" }], hiddenMatch: false },
       canEdit: true,
@@ -318,6 +365,8 @@ describe("loadContactPanel: an organization", () => {
       people: [{ id: "p1", name: "Sarah K." }],
       deals: [{ id: "d1", title: "Oak Creek Dental", status: "OPEN", stageName: "Proposal Sent", valueCents: 1_440_000 }],
       leads: [],
+      notes: [],
+      noteCount: 0,
       counts: { people: 1, deals: 1, leads: 0 },
       duplicates: { matches: [], hiddenMatch: true },
       canEdit: true,

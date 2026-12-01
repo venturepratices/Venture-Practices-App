@@ -46,6 +46,7 @@ const state = {
   deals: [] as Row[],
   leads: [] as Row[],
   notes: [] as Row[],
+  history: [] as Row[],
   activities: [] as Row[],
   /** Guarded writes on these ids that match nothing, as if another request changed the row first, and how many times. */
   raced: {} as Record<string, number>,
@@ -101,6 +102,8 @@ const db = {
   salesDeal: linkedDelegate(() => state.deals),
   salesLead: linkedDelegate(() => state.leads),
   salesNote: linkedDelegate(() => state.notes),
+  salesFile: linkedDelegate(() => []),
+  salesHistoryEntry: linkedDelegate(() => state.history),
   salesActivity: linkedDelegate(() => state.activities),
   salesAuditLog: {
     create: vi.fn(async (args: { data: Row }) => args.data),
@@ -187,6 +190,7 @@ const writes = () => [
   ...db.salesDeal.updateMany.mock.calls,
   ...db.salesLead.updateMany.mock.calls,
   ...db.salesNote.updateMany.mock.calls,
+  ...db.salesFile.updateMany.mock.calls,
   ...db.salesActivity.updateMany.mock.calls,
   ...db.salesAuditLog.create.mock.calls,
   ...db.salesAuditLog.createMany.mock.calls,
@@ -207,6 +211,7 @@ beforeEach(() => {
   state.deals = [{ id: "d4", personId: "p2", organizationId: "o1" }];
   state.leads = [{ id: "l3", personId: "p2", organizationId: "o1" }];
   state.notes = linked("n", 4, { personId: "p2", organizationId: null });
+  state.history = [];
   state.activities = linked("a", 2, { personId: "p2" });
   state.raced = {};
 });
@@ -386,7 +391,14 @@ describe("mergeContacts: people", () => {
     ]);
 
     // Every link moves, whatever state the linked row is in.
-    for (const delegate of [db.salesDeal, db.salesLead, db.salesActivity, db.salesNote]) {
+    for (const delegate of [
+      db.salesDeal,
+      db.salesLead,
+      db.salesActivity,
+      db.salesNote,
+      db.salesFile,
+      db.salesHistoryEntry,
+    ]) {
       expect(delegate.updateMany.mock.calls).toEqual([[{ where: { personId: "p2" }, data: { personId: "p1" } }]]);
     }
     expect(db.salesOrganization.updateMany).not.toHaveBeenCalled();

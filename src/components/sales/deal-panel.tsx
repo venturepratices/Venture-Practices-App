@@ -21,7 +21,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ActivityComposer, type ComposerHandle } from "@/components/sales/activity-composer";
 import { DealDetails } from "@/components/sales/deal-details";
 import { DealFiles } from "@/components/sales/deal-files";
-import { DealHistory, type HistoryState } from "@/components/sales/deal-history";
+import { DealNotes } from "@/components/sales/deal-notes";
+import { DealHistory,type HistoryState } from "@/components/sales/deal-history";
 import { DealPanelHeader, PanelCloseButton } from "@/components/sales/deal-panel-header";
 import { NextSteps } from "@/components/sales/next-steps";
 import { useActivityDone } from "@/components/sales/use-activity-done";
@@ -376,6 +377,8 @@ export function DealPanelContent({
         />
 
         <DealDetails data={data} onSaved={onChanged} onEditValue={() => stage && moves.editValue(movable, stage)} />
+
+        <DealNotes notes={data.notes} now={now} />
 
         <DealHistory
           history={history}

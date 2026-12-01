@@ -44,7 +44,10 @@ export type ChildAuditEvent =
       action: "activity_added";
       after: { activityId: string; type: SalesActivityType; subject: string; dueAt: string; hasTime: boolean; createdBy: string };
     }
-  | { action: "activity_done" | "activity_reopened" | "activity_missed"; after: ActivityRef }
+  /** `activity_cancelled` is a HighLevel booking event cancelling a meeting (appointments.ts). */
+  | { action: "activity_done" | "activity_reopened" | "activity_missed" | "activity_cancelled"; after: ActivityRef }
+  /** A HighLevel booking event moved a meeting to a new time, or brought a cancelled one back (appointments.ts). */
+  | { action: "activity_rescheduled"; after: ActivityRef & { dueAt: string; hasTime: boolean } }
   | { action: "activity_removed"; before: ActivityRef }
   | { action: "note_added"; after: { noteId: string } }
   /** Keeps the old text, so an edit never loses what the note said. */

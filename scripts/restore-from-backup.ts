@@ -86,6 +86,8 @@ async function main() {
         await tx.botToken.deleteMany();
         // The settings row has no foreign keys, so an older snapshot without it leaves it as it is.
         if (has("salesSettings")) await tx.salesSettings.deleteMany();
+        // Pipedrive email and call history points at people, deals, leads and organizations, so it goes first.
+        await tx.salesHistoryEntry.deleteMany();
         await tx.salesCustomFieldValue.deleteMany();
         await tx.salesCustomField.deleteMany();
         await tx.salesFile.deleteMany();
@@ -269,6 +271,7 @@ async function main() {
         if (t.salesFiles?.length) await tx.salesFile.createMany({ data: t.salesFiles as never });
         if (t.salesCustomFields?.length) await tx.salesCustomField.createMany({ data: t.salesCustomFields as never });
         if (t.salesCustomFieldValues?.length) await tx.salesCustomFieldValue.createMany({ data: t.salesCustomFieldValues as never });
+        if (t.salesHistoryEntries?.length) await tx.salesHistoryEntry.createMany({ data: t.salesHistoryEntries as never });
         // History rows already in the database stay; only ones missing from it are added back.
         if (t.salesAuditLogs?.length) await tx.salesAuditLog.createMany({ data: t.salesAuditLogs as never, skipDuplicates: true });
         // Bot keys come back turned off: a restored key may be one that was meant to be dead.
@@ -361,6 +364,7 @@ async function main() {
       salesAuditLogs: await prisma.salesAuditLog.count(),
       botTokens: await prisma.botToken.count(),
       salesSettings: await prisma.salesSettings.count(),
+      salesHistoryEntries: await prisma.salesHistoryEntry.count(),
     };
     console.log("Row counts after restore:", restored);
 

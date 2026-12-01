@@ -1,7 +1,9 @@
 import { notFound } from "next/navigation";
 
 import { requireSalesPage } from "@/lib/sales/page-gate";
+import { loadLatestPullRun } from "@/lib/sales/pipedrive/file-pull";
 import { loadImportStatus } from "@/lib/sales/pipedrive/status";
+import { FilePullPanel } from "@/components/sales/file-pull-panel";
 import { ImportView } from "@/components/sales/import-view";
 
 // Copy from Pipedrive: admins only. Gated here as well as in the Sales layout
@@ -12,6 +14,11 @@ export default async function PipedriveImportPage() {
   const actor = await requireSalesPage();
   if (!actor.isAdmin) notFound();
 
-  const status = await loadImportStatus();
-  return <ImportView initial={status} />;
+  const [status, pull] = await Promise.all([loadImportStatus(), loadLatestPullRun()]);
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <ImportView initial={status} />
+      <FilePullPanel initial={pull} />
+    </div>
+  );
 }

@@ -64,6 +64,8 @@ function personPanel(overrides: Partial<PersonPanelData["person"]> = {}, panel: 
       { id: "d1", title: "Oak Creek Dental", status: "OPEN", stageName: "Demo Booked", valueCents: 1440000 },
     ],
     leads: [{ id: "l1", title: "Oak Creek Dental", status: "CONVERTED" }],
+    notes: [],
+    noteCount: 0,
     counts: { deals: 1, leads: 1 },
     duplicates: { matches: [{ id: "p2", name: "Sarah Example" }], hiddenMatch: false },
     canEdit: true,
@@ -93,6 +95,8 @@ function organizationPanel(
     people: [],
     deals: [],
     leads: [],
+    notes: [],
+    noteCount: 0,
     counts: { people: 0, deals: 0, leads: 0 },
     duplicates: { matches: [], hiddenMatch: false },
     canEdit: true,
@@ -246,5 +250,40 @@ describe("ContactPanelBody shows list caps when there are more than 20", () => {
     // The People section's count pill.
     expect(html).toMatch(/People[\s\S]*?>35</);
     expect(html).toContain("Showing 20 of 35.");
+  });
+});
+
+describe("ContactPanelBody's Notes section", () => {
+  const note = (id: string, body: string) => ({ id, body, authorName: "Ben S.", pinned: false, createdAt: "2026-11-04T10:00:00.000Z" });
+  const render = (data: PersonPanelData | OrganizationPanelData) =>
+    clean(renderToString(createElement(ContactPanelBody, { data, now: NOW, onChanged: vi.fn(), onClose: vi.fn() })));
+
+  it("renders no Notes section when there are no notes", () => {
+    expect(render(personPanel())).not.toContain(">Notes<");
+    expect(render(organizationPanel())).not.toContain(">Notes<");
+  });
+
+  it("shows the first three notes, with author and date, and a Show all button for the rest", () => {
+    const notes = [1, 2, 3, 4, 5].map((n) => note(`n${n}`, `Note body ${n}`));
+    const html = render(personPanel({}, { notes, noteCount: 5 }));
+    expect(html).toContain(">Notes<");
+    expect(html).toContain("Note body 3");
+    expect(html).not.toContain("Note body 4");
+    expect(html).toContain("Ben S. · Yesterday");
+    expect(html).toContain("Show all 5 notes");
+  });
+
+  it("turns a Drive URL into a safe clickable link on an organization and escapes the rest", () => {
+    const url = "https://drive.google.com/drive/folders/abc123";
+    const html = render(organizationPanel({}, { notes: [note("n1", `Folder: ${url}. <b>hi</b>`)], noteCount: 1 }));
+    expect(html).toMatch(new RegExp(`<a href="${url}"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>${url}</a>\\.`));
+    expect(html).toContain("&lt;b&gt;hi&lt;/b&gt;");
+    expect(html).not.toContain("<b>hi</b>");
+  });
+
+  it("sits between Leads and History", () => {
+    const html = render(personPanel({}, { notes: [note("n1", "x")], noteCount: 1 }));
+    expect(html.indexOf(">Leads<")).toBeLessThan(html.indexOf(">Notes<"));
+    expect(html.indexOf(">Notes<")).toBeLessThan(html.indexOf(">History<"));
   });
 });

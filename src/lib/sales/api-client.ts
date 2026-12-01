@@ -33,6 +33,8 @@ import type {
   StageRottingInput,
   UpdateSettingsInput,
 } from "@/lib/sales/settings";
+import type { HistoryAnswer, HistoryResume } from "@/lib/sales/pipedrive/history-types";
+import type { PullAnswer, PullRunView } from "@/lib/sales/pipedrive/file-pull-view";
 import type { UserMatch } from "@/lib/sales/pipedrive/import-decide";
 import type { ImportStatus, SavedCheck } from "@/lib/sales/pipedrive/import-view-model";
 import type { DealStatusInput, MoveDealInput, MoveResult, setDealStatus } from "@/lib/sales/stage-moves";
@@ -388,6 +390,11 @@ export function checkImportRequest(): Promise<ApiResult<SavedCheck>> {
   return send("POST", "/api/sales/import/check", {});
 }
 
+/** Admin: the emails-and-calls pull. "count" reads one page per list and writes nothing; "pull" stores one chunk. */
+export function pipedriveHistoryRequest(body: { mode: "count" } | { mode: "pull"; resume: HistoryResume | null }): Promise<ApiResult<HistoryAnswer>> {
+  return send("POST", "/api/sales/import/history", body);
+}
+
 /** Admin: where the copy stands. Never calls Pipedrive. */
 export function getImportStatus(): Promise<ApiResult<ImportStatus>> {
   return get("/api/sales/import/status");
@@ -396,4 +403,16 @@ export function getImportStatus(): Promise<ApiResult<ImportStatus>> {
 /** Admin: which team member a Pipedrive user's records go to. Answers the owner list as it now stands. */
 export function saveImportUserRequest(body: { pipedriveUserId: number; memberId: string }): Promise<ApiResult<{ users: UserMatch[] }>> {
   return send("PUT", "/api/sales/import/users", body);
+}
+
+// --- Pipedrive person/organization file pull (admin) ---
+
+/** Admin: start the file pull (no runId) or work its next chunk. Answers where it stands. */
+export function pullPipedriveFilesRequest(runId: string | null): Promise<ApiResult<PullAnswer>> {
+  return send("POST", "/api/sales/admin/pipedrive/pull-files", runId ? { runId } : {});
+}
+
+/** Admin: where the latest file pull stands. Never calls Pipedrive. */
+export function getFilePullStatus(): Promise<ApiResult<{ run: PullRunView | null }>> {
+  return get("/api/sales/admin/pipedrive/pull-files");
 }

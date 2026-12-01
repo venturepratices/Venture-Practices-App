@@ -17,7 +17,7 @@ export default async function ClientWorkflowInstanceDetailPage({
   const canManage = await canUseCapability("canManageWorkflows");
   const perms = await loadPermissions();
 
-  const [instance, teamMembers, folders, statusOptions, priorityLevelOptions] = await Promise.all([
+  const [instance, teamMembers, folders, templateFolders, statusOptions, priorityLevelOptions] = await Promise.all([
     prisma.workflowInstance.findFirst({
       where: { id: instanceId, clientId },
       include: {
@@ -40,6 +40,7 @@ export default async function ClientWorkflowInstanceDetailPage({
     }),
     canManage ? prisma.teamMember.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }) : Promise.resolve([]),
     canManage ? prisma.workflowFolder.findMany({ where: { clientId }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : Promise.resolve([]),
+    canManage ? prisma.workflowTemplateFolder.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }) : Promise.resolve([]),
     getTaskStatusOptions(),
     getPriorityLevelOptions(),
   ]);
@@ -66,6 +67,7 @@ export default async function ClientWorkflowInstanceDetailPage({
       redirectOnDelete={`/clients/${clientId}/workflows`}
       teamMembers={teamMembers}
       folders={folders}
+      templateFolders={templateFolders}
       recentActivity={recentActivity}
       statusOptions={statusOptions}
       priorityLevelOptions={priorityLevelOptions}

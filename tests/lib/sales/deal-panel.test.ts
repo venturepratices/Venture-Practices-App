@@ -45,6 +45,8 @@ const deal = (extra: Row = {}) => ({
   lostComment: null,
   source: "Referral",
   ownerId: "r",
+  personId: "pe1",
+  organizationId: "o1",
   owner: { id: "r", name: "Rachel P." },
   organization: { id: "o1", name: "Oak Creek Dental" },
   person: { id: "pe1", name: "Sarah K." },
@@ -100,8 +102,9 @@ const signedContract = {
   uploadedBy: { name: "Sarah K." },
 };
 
-function fakeDb(opts: { deal?: Row | null; values?: Row[]; activities?: Row[]; files?: Row[] } = {}) {
+function fakeDb(opts: { deal?: Row | null; values?: Row[]; activities?: Row[]; files?: Row[]; notes?: Row[] } = {}) {
   return {
+    salesNote: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.notes ?? []) },
     salesFile: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.files ?? []) },
     salesDeal: { findFirst: vi.fn<(args: Args) => Promise<unknown>>(async () => (opts.deal === undefined ? deal() : opts.deal)) },
     salesStage: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => STAGES) },

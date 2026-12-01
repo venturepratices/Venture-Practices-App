@@ -72,6 +72,7 @@ function panel(deal: Partial<DealPanelData["deal"]> = {}): DealPanelData {
     canEdit: true,
     territoryHold: null,
     files: [],
+    notes: [],
   };
 }
 

@@ -201,6 +201,20 @@ export async function findFileForDownload(
     where: { ...visibleFileWhere(actor, fileId), archivedAt: null },
     select: { blobPathname: true, name: true, contentType: true, sizeBytes: true },
   });
+  if (!file && actor.isAdmin) {
+    // A file pulled from Pipedrive onto a person or organization has no deal to check: admins only.
+    const pulled = await db.salesFile.findFirst({
+      where: {
+        id: fileId,
+        archivedAt: null,
+        pipedriveId: { not: null },
+        OR: [{ personId: { not: null } }, { organizationId: { not: null } }, { orphan: true }, { leadId: { not: null } }],
+      },
+      select: { blobPathname: true, name: true, contentType: true, sizeBytes: true },
+    });
+    if (!pulled || !isSalesFilePathname(pulled.blobPathname)) return null;
+    return { blobPathname: pulled.blobPathname, name: pulled.name, contentType: pulled.contentType, sizeBytes: pulled.sizeBytes };
+  }
   if (!file || !isSalesFilePathname(file.blobPathname)) return null;
   return { blobPathname: file.blobPathname, name: file.name, contentType: file.contentType, sizeBytes: file.sizeBytes };
 }
