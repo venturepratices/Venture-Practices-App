@@ -164,6 +164,7 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
     canEdit: true,
     territoryHold: null,
     files: [],
+    notes: [],
     ...overrides,
   };
 }
