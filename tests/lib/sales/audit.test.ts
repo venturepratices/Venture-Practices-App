@@ -143,7 +143,8 @@ describe("recordSalesAuditMany", () => {
   function fakeManyTx() {
     const create = vi.fn(async (args: { data: Record<string, unknown> }) => args.data);
     const createMany = vi.fn(async (args: { data: Record<string, unknown>[] }) => ({ count: args.data.length }));
-    return { tx: { salesAuditLog: { create, createMany } } as never, create, createMany };
+    const ghlSyncOutbox = { create: vi.fn(async () => ({})), createMany: vi.fn(async () => ({ count: 0 })) };
+    return { tx: { salesAuditLog: { create, createMany }, ghlSyncOutbox } as never, create, createMany };
   }
 
   const admin = { userId: "z", isAdmin: true, seesAllDeals: true, via: "user" as const };
@@ -166,7 +167,10 @@ describe("recordSalesAuditMany", () => {
     // The rows recordSalesAudit writes for the same entries, one call each.
     await recordSalesAudit(tx, admin, e1, meta);
     await recordSalesAudit(tx, admin, e2, meta);
-    expect(createMany).toHaveBeenCalledWith({ data: [create.mock.calls[0][0].data, create.mock.calls[1][0].data] });
+    // A row that syncs to HighLevel also carries the id its outbox row points at.
+    expect(createMany).toHaveBeenCalledWith({
+      data: [create.mock.calls[0][0].data, { ...create.mock.calls[1][0].data, id: expect.any(String) }],
+    });
     expect(createMany.mock.calls[0][0].data).toEqual([
       {
         actorType: "USER",
@@ -187,6 +191,7 @@ describe("recordSalesAuditMany", () => {
         entityType: "SalesPerson",
         entityId: "p1",
         action: "merged",
+        id: expect.any(String),
         before: undefined,
         after: { droppedId: "p2" },
         ipAddress: "203.0.113.7",

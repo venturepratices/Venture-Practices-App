@@ -6,7 +6,7 @@ import { requestMeta } from "@/lib/sales/audit";
 import { DEAL_NOT_FOUND } from "@/lib/sales/deal-access";
 import { loadDealPanel } from "@/lib/sales/deal-panel";
 import { archiveDeal, updateDeal, updateDealSchema } from "@/lib/sales/deals";
-import { assertSameOrigin, fail, failResponse, readJson } from "@/lib/sales/http";
+import { assertSameOrigin, fail, failResponse, readJson, respondOk } from "@/lib/sales/http";
 
 type Context = { params: Promise<{ dealId: string }> };
 
@@ -36,7 +36,7 @@ export async function PATCH(request: Request, { params }: Context) {
 
     const result = await updateDeal(actor, dealId, body.data, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ deal: result.deal });
+    return respondOk({ deal: result.deal });
   } catch (error) {
     return toErrorResponse(error);
   }
@@ -52,7 +52,7 @@ export async function DELETE(request: Request, { params }: Context) {
 
     const result = await archiveDeal(actor, dealId, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ ok: true });
+    return respondOk({ ok: true });
   } catch (error) {
     return toErrorResponse(error);
   }

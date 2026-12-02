@@ -1,9 +1,7 @@
-import { NextResponse } from "next/server";
-
 import { toErrorResponse } from "@/lib/permissions";
 import { requireSalesActor } from "@/lib/sales/actor";
 import { requestMeta } from "@/lib/sales/audit";
-import { failResponse, readJson } from "@/lib/sales/http";
+import { failResponse, readJson, respondOk } from "@/lib/sales/http";
 import { editNote, noteSchema } from "@/lib/sales/notes";
 
 type Context = { params: Promise<{ noteId: string }> };
@@ -19,7 +17,7 @@ export async function PATCH(request: Request, { params }: Context) {
 
     const result = await editNote(actor, noteId, body.data, requestMeta(request));
     if (!result.ok) return failResponse(result);
-    return NextResponse.json(result);
+    return respondOk(result);
   } catch (error) {
     return toErrorResponse(error);
   }

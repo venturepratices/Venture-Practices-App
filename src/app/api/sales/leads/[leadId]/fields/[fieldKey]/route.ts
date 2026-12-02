@@ -1,10 +1,8 @@
-import { NextResponse } from "next/server";
-
 import { toErrorResponse } from "@/lib/permissions";
 import { requireSalesActor } from "@/lib/sales/actor";
 import { requestMeta } from "@/lib/sales/audit";
 import { dealFieldSchema } from "@/lib/sales/deals";
-import { failResponse, readJson } from "@/lib/sales/http";
+import { failResponse, readJson, respondOk } from "@/lib/sales/http";
 import { setLeadField } from "@/lib/sales/leads";
 
 type Context = { params: Promise<{ leadId: string; fieldKey: string }> };
@@ -21,7 +19,7 @@ export async function PUT(request: Request, { params }: Context) {
 
     const result = await setLeadField(actor, leadId, fieldKey, body.data.value, requestMeta(request));
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ value: result.value });
+    return respondOk({ value: result.value });
   } catch (error) {
     return toErrorResponse(error);
   }

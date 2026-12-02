@@ -1,5 +1,4 @@
 import { get } from "@vercel/blob";
-import { NextResponse } from "next/server";
 
 import { toErrorResponse } from "@/lib/permissions";
 import { requireSalesActor } from "@/lib/sales/actor";
@@ -12,7 +11,7 @@ import {
   findFileForDownload,
   removeDealFile,
 } from "@/lib/sales/files";
-import { assertSameOrigin, fail, failResponse } from "@/lib/sales/http";
+import { assertSameOrigin, fail, failResponse, respondOk } from "@/lib/sales/http";
 
 type Context = { params: Promise<{ fileId: string }> };
 
@@ -60,7 +59,7 @@ export async function DELETE(request: Request, { params }: Context) {
 
     const result = await removeDealFile(actor, fileId, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ ok: true, changed: result.changed });
+    return respondOk({ ok: true, changed: result.changed });
   } catch (error) {
     return toErrorResponse(error);
   }

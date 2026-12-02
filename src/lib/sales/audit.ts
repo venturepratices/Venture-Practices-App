@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
+
 import type { Prisma } from "@/generated/prisma/client";
 import type { SalesActor } from "@/lib/sales/access";
+import { ghlSyncIntent, type GhlSyncAudit } from "@/lib/sales/ghl-sync-intent";
 
 /** Who made a change when it was not a person or a bot key: a rule, a webhook, or a data import. */
 export type SalesSystemActor = { system: "rule" | "webhook" | "import" };
@@ -66,10 +69,61 @@ function auditRow(
 }
 
 /**
+ * The outbox row for one history row, or null when the change does not sync.
+ * Never throws: a bug in the sync filter must not break the change it describes,
+ * so a failure is logged and the change goes through unqueued.
+ */
+function outboxRow(
+  actor: SalesActor | SalesSystemActor,
+  entry: SalesAuditEntry,
+  actorType: GhlSyncAudit["actorType"],
+  auditLogId: string,
+): Prisma.GhlSyncOutboxCreateManyInput | null {
+  try {
+    const intent = ghlSyncIntent({
+      actorType,
+      systemSource: "system" in actor && actor.system !== "webhook" ? actor.system : undefined,
+      entityType: entry.entityType,
+      entityId: entry.entityId,
+      action: entry.action,
+      before: entry.before,
+      after: entry.after,
+    });
+    if (!intent) return null;
+    return {
+      kind: intent.kind,
+      entityType: intent.entityType,
+      entityId: intent.entityId,
+      auditLogId,
+      payload: intent.payload as Prisma.InputJsonObject,
+      idempotencyKey: `${intent.kind}:${intent.entityId}:${auditLogId}`,
+      // With the kill switch off the row is kept as history but the drain never picks it up.
+      status: process.env.GHL_SYNC_ENABLED === "true" ? "pending" : "skipped",
+      attempts: 0,
+      nextAttemptAt: new Date(),
+    };
+  } catch (error) {
+    console.warn("HighLevel sync intent failed; change kept, not queued:", error);
+    return null;
+  }
+}
+
+/** Runs an outbox write; a failure is logged and the change goes through unqueued. */
+async function writeOutbox(write: () => Promise<unknown>): Promise<void> {
+  try {
+    await write();
+  } catch (error) {
+    console.warn("HighLevel outbox write failed; change kept, not queued:", error);
+  }
+}
+
+/**
  * Adds one row to the locked history log, inside the caller's transaction so the
  * change and its history commit or roll back together. A bot is logged as BOT
  * under the person it works for, with the key that made the change; rules and
  * imports are SYSTEM with no person. Pass `requestMeta(request)` from a route.
+ * A change that should reach HighLevel also queues an outbox row in the same
+ * transaction.
  */
 export async function recordSalesAudit(
   tx: Prisma.TransactionClient,
@@ -77,14 +131,20 @@ export async function recordSalesAudit(
   entry: SalesAuditEntry,
   meta: Partial<SalesRequestMeta> = {},
 ): Promise<void> {
-  await tx.salesAuditLog.create({ data: auditRow(actor, entry, meta) });
+  const row = auditRow(actor, entry, meta);
+  const created = await tx.salesAuditLog.create({ data: row });
+  const auditLogId = (created as { id?: unknown } | null | undefined)?.id;
+  if (typeof auditLogId !== "string") return;
+  const outbox = outboxRow(actor, entry, row.actorType, auditLogId);
+  if (outbox) await writeOutbox(() => tx.ghlSyncOutbox.create({ data: outbox }));
 }
 
 /**
  * Adds many rows in one insert, exactly the rows `recordSalesAudit` would write
  * one by one, inside the caller's transaction (a merge of contacts can touch
  * hundreds of deals, and one round trip each could outlast the transaction).
- * No rows, no insert.
+ * No rows, no insert. Rows that sync to HighLevel get their id up front so the
+ * outbox rows can point at them, and are queued in one more insert.
  */
 export async function recordSalesAuditMany(
   tx: Prisma.TransactionClient,
@@ -94,7 +154,18 @@ export async function recordSalesAuditMany(
 ): Promise<void> {
   const data = entries.map((entry) => auditRow(actor, entry, meta));
   if (data.length === 0) return;
-  await tx.salesAuditLog.createMany({ data });
+
+  const outbox: Prisma.GhlSyncOutboxCreateManyInput[] = [];
+  const rows = data.map((row, i) => {
+    const id = randomUUID();
+    const queued = outboxRow(actor, entries[i], row.actorType, id);
+    if (!queued) return row;
+    outbox.push(queued);
+    return { ...row, id };
+  });
+
+  await tx.salesAuditLog.createMany({ data: rows });
+  if (outbox.length > 0) await writeOutbox(() => tx.ghlSyncOutbox.createMany({ data: outbox }));
 }
 
 function isEqual(a: unknown, b: unknown): boolean {

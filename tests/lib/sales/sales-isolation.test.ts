@@ -53,6 +53,13 @@ describe("guard: Sales code reaches no shared channel", () => {
   });
 });
 
+describe("guard: the HighLevel sync folder is deliberately outside the pattern", () => {
+  it("allows @/lib/ghl imports", () => {
+    expect('import x from "@/lib/ghl/drain"').not.toMatch(FORBIDDEN);
+    expect("scheduleGhlDrain()").not.toMatch(FORBIDDEN);
+  });
+});
+
 describe("guard: the bot-facing code never mentions Sales", () => {
   it("src/lib/agent-data.ts, src/app/api/agent and src/app/api/mcp", () => {
     const files = ["src/lib/agent-data.ts", ...sourceFiles("src/app/api/agent"), ...sourceFiles("src/app/api/mcp")];

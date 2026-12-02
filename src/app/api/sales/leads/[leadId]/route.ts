@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { toErrorResponse } from "@/lib/permissions";
 import { chargeBotRows, requireSalesActor } from "@/lib/sales/actor";
 import { requestMeta } from "@/lib/sales/audit";
-import { assertSameOrigin, fail, failResponse, readJson } from "@/lib/sales/http";
+import { assertSameOrigin, fail, failResponse, readJson, respondOk } from "@/lib/sales/http";
 import { LEAD_NOT_FOUND } from "@/lib/sales/lead-access";
 import { loadLeadPanel } from "@/lib/sales/lead-panel";
 import { deleteLead, updateLead, updateLeadSchema } from "@/lib/sales/leads";
@@ -36,7 +36,7 @@ export async function PATCH(request: Request, { params }: Context) {
 
     const result = await updateLead(actor, leadId, body.data, requestMeta(request));
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ lead: result.lead });
+    return respondOk({ lead: result.lead });
   } catch (error) {
     return toErrorResponse(error);
   }
@@ -52,7 +52,7 @@ export async function DELETE(request: Request, { params }: Context) {
 
     const result = await deleteLead(actor, leadId, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ ok: true });
+    return respondOk({ ok: true });
   } catch (error) {
     return toErrorResponse(error);
   }

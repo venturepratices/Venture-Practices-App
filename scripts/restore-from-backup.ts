@@ -86,6 +86,9 @@ async function main() {
         await tx.botToken.deleteMany();
         // The settings row has no foreign keys, so an older snapshot without it leaves it as it is.
         if (has("salesSettings")) await tx.salesSettings.deleteMany();
+        // The HighLevel sync queue and settings row have no foreign keys; an older snapshot without them leaves them as they are.
+        if (has("ghlSyncOutboxes")) await tx.ghlSyncOutbox.deleteMany();
+        if (has("ghlSyncConfigs")) await tx.ghlSyncConfig.deleteMany();
         // Pipedrive email and call history points at people, deals, leads and organizations, so it goes first.
         await tx.salesHistoryEntry.deleteMany();
         // Hot 100 pins point at people, deals and leads, so they go before them too.
@@ -281,6 +284,8 @@ async function main() {
           await tx.botToken.createMany({ data: t.botTokens.map((row) => restoredBotToken(row as object)) as never });
         if (t.salesSettings?.length) await tx.salesSettings.createMany({ data: t.salesSettings as never });
         if (t.hotListEntries?.length) await tx.hotListEntry.createMany({ data: t.hotListEntries as never });
+        if (t.ghlSyncOutboxes?.length) await tx.ghlSyncOutbox.createMany({ data: t.ghlSyncOutboxes as never });
+        if (t.ghlSyncConfigs?.length) await tx.ghlSyncConfig.createMany({ data: t.ghlSyncConfigs as never });
       },
       { timeout: 120_000 }
     );
@@ -369,6 +374,8 @@ async function main() {
       salesSettings: await prisma.salesSettings.count(),
       salesHistoryEntries: await prisma.salesHistoryEntry.count(),
       hotListEntries: await prisma.hotListEntry.count(),
+      ghlSyncOutboxes: await prisma.ghlSyncOutbox.count(),
+      ghlSyncConfigs: await prisma.ghlSyncConfig.count(),
     };
     console.log("Row counts after restore:", restored);
 
