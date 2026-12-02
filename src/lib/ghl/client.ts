@@ -1,7 +1,13 @@
 /**
  * Outbound HighLevel client for the App -> HighLevel sync. Write-capable and
  * deliberately separate from `src/lib/highlevel.ts` (the read-only inbound
- * client). Callers treat `getGhlCreds() === null` as "sync disabled".
+ * client).
+ *
+ * `getGhlCreds()` means "we have a token and a location" — the admin backfill
+ * steps use it before DJ flips the enabled switch, so GHL_SYNC_ENABLED is
+ * checked separately by `isGhlSyncEnabled()` (and by the drain, via
+ * `getSyncConfig().enabled`). The split lets DJ do his cutover in the planned
+ * order: add the token, run backfill, THEN flip the switch.
  */
 
 const HL_BASE = "https://services.leadconnectorhq.com";
@@ -42,13 +48,17 @@ export type GhlClient = {
 
 export type GhlCreds = { token: string; locationId: string };
 
-/** The token and location, or null when sync is off or unconfigured. */
+/** The token and location, or null when either env var is unset. Does NOT check GHL_SYNC_ENABLED — use `isGhlSyncEnabled()` for that. */
 export function getGhlCreds(): GhlCreds | null {
   const token = process.env.GHL_PRIVATE_INTEGRATION_TOKEN?.trim();
   const locationId = process.env.GHL_LOCATION_ID?.trim();
   if (!token || !locationId) return null;
-  if (process.env.GHL_SYNC_ENABLED !== "true") return null;
   return { token, locationId };
+}
+
+/** Cheap env-only check (no DB hit) that scheduleGhlDrain uses before firing after(drain). */
+export function isGhlSyncEnabled(): boolean {
+  return process.env.GHL_SYNC_ENABLED === "true";
 }
 
 // --- Token bucket: 100 requests per 10 seconds, refilled continuously. ---

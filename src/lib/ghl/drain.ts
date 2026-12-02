@@ -3,7 +3,7 @@ import { after } from "next/server";
 import type { GhlSyncOutbox } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 
-import { LOCAL_RATE_LIMIT_MESSAGE, ghlClient, getGhlCreds, type GhlClient, type SendResult } from "./client";
+import { LOCAL_RATE_LIMIT_MESSAGE, ghlClient, getGhlCreds, isGhlSyncEnabled, type GhlClient, type SendResult } from "./client";
 import { getSyncConfig, type SyncConfig } from "./config";
 import { senderFor } from "./senders";
 
@@ -145,7 +145,10 @@ async function settle(
 
 /** Drains after the response is sent. Outside a request there is nothing to attach to, which is fine: the daily cron catches up. */
 export function scheduleGhlDrain(): void {
-  if (!getGhlCreds()) return;
+  // Both checks are env-only (no DB): a mutation hits this on every write, and we
+  // do not want to pay a `getSyncConfig` round trip just to find out sync is off.
+  // `drainGhlOutboxBatch` re-checks the full config (including pausedAt) before it runs.
+  if (!getGhlCreds() || !isGhlSyncEnabled()) return;
   try {
     after(() => drainGhlOutboxBatch().catch((error) => console.warn("ghl drain failed", error)));
   } catch {

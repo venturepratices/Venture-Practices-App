@@ -1,8 +1,10 @@
 import { getGhlCreds, GhlApiError, hlGet } from "@/lib/ghl/client";
 
 // The only place the admin backfill routes touch the HighLevel client, so a
-// change to the client's shape is fixed here and nowhere else. The client
-// refuses every call until the token, location and GHL_SYNC_ENABLED are set.
+// change to the client's shape is fixed here and nowhere else. These routes
+// run BEFORE DJ flips GHL_SYNC_ENABLED (they are the "fill the queue so the
+// switch-on is boring" step of the cutover), so they only need the token and
+// the location — not the enabled flag.
 
 export type GhlPipeline = {
   id: string;
@@ -42,7 +44,7 @@ export function ghlErrorResponse(error: unknown): { error: string; status: numbe
   return { error: error.message, status: error.status === 401 || error.status === 0 ? 503 : 502 };
 }
 
-export const NOT_CONFIGURED = "HighLevel sync is not configured. Set the token, location and GHL_SYNC_ENABLED first.";
+export const NOT_CONFIGURED = "HighLevel sync is not configured. Set GHL_PRIVATE_INTEGRATION_TOKEN and GHL_LOCATION_ID in Vercel first.";
 
 export function ghlConfigured(): boolean {
   return getGhlCreds() !== null;

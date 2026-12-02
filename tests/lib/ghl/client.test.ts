@@ -8,6 +8,7 @@ import {
   hlGet,
   hlPost,
   hlPut,
+  isGhlSyncEnabled,
   resetGhlClientState,
 } from "@/lib/ghl/client";
 
@@ -30,7 +31,7 @@ afterEach(() => {
 });
 
 describe("getGhlCreds", () => {
-  it("returns the token and location when everything is set", () => {
+  it("returns the token and location when both are set", () => {
     expect(getGhlCreds()).toEqual({ token: "tok", locationId: "loc1" });
   });
 
@@ -39,11 +40,22 @@ describe("getGhlCreds", () => {
     expect(getGhlCreds()).toBeNull();
   });
 
-  it("is null unless GHL_SYNC_ENABLED is exactly true", () => {
+  it("does NOT check GHL_SYNC_ENABLED (admin backfill runs before the switch is flipped)", () => {
     process.env.GHL_SYNC_ENABLED = "false";
-    expect(getGhlCreds()).toBeNull();
+    expect(getGhlCreds()).toEqual({ token: "tok", locationId: "loc1" });
     delete process.env.GHL_SYNC_ENABLED;
-    expect(getGhlCreds()).toBeNull();
+    expect(getGhlCreds()).toEqual({ token: "tok", locationId: "loc1" });
+  });
+});
+
+describe("isGhlSyncEnabled", () => {
+  it("is true only when the env var is exactly 'true'", () => {
+    process.env.GHL_SYNC_ENABLED = "true";
+    expect(isGhlSyncEnabled()).toBe(true);
+    process.env.GHL_SYNC_ENABLED = "false";
+    expect(isGhlSyncEnabled()).toBe(false);
+    delete process.env.GHL_SYNC_ENABLED;
+    expect(isGhlSyncEnabled()).toBe(false);
   });
 });
 
@@ -107,10 +119,15 @@ describe("requests", () => {
     await expect(hlGet("/a")).resolves.toEqual({ ok: true });
   });
 
-  it("throws when sync is not configured", async () => {
-    delete process.env.GHL_SYNC_ENABLED;
+  it("throws when creds are missing (no token)", async () => {
+    delete process.env.GHL_PRIVATE_INTEGRATION_TOKEN;
     await expect(hlGet("/a")).rejects.toMatchObject({ retryable: false });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still runs while GHL_SYNC_ENABLED is off — backfill admin routes rely on this", async () => {
+    delete process.env.GHL_SYNC_ENABLED;
+    await expect(hlGet("/a")).resolves.toEqual({ ok: true });
   });
 });
 
