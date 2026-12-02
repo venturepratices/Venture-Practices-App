@@ -342,6 +342,7 @@ model TeamMember {
   salesNotes                   SalesNote[]                    @relation("SalesNoteAuthor")
   salesFiles                   SalesFile[]                    @relation("SalesFileUploader")
   botTokens                    BotToken[]                     @relation("BotTokenActingFor")
+  hotListEntries               HotListEntry[]                 @relation("HotListEntryUser")
 }
 
 /**
@@ -2100,6 +2101,7 @@ model SalesLead {
   files        SalesFile[]
   customValues SalesCustomFieldValue[]
   history      SalesHistoryEntry[]
+  hotEntries   HotListEntry[]
 
   @@index([status, createdAt])
   @@index([ownerId, status, createdAt])
@@ -2148,6 +2150,7 @@ model SalesDeal {
   files             SalesFile[]
   customValues      SalesCustomFieldValue[]
   history           SalesHistoryEntry[]
+  hotEntries        HotListEntry[]
 
   @@index([pipelineId, status, stageId])
   @@index([pipelineId, status, updatedAt])
@@ -2484,7 +2487,38 @@ model SalesSettings {
   roundRobinMemberIds String[]            @default([])
   singleAssigneeId    String?
   rrCursor            Int                 @default(0)
+  // Hot 100: days of silence before an entry is suggested for dropping,
+  // who may see a rep's list ("only_me" | "team"), and the Monday Slack digest.
+  hotAutoDropDays     Int                 @default(30)
+  hotVisibility       String              @default("only_me")
+  hotMondayDigest     Boolean             @default(false)
   updatedAt           DateTime            @updatedAt
+}
+
+// A rep's personal Hot 100 list: up to 100 leads or deals they are working
+// hardest. Exactly one of leadId / dealId is set. Dropping is soft (droppedAt);
+// re-adding revives the same row. Prisma treats null as distinct in these
+// unique indexes, so one rep can hold many rows with a null leadId.
+model HotListEntry {
+  id              String     @id @default(cuid())
+  userId          String
+  user            TeamMember @relation("HotListEntryUser", fields: [userId], references: [id], onDelete: Restrict)
+  leadId          String?
+  lead            SalesLead? @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  dealId          String?
+  deal            SalesDeal? @relation(fields: [dealId], references: [id], onDelete: Restrict)
+  rank            Int
+  pinnedForWeekAt DateTime?
+  addedAt         DateTime   @default(now())
+  droppedAt       DateTime?
+  note            String?
+
+  @@unique([userId, leadId])
+  @@unique([userId, dealId])
+  @@index([userId, rank])
+  @@index([userId, droppedAt])
+  @@index([leadId])
+  @@index([dealId])
 }
 
 // ---------------------------------------------------------------------------

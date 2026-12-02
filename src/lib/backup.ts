@@ -39,7 +39,7 @@ export const BACKUP_MODEL_KEYS: readonly string[] = [
   "teamMemberBusyBlock", "teamMemberGmailConnection",
   "salesPipeline", "salesStage", "salesOrganization", "salesPerson", "salesLead", "salesDeal",
   "salesActivity", "salesNote", "salesFile", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
-  "botToken", "salesSettings", "salesHistoryEntry", "ghlSyncOutbox", "ghlSyncConfig",
+  "botToken", "salesSettings", "salesHistoryEntry", "hotListEntry", "ghlSyncOutbox", "ghlSyncConfig",
 ];
 
 export const BACKUP_EXCLUDED_MODELS: Record<string, string> = {
@@ -136,6 +136,7 @@ type SnapshotTables = {
   botTokens: unknown[];
   salesSettings: unknown[];
   salesHistoryEntries: unknown[];
+  hotListEntries: unknown[];
   ghlSyncOutboxes: unknown[];
   ghlSyncConfigs: unknown[];
 };
@@ -227,6 +228,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     botTokens,
     salesSettings,
     salesHistoryEntries,
+    hotListEntries,
     ghlSyncOutboxes,
     ghlSyncConfigs,
   ] = await Promise.all([
@@ -307,6 +309,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     prisma.botToken.findMany(),
     prisma.salesSettings.findMany(),
     prisma.salesHistoryEntry.findMany(),
+    prisma.hotListEntry.findMany(),
     prisma.ghlSyncOutbox.findMany(),
     prisma.ghlSyncConfig.findMany(),
   ]);
@@ -389,6 +392,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     botTokens,
     salesSettings,
     salesHistoryEntries,
+    hotListEntries,
     ghlSyncOutboxes,
     ghlSyncConfigs,
   };
