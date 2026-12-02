@@ -88,6 +88,7 @@ async function main() {
         if (has("salesSettings")) await tx.salesSettings.deleteMany();
         // Pipedrive email and call history points at people, deals, leads and organizations, so it goes first.
         await tx.salesHistoryEntry.deleteMany();
+        await tx.salesTimelinePin.deleteMany();
         await tx.salesCustomFieldValue.deleteMany();
         await tx.salesCustomField.deleteMany();
         await tx.salesFile.deleteMany();
@@ -272,6 +273,7 @@ async function main() {
         if (t.salesCustomFields?.length) await tx.salesCustomField.createMany({ data: t.salesCustomFields as never });
         if (t.salesCustomFieldValues?.length) await tx.salesCustomFieldValue.createMany({ data: t.salesCustomFieldValues as never });
         if (t.salesHistoryEntries?.length) await tx.salesHistoryEntry.createMany({ data: t.salesHistoryEntries as never });
+        if (t.salesTimelinePins?.length) await tx.salesTimelinePin.createMany({ data: t.salesTimelinePins as never });
         // History rows already in the database stay; only ones missing from it are added back.
         if (t.salesAuditLogs?.length) await tx.salesAuditLog.createMany({ data: t.salesAuditLogs as never, skipDuplicates: true });
         // Bot keys come back turned off: a restored key may be one that was meant to be dead.
@@ -365,6 +367,7 @@ async function main() {
       botTokens: await prisma.botToken.count(),
       salesSettings: await prisma.salesSettings.count(),
       salesHistoryEntries: await prisma.salesHistoryEntry.count(),
+      salesTimelinePins: await prisma.salesTimelinePin.count(),
     };
     console.log("Row counts after restore:", restored);
 
