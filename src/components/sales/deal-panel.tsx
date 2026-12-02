@@ -23,6 +23,7 @@ import { DealDetails } from "@/components/sales/deal-details";
 import { DealFiles } from "@/components/sales/deal-files";
 import { DealNotes } from "@/components/sales/deal-notes";
 import { DealHistory,type HistoryState } from "@/components/sales/deal-history";
+import { GmailThreadsSection } from "@/components/sales/gmail-threads-section";
 import { DealPanelHeader, PanelCloseButton } from "@/components/sales/deal-panel-header";
 import { NextSteps } from "@/components/sales/next-steps";
 import { useActivityDone } from "@/components/sales/use-activity-done";
@@ -379,6 +380,12 @@ export function DealPanelContent({
         <DealDetails data={data} onSaved={onChanged} onEditValue={() => stage && moves.editValue(movable, stage)} />
 
         <DealNotes notes={data.notes} now={now} />
+
+        <GmailThreadsSection
+          dealId={deal.id}
+          email={deal.person?.email ?? null}
+          personName={deal.person?.name ?? null}
+        />
 
         <DealHistory
           history={history}

@@ -17,6 +17,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Missing email." }, { status: 400 });
   }
   const leadId = searchParams.get("leadId")?.trim() || null;
+  const dealId = searchParams.get("dealId")?.trim() || null;
   const rawLimit = Number(searchParams.get("limit") ?? 20);
   const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.floor(rawLimit))) : 20;
 
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
 
   try {
     const threads = await listThreadsForEmail(session.user.id, email, limit);
-    await logGmailView(actor, "gmail.threads.list", leadId ?? email, {
+    await logGmailView(actor, "gmail.threads.list", leadId ?? dealId ?? email, {
       email,
       resultCount: threads.length,
     });

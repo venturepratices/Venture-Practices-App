@@ -49,7 +49,7 @@ const deal = (extra: Row = {}) => ({
   organizationId: "o1",
   owner: { id: "r", name: "Rachel P." },
   organization: { id: "o1", name: "Oak Creek Dental" },
-  person: { id: "pe1", name: "Sarah K." },
+  person: { id: "pe1", name: "Sarah K.", email: null },
   expectedCloseDate: null,
   pipeline: PIPELINE,
   ...extra,
@@ -140,12 +140,14 @@ describe("loadDealPanel", () => {
     expect(await loadDealPanel(admin, "d1", db as never)).toBeNull();
   });
 
-  it("never selects a person's email or phone", async () => {
+  it("selects the person's email (for Gmail threads) but never their phone", async () => {
     const db = fakeDb();
     await loadDealPanel(rep, "d1", db as never);
 
     const select = JSON.stringify(db.salesDeal.findFirst.mock.calls[0][0].select);
-    expect(select).not.toContain('"email"');
+    // Email is allowed so the Gmail threads section on the deal panel knows
+    // who to look up. Phone stays off the panel — it has no use here.
+    expect(select).toContain('"email"');
     expect(select).not.toContain('"phone"');
   });
 
@@ -172,7 +174,7 @@ describe("loadDealPanel", () => {
       source: "Referral",
       owner: { id: "r", name: "Rachel P." },
       organization: { id: "o1", name: "Oak Creek Dental" },
-      person: { id: "pe1", name: "Sarah K." },
+      person: { id: "pe1", name: "Sarah K.", email: null },
       expectedCloseDate: null,
     });
     expect(panel?.pipeline).toEqual(PIPELINE);

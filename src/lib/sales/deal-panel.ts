@@ -105,7 +105,7 @@ export type DealPanelData = {
     source: string | null;
     owner: SalesMemberOption;
     organization: { id: string; name: string } | null;
-    person: { id: string; name: string } | null;
+    person: { id: string; name: string; email: string | null } | null;
     /** The app-time day the deal should close, "YYYY-MM-DD", or null when none is set (the forecast counts it under "No close date"). */
     expectedCloseDate: string | null;
   };
@@ -140,7 +140,7 @@ const PANEL_DEAL_SELECT = {
   organizationId: true,
   owner: { select: { id: true, name: true } },
   organization: { select: { id: true, name: true } },
-  person: { select: { id: true, name: true } },
+  person: { select: { id: true, name: true, email: true } },
   expectedCloseDate: true,
   pipeline: { select: BOARD_PIPELINE_SELECT },
 } satisfies Prisma.SalesDealSelect;

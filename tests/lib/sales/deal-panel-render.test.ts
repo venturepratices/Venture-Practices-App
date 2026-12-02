@@ -153,7 +153,7 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
       source: null,
       owner: MEMBERS_T24[0],
       organization: { id: "o1", name: "Oak Creek Dental" },
-      person: { id: "pe1", name: "Sarah K." },
+      person: { id: "pe1", name: "Sarah K.", email: null },
       expectedCloseDate: null,
     },
     pipeline: PIPELINE_T24,
