@@ -29,6 +29,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     priorityLevelOptions,
     salesDueCount,
     salesLeadCount,
+    hotCount,
   ] = await Promise.all([
     // Sidebar client list scoped to what this user may access.
     prisma.client.findMany({ where: clientWhere, select: { id: true, name: true }, orderBy: { name: "asc" } }),
@@ -50,6 +51,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       : Promise.resolve(0),
     // The count beside Sales > Marketing Inbox: their own open leads.
     salesOn && perms ? prisma.salesLead.count({ where: salesLeadCountWhere(perms.userId) }) : Promise.resolve(0),
+    // The count beside Sales > Hot 100: accounts on their own list (not dropped).
+    salesOn && perms
+      ? prisma.hotListEntry.count({ where: { userId: perms.userId, droppedAt: null } })
+      : Promise.resolve(0),
   ]);
 
   return (
@@ -77,7 +82,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             // Revenue Team (Sales): existing area, admin or canUseSales.
             salesNavGroup(
               { isAdmin: !!perms?.isAdmin, canUseSales: !!perms?.caps.canUseSales },
-              { due: salesDueCount, leads: salesLeadCount },
+              { due: salesDueCount, leads: salesLeadCount, hot: hotCount },
             ),
           ].filter((g): g is NonNullable<typeof g> => g !== null)}
         />

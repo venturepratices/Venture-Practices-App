@@ -39,7 +39,7 @@ export const BACKUP_MODEL_KEYS: readonly string[] = [
   "teamMemberBusyBlock", "teamMemberGmailConnection",
   "salesPipeline", "salesStage", "salesOrganization", "salesPerson", "salesLead", "salesDeal",
   "salesActivity", "salesNote", "salesFile", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
-  "botToken", "salesSettings", "salesHistoryEntry",
+  "botToken", "salesSettings", "salesHistoryEntry", "hotListEntry",
 ];
 
 export const BACKUP_EXCLUDED_MODELS: Record<string, string> = {
@@ -136,6 +136,7 @@ type SnapshotTables = {
   botTokens: unknown[];
   salesSettings: unknown[];
   salesHistoryEntries: unknown[];
+  hotListEntries: unknown[];
 };
 
 export type DatabaseSnapshot = {
@@ -225,6 +226,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     botTokens,
     salesSettings,
     salesHistoryEntries,
+    hotListEntries,
   ] = await Promise.all([
     prisma.teamMember.findMany(),
     prisma.clientAccess.findMany(),
@@ -303,6 +305,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     prisma.botToken.findMany(),
     prisma.salesSettings.findMany(),
     prisma.salesHistoryEntry.findMany(),
+    prisma.hotListEntry.findMany(),
   ]);
 
   const tables: SnapshotTables = {
@@ -383,6 +386,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     botTokens,
     salesSettings,
     salesHistoryEntries,
+    hotListEntries,
   };
 
   const counts = Object.fromEntries(

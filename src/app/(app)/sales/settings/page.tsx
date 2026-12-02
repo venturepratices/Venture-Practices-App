@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 
 import { requireSalesPage } from "@/lib/sales/page-gate";
-import { loadLeadAssignmentView, loadStageSettings } from "@/lib/sales/settings";
+import { loadHotSettings, loadLeadAssignmentView, loadStageSettings } from "@/lib/sales/settings";
 import { SettingsView } from "@/components/sales/settings-view";
 
 // Sales settings (Decision 28): admins only. "Who gets new leads", "Rules
@@ -12,6 +12,10 @@ export default async function SalesSettingsPage() {
   const actor = await requireSalesPage();
   if (!actor.isAdmin) notFound();
 
-  const [assignment, pipelines] = await Promise.all([loadLeadAssignmentView(), loadStageSettings()]);
-  return <SettingsView assignment={assignment} pipelines={pipelines} />;
+  const [assignment, pipelines, hot] = await Promise.all([
+    loadLeadAssignmentView(),
+    loadStageSettings(),
+    loadHotSettings(),
+  ]);
+  return <SettingsView assignment={assignment} pipelines={pipelines} hot={hot} />;
 }

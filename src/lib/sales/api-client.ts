@@ -28,6 +28,8 @@ import type { LeadRowsPage } from "@/lib/sales/leads-page";
 import type { LeadsQuery } from "@/lib/sales/leads-query";
 import { leadsQueryToSearch } from "@/lib/sales/leads-query";
 import type {
+  HotSettings,
+  HotSettingsInput,
   LeadAssignmentSettings,
   LeadAssignmentView,
   StageRottingInput,
@@ -361,6 +363,11 @@ export function saveSettingsRequest(
   body: UpdateSettingsInput,
 ): Promise<ApiResult<{ settings: LeadAssignmentSettings; view: LeadAssignmentView }>> {
   return send("PATCH", "/api/sales/settings", body);
+}
+
+/** Admin: save the Hot 100 choices. Answers the settings as saved. */
+export function saveHotSettingsRequest(body: HotSettingsInput): Promise<ApiResult<{ settings: HotSettings }>> {
+  return send("PATCH", "/api/sales/settings/hot-100", body);
 }
 
 /** Admin: save per-stage rotting days for one pipeline. Answers the stages as sent (Task 25). */
