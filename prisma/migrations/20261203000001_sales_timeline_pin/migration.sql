@@ -12,7 +12,7 @@ CREATE TABLE "SalesTimelinePin" (
 );
 
 -- CreateIndex
-CREATE UNIQUE INDEX "SalesTimelinePin_userId_targetKind_targetId_eventKind_eventId_key" ON "SalesTimelinePin"("userId", "targetKind", "targetId", "eventKind", "eventId");
+CREATE UNIQUE INDEX "SalesTimelinePin_unique" ON "SalesTimelinePin"("userId", "targetKind", "targetId", "eventKind", "eventId");
 
 -- CreateIndex
 CREATE INDEX "SalesTimelinePin_targetKind_targetId_idx" ON "SalesTimelinePin"("targetKind", "targetId");

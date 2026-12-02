@@ -2227,7 +2227,7 @@ model SalesTimelinePin {
   eventId    String
   createdAt  DateTime   @default(now())
 
-  @@unique([userId, targetKind, targetId, eventKind, eventId])
+  @@unique([userId, targetKind, targetId, eventKind, eventId], map: "SalesTimelinePin_unique")
   @@index([targetKind, targetId])
 }
 
