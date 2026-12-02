@@ -338,6 +338,7 @@ model TeamMember {
   salesDeals                   SalesDeal[]                    @relation("SalesDealOwner")
   salesActivities              SalesActivity[]                @relation("SalesActivityOwner")
   salesNotes                   SalesNote[]                    @relation("SalesNoteAuthor")
+  timelinePins                 SalesTimelinePin[]
   salesFiles                   SalesFile[]                    @relation("SalesFileUploader")
   botTokens                    BotToken[]                     @relation("BotTokenActingFor")
 }
@@ -2211,6 +2212,23 @@ model SalesNote {
   @@index([leadId])
   @@index([personId])
   @@index([organizationId])
+}
+
+// A per-user star on one event in a lead's or deal's history timeline.
+// eventKind/eventId are plain strings (no FK) so the pin outlives an archived event.
+model SalesTimelinePin {
+  id         String     @id @default(cuid())
+  userId     String
+  user       TeamMember @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // "lead" or "deal"
+  targetKind String
+  targetId   String
+  eventKind  String
+  eventId    String
+  createdAt  DateTime   @default(now())
+
+  @@unique([userId, targetKind, targetId, eventKind, eventId])
+  @@index([targetKind, targetId])
 }
 
 model SalesFile {
