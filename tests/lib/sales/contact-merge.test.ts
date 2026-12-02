@@ -109,6 +109,7 @@ const db = {
     create: vi.fn(async (args: { data: Row }) => args.data),
     createMany: vi.fn(async (args: { data: Row[] }) => ({ count: args.data.length })),
   },
+  ghlSyncOutbox: { createMany: vi.fn(async (args: { data: Row[] }) => ({ count: args.data.length })) },
   // Typed with the options argument, so a test can read what each try asked for.
   $transaction: vi.fn<(fn: (tx: unknown) => unknown, options?: unknown) => Promise<unknown>>(
     async (fn): Promise<unknown> => fn(db),
@@ -425,6 +426,7 @@ describe("mergeContacts: people", () => {
         entityType: "SalesPerson",
         entityId: "p1",
         action: "merged",
+        id: expect.any(String),
         after: {
           droppedId: "p2",
           dropped: { name: "Sarah Example", email: "sarah@oak.example", phone: null, role: "Owner", organizationId: "o1" },
@@ -536,6 +538,7 @@ describe("mergeContacts: organizations", () => {
         entityType: "SalesOrganization",
         entityId: "o1",
         action: "merged",
+        id: expect.any(String),
         after: {
           droppedId: "o2",
           dropped: {
