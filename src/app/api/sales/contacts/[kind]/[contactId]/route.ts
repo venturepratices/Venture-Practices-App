@@ -7,7 +7,7 @@ import { CONTACT_NOT_FOUND } from "@/lib/sales/contact-access";
 import { loadContactPanel } from "@/lib/sales/contact-panel";
 import { updateOrganization, updateOrganizationSchema, updatePerson, updatePersonSchema } from "@/lib/sales/contacts-edit";
 import { contactKindFromPath } from "@/lib/sales/contacts-query";
-import { fail, failResponse, readJson } from "@/lib/sales/http";
+import { fail, failResponse, readJson, respondOk } from "@/lib/sales/http";
 
 type Context = { params: Promise<{ kind: string; contactId: string }> };
 
@@ -49,14 +49,14 @@ export async function PATCH(request: Request, { params }: Context) {
       if (!body.ok) return failResponse(body);
       const result = await updatePerson(actor, contactId, body.data, requestMeta(request));
       if (!result.ok) return failResponse(result);
-      return NextResponse.json({ changed: result.changed, contact: result.contact });
+      return respondOk({ changed: result.changed, contact: result.contact });
     }
 
     const body = await readJson(request, updateOrganizationSchema);
     if (!body.ok) return failResponse(body);
     const result = await updateOrganization(actor, contactId, body.data, requestMeta(request));
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ changed: result.changed, contact: result.contact });
+    return respondOk({ changed: result.changed, contact: result.contact });
   } catch (error) {
     return toErrorResponse(error);
   }

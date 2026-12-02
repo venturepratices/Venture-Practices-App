@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { toErrorResponse } from "@/lib/permissions";
 import { chargeBotRows, requireSalesActor } from "@/lib/sales/actor";
 import { requestMeta } from "@/lib/sales/audit";
-import { failResponse, readJson, searchParamsRecord } from "@/lib/sales/http";
+import { failResponse, readJson, respondOk, searchParamsRecord } from "@/lib/sales/http";
 import { createLead, createLeadSchema } from "@/lib/sales/leads";
 import { loadLeadRows } from "@/lib/sales/leads-page";
 import { parseLeadsQuery } from "@/lib/sales/leads-query";
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
 
     const result = await createLead(actor, body.data, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ lead: result.lead }, { status: 201 });
+    return respondOk({ lead: result.lead }, 201);
   } catch (error) {
     return toErrorResponse(error);
   }

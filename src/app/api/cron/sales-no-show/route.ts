@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { scheduleGhlDrain } from "@/lib/ghl/drain";
 import { applyMissedMeetingRule } from "@/lib/sales/no-show";
 import { checkBearer } from "@/lib/secret-compare";
 
@@ -22,5 +23,6 @@ export async function GET(request: Request) {
   }
 
   const result = await applyMissedMeetingRule(new Date());
+  scheduleGhlDrain();
   return NextResponse.json({ ok: true, ...result });
 }

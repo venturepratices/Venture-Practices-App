@@ -125,6 +125,7 @@ async function MembersTab() {
         name: true,
         email: true,
         slackUserId: true,
+        ghlUserId: true,
         createdAt: true,
         isAdmin: true,
         allClientsAccess: true,
@@ -234,6 +235,7 @@ async function MembersTab() {
                     defaultName={member.name}
                     defaultEmail={member.email}
                     defaultSlackUserId={member.slackUserId}
+                    defaultGhlUserId={member.ghlUserId}
                     defaultIsAdmin={member.isAdmin}
                     defaultAllClientsAccess={member.allClientsAccess}
                     defaultSalesSeesAllDeals={member.salesSeesAllDeals}

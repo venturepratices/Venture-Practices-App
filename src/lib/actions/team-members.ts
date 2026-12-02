@@ -61,6 +61,7 @@ export async function createTeamMemberAction(
     email: formData.get("email"),
     password: formData.get("password"),
     slackUserId: formData.get("slackUserId"),
+    ghlUserId: formData.get("ghlUserId"),
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input." };
@@ -79,6 +80,7 @@ export async function createTeamMemberAction(
       email: parsed.data.email,
       passwordHash,
       slackUserId: parsed.data.slackUserId || null,
+      ghlUserId: parsed.data.ghlUserId || null,
       isAdmin: perms.isAdmin,
       allClientsAccess: perms.allClientsAccess,
       salesSeesAllDeals: perms.salesSeesAllDeals,
@@ -120,6 +122,7 @@ export async function updateTeamMemberAction(
     email: formData.get("email"),
     password: formData.get("password"),
     slackUserId: formData.get("slackUserId"),
+    ghlUserId: formData.get("ghlUserId"),
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input." };
@@ -154,6 +157,7 @@ export async function updateTeamMemberAction(
       name: parsed.data.name,
       email: parsed.data.email,
       slackUserId: parsed.data.slackUserId || null,
+      ghlUserId: parsed.data.ghlUserId || null,
       isAdmin: perms.isAdmin,
       allClientsAccess: perms.allClientsAccess,
       salesSeesAllDeals: perms.salesSeesAllDeals,

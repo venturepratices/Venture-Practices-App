@@ -7,7 +7,7 @@ import { recordSalesAudit, requestMeta } from "@/lib/sales/audit";
 import { isBoardPipeline } from "@/lib/sales/board";
 import { BOARD_PIPELINE_KINDS } from "@/lib/sales/constants";
 import { findDealForEdit, visibleDealWhere } from "@/lib/sales/deal-access";
-import { fail, failResponse, readJson } from "@/lib/sales/http";
+import { fail, failResponse, readJson, respondOk } from "@/lib/sales/http";
 import { checkStageMove } from "@/lib/sales/rules";
 import { isMoveTargetStage, movePipelineSchema, pipelineChangedAudit } from "@/lib/sales/stage-moves";
 
@@ -107,7 +107,7 @@ export async function POST(request: Request, { params }: Context) {
     });
 
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ ok: true });
+    return respondOk({ ok: true });
   } catch (error) {
     return toErrorResponse(error);
   }

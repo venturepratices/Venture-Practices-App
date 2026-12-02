@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { toErrorResponse } from "@/lib/permissions";
 import { requireSalesActor } from "@/lib/sales/actor";
 import { requestMeta } from "@/lib/sales/audit";
-import { failResponse, readJson } from "@/lib/sales/http";
+import { failResponse, readJson, respondOk } from "@/lib/sales/http";
 import { bulkConvertSchema, convertLeads, loadConvertTargets } from "@/lib/sales/lead-convert";
 
 /** Where a lead can be converted to: `{ targets }`, the Sales and Consulting pipelines with their open stages. */
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
 
     const result = await convertLeads(actor, body.data, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ results: result.results, pipeline: result.pipeline });
+    return respondOk({ results: result.results, pipeline: result.pipeline });
   } catch (error) {
     return toErrorResponse(error);
   }

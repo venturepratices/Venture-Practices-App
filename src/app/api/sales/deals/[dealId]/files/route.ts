@@ -1,11 +1,9 @@
-import { NextResponse } from "next/server";
-
 import { toErrorResponse } from "@/lib/permissions";
 import { requireSalesActor } from "@/lib/sales/actor";
 import { requestMeta } from "@/lib/sales/audit";
 import { FILE_MAX_BYTES, FORM_OVERHEAD_BYTES } from "@/lib/sales/constants";
 import { FILE_TOO_BIG, uploadDealFile } from "@/lib/sales/files";
-import { assertSameOrigin, fail, failResponse, type SalesFail } from "@/lib/sales/http";
+import { assertSameOrigin, fail, failResponse, respondOk, type SalesFail } from "@/lib/sales/http";
 
 // The File tab's upload: a multipart form with `file` and `confirmedFinal`
 // ("true"), stored by the server in the private Blob store (files.ts). No
@@ -91,7 +89,7 @@ export async function POST(request: Request, { params }: Context) {
       new Date(),
     );
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ file: result.file }, { status: 201 });
+    return respondOk({ file: result.file }, 201);
   } catch (error) {
     return toErrorResponse(error);
   }

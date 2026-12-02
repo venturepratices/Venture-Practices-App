@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { z } from "zod";
 
+import { scheduleGhlDrain } from "@/lib/ghl/drain";
+
 // The small pieces every Sales route handler shares: one shape for a refusal,
 // the Origin check that stops another site from making changes with a signed-in
 // person's cookie (spec 18.3: SameSite cookies plus an Origin check), and the
@@ -29,6 +31,15 @@ export function fail(status: SalesFail["status"], error: string, code?: SalesFai
 /** The JSON response for a refusal: `{ error }`, plus `code` when there is one. */
 export function failResponse(f: SalesFail): NextResponse {
   return NextResponse.json(f.code ? { error: f.error, code: f.code } : { error: f.error }, { status: f.status });
+}
+
+/**
+ * The success response for a Sales mutation. Starts the HighLevel outbox drain
+ * after the response is sent, so a change reaches HighLevel within seconds.
+ */
+export function respondOk<T>(data: T, status = 200): NextResponse {
+  scheduleGhlDrain();
+  return NextResponse.json(data, { status });
 }
 
 /**

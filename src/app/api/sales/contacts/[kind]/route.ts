@@ -6,7 +6,7 @@ import { requestMeta } from "@/lib/sales/audit";
 import { createOrganization, createOrganizationSchema, createPerson, createPersonSchema } from "@/lib/sales/contacts-edit";
 import { loadContactRows } from "@/lib/sales/contacts-page";
 import { CONTACT_PATHS, contactKindFromPath, parseContactsQuery } from "@/lib/sales/contacts-query";
-import { fail, failResponse, readJson, searchParamsRecord } from "@/lib/sales/http";
+import { fail, failResponse, readJson, respondOk, searchParamsRecord } from "@/lib/sales/http";
 
 type Context = { params: Promise<{ kind: string }> };
 
@@ -45,14 +45,14 @@ export async function POST(request: Request, { params }: Context) {
       if (!body.ok) return failResponse(body);
       const result = await createPerson(actor, body.data, requestMeta(request));
       if (!result.ok) return failResponse(result);
-      return NextResponse.json({ contact: result.contact }, { status: 201 });
+      return respondOk({ contact: result.contact }, 201);
     }
 
     const body = await readJson(request, createOrganizationSchema);
     if (!body.ok) return failResponse(body);
     const result = await createOrganization(actor, body.data, requestMeta(request));
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ contact: result.contact }, { status: 201 });
+    return respondOk({ contact: result.contact }, 201);
   } catch (error) {
     return toErrorResponse(error);
   }
