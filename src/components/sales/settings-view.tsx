@@ -3,13 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Bot, CircleAlert, DatabaseZap, FlaskConical, Inbox, Lock, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { Bot, CircleAlert, DatabaseZap, Flame, FlaskConical, Inbox, Lock, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { saveSettingsRequest } from "@/lib/sales/api-client";
+import { saveHotSettingsRequest, saveSettingsRequest } from "@/lib/sales/api-client";
 import { assignmentLine } from "@/lib/sales/leads-client";
 import { refreshAfterWrite } from "@/lib/sales/panel-url";
-import type { LeadAssignmentView, StageSettings } from "@/lib/sales/settings";
+import type { HotSettings, HotVisibility, LeadAssignmentView, StageSettings } from "@/lib/sales/settings";
 import {
   type AssignmentDraft,
   assignmentError,
@@ -44,12 +44,168 @@ function CardHeader({ icon: Icon, children }: { icon: LucideIcon; children: Reac
   );
 }
 
+const HOT_DEFAULTS: HotSettings = { hotAutoDropDays: 30, hotVisibility: "only_me", hotMondayDigest: false };
+
+/** The Hot 100 card: auto-drop days, who can see a list, the Monday Slack digest. Saves on its own button. */
+function HotSettingsCard({ saved }: { saved: HotSettings }) {
+  const router = useRouter();
+  const [view, setView] = useState<HotSettings>(saved);
+  const [days, setDays] = useState(String(saved.hotAutoDropDays));
+  const [visibility, setVisibility] = useState<HotVisibility>(saved.hotVisibility);
+  const [digest, setDigest] = useState(saved.hotMondayDigest);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  if (view !== saved) {
+    setView(saved);
+    setDays(String(saved.hotAutoDropDays));
+    setVisibility(saved.hotVisibility);
+    setDigest(saved.hotMondayDigest);
+    setError(null);
+  }
+
+  const parsedDays = Number(days);
+  const daysValid = days.trim() !== "" && Number.isInteger(parsedDays) && parsedDays >= 1 && parsedDays <= 365;
+  const dirty =
+    daysValid && parsedDays !== view.hotAutoDropDays
+      ? true
+      : visibility !== view.hotVisibility || digest !== view.hotMondayDigest;
+  const inlineError = daysValid ? null : "Use a whole number of days from 1 to 365.";
+
+  function onCancel() {
+    setDays(String(view.hotAutoDropDays));
+    setVisibility(view.hotVisibility);
+    setDigest(view.hotMondayDigest);
+    setError(null);
+  }
+
+  async function onSave() {
+    if (!daysValid) return;
+    setError(null);
+    setSaving(true);
+    try {
+      const result = await saveHotSettingsRequest({
+        ...(parsedDays !== view.hotAutoDropDays ? { hotAutoDropDays: parsedDays } : {}),
+        ...(visibility !== view.hotVisibility ? { hotVisibility: visibility } : {}),
+        ...(digest !== view.hotMondayDigest ? { hotMondayDigest: digest } : {}),
+      });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setView(result.data.settings);
+      toast.success("Saved.");
+      refreshAfterWrite(router);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const fieldLabel = "text-[13.5px] font-medium text-foreground";
+  const help = "m-0 text-[12.5px] text-muted-foreground";
+  const choice = "flex min-h-10 items-center gap-2 text-[13.5px]";
+
+  return (
+    <section className={CARD}>
+      <CardHeader icon={Flame}>Hot 100</CardHeader>
+      <div className="flex flex-col gap-4 px-4 py-3">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="hot-auto-drop-days" className={fieldLabel}>
+            Auto-drop after (days)
+          </label>
+          <input
+            id="hot-auto-drop-days"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={365}
+            step={1}
+            value={days}
+            onChange={(event) => setDays(event.target.value)}
+            aria-invalid={!daysValid}
+            className="h-9 w-28 rounded-lg border bg-background px-2.5 text-[14px] focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:h-11"
+          />
+          <p className={help}>An account with no activity for this long drops off a Hot 100 list. From 1 to 365.</p>
+          {inlineError ? (
+            <p role="alert" className="m-0 text-[12.5px] text-destructive">
+              {inlineError}
+            </p>
+          ) : null}
+        </div>
+
+        <fieldset className="m-0 flex flex-col gap-1 border-0 p-0">
+          <legend className={fieldLabel}>Visibility</legend>
+          <label className={choice}>
+            <input
+              type="radio"
+              name="hot-visibility"
+              checked={visibility === "only_me"}
+              onChange={() => setVisibility("only_me")}
+              className="size-4"
+            />
+            Only me
+          </label>
+          <label className={choice}>
+            <input
+              type="radio"
+              name="hot-visibility"
+              checked={visibility === "team"}
+              onChange={() => setVisibility("team")}
+              className="size-4"
+            />
+            Team
+          </label>
+          <p className={help}>Who can see each person&rsquo;s Hot 100 list.</p>
+        </fieldset>
+
+        <div className="flex flex-col gap-1">
+          <label className={choice}>
+            <input type="checkbox" checked={digest} onChange={(event) => setDigest(event.target.checked)} className="size-4" />
+            <span className={fieldLabel}>Monday digest in Slack</span>
+          </label>
+          <p className={help}>Each Monday, send everyone a short Slack note with their list.</p>
+        </div>
+
+        {error ? (
+          <p role="alert" className="m-0 text-[12.5px] text-destructive">
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t bg-muted/30 px-4 py-2.5">
+        {dirty ? <span className="mr-auto text-[12.5px] text-muted-foreground">Unsaved changes</span> : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!dirty || saving}
+          onClick={onCancel}
+          className="pointer-coarse:min-h-10"
+        >
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={!dirty || !daysValid || saving}
+          onClick={onSave}
+          className="pointer-coarse:min-h-10"
+        >
+          Save
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function SettingsView({
   assignment,
   pipelines,
+  hot = HOT_DEFAULTS,
 }: {
   assignment: LeadAssignmentView;
   pipelines: StageSettings[];
+  hot?: HotSettings;
 }) {
   const router = useRouter();
   // The card's draft, reset from the server view after each save. `view`
@@ -148,6 +304,8 @@ export function SettingsView({
               No "Change it in Sales settings." here, since we are already in it. */}
           <p className="px-4 py-2 text-[12.5px] text-muted-foreground">{assignmentLine(view.effective, false)}</p>
         </section>
+
+        <HotSettingsCard saved={hot} />
 
         <section className={CARD}>
           <CardHeader icon={Lock}>Rules (always on)</CardHeader>

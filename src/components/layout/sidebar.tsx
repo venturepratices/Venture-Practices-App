@@ -32,7 +32,7 @@ export type SidebarNavGroup = {
   links: {
     href: string;
     label: string;
-    icon: "board" | "calendar" | "home" | "inbox" | "mail" | "people" | "chart" | "settings" | "sync";
+    icon: "board" | "calendar" | "home" | "inbox" | "mail" | "people" | "chart" | "settings" | "sync" | "flame";
     count: number;
     countLabel: string;
   }[];

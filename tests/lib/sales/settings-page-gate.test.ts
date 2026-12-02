@@ -16,12 +16,14 @@ const notFound = vi.fn(() => {
 });
 const loadLeadAssignmentView = vi.fn();
 const loadStageSettings = vi.fn();
+const loadHotSettings = vi.fn();
 
 vi.mock("@/lib/sales/page-gate", () => ({ requireSalesPage: () => requireSalesPage() }));
 vi.mock("next/navigation", () => ({ notFound: () => notFound() }));
 vi.mock("@/lib/sales/settings", () => ({
   loadLeadAssignmentView: (...args: unknown[]) => loadLeadAssignmentView(...args),
   loadStageSettings: (...args: unknown[]) => loadStageSettings(...args),
+  loadHotSettings: (...args: unknown[]) => loadHotSettings(...args),
 }));
 vi.mock("@/components/sales/settings-view", () => ({ SettingsView: () => null }));
 
@@ -37,6 +39,7 @@ beforeEach(() => {
   });
   loadLeadAssignmentView.mockReset();
   loadStageSettings.mockReset();
+  loadHotSettings.mockReset();
 });
 
 describe("Sales settings page", () => {
@@ -68,14 +71,17 @@ describe("Sales settings page", () => {
     const pipelines: StageSettings[] = [
       { id: "p1", key: "direct-mail", name: "Direct Mail", kind: "SALES", stages: [] },
     ];
+    const hot = { autoDropDays: 30, visibility: "only_me" as const, mondayDigest: false };
     loadLeadAssignmentView.mockResolvedValue(assignment);
     loadStageSettings.mockResolvedValue(pipelines);
+    loadHotSettings.mockResolvedValue(hot);
 
     const element = await SettingsPage();
 
     expect(loadLeadAssignmentView).toHaveBeenCalledTimes(1);
     expect(loadStageSettings).toHaveBeenCalledTimes(1);
-    expect(element.props).toEqual({ assignment, pipelines });
+    expect(loadHotSettings).toHaveBeenCalledTimes(1);
+    expect(element.props).toEqual({ assignment, pipelines, hot });
   });
 
   it("has no loading.tsx (Decision 28: notFound() must be a real 404)", () => {
