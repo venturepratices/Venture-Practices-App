@@ -17,6 +17,7 @@ import {
   explainDriveError,
   fileDeadline,
   hasLockedPoolFiles,
+  isEncryptedPoolName,
   poolStoredName,
   sweepStaleTempDirs,
 } from "@/lib/drive/pool-copy";
@@ -138,5 +139,43 @@ describe("hasLockedPoolFiles", () => {
 
   it("ignores a .enc file anywhere else", async () => {
     expect(await check(await poolWith("something.enc", "elsewhere"))).toBe(false);
+  });
+
+  it("is true when the only locked file carries the .e<hex> etag suffix", async () => {
+    expect(await check(await poolWith(`a__abcdef12.0123abcd.enc.e${"0123456789abcdef"}`, "main"))).toBe(true);
+    expect(await check(await poolWith(`a__abcdef12.0123abcd.enc.e${"fedcba9876543210"}`, "assets"))).toBe(true);
+  });
+
+  it("is false for a pool file that only looks locked", async () => {
+    expect(await check(await poolWith("notes.enc", "main"))).toBe(false);
+    expect(await check(await poolWith("a__abcdef12.0123abcd.enc.bak", "main"))).toBe(false);
+  });
+});
+
+describe("isEncryptedPoolName", () => {
+  const key = randomBytes(32);
+  const hex16 = "0123456789abcdef";
+
+  it("matches a keyed pool name, plain and disambiguated", () => {
+    const keyed = poolStoredName(ITEM, key);
+    expect(isEncryptedPoolName(keyed)).toBe(true);
+    expect(isEncryptedPoolName(`${keyed}.e${hex16}`)).toBe(true);
+    expect(isEncryptedPoolName(`${keyed}.e${sha256Hex(ITEM.etag).slice(0, 16)}`)).toBe(true);
+  });
+
+  it.each([
+    ["a plaintext pool name", poolFileName(ITEM)],
+    ["a disambiguated plaintext pool name", `${poolFileName(ITEM)}.e${hex16}`],
+    ["a bare .enc", "notes.enc"],
+    ["a key id that is too short", "a__abcdef12.0123abc.enc"],
+    ["a key id in capitals", "a__abcdef12.0123ABCD.enc"],
+    ["a suffix that is too short", `a__abcdef12.0123abcd.enc.e${hex16.slice(0, 15)}`],
+    ["a suffix that is too long", `a__abcdef12.0123abcd.enc.e${hex16}0`],
+    ["a suffix in capitals", `a__abcdef12.0123abcd.enc.e${hex16.toUpperCase()}`],
+    ["something after .enc", "a__abcdef12.0123abcd.enc.bak"],
+    ["more after .enc than a suffix", `a__abcdef12.0123abcd.enc.e${hex16}.x`],
+    [".encx", "a__abcdef12.0123abcd.encx"],
+  ])("does not match %s", (_label, name) => {
+    expect(isEncryptedPoolName(name)).toBe(false);
   });
 });

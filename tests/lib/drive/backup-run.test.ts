@@ -935,6 +935,31 @@ describe("runBackupTick: pool names and the vault key", () => {
     expect((await store.list(store.rootId)).map((e) => e.name).sort()).toEqual(rootBefore);
   });
 
+  it("stops with VaultKeyMissingError when the only locked pool files carry the .e<hex> etag suffix", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    const item = blobs.add("sales-files/a.pdf", "locked bytes", { etag: '"abcdef12-first"' });
+    const { store, deps, clock } = setup({ blobs, masterKey });
+    await runBackupTick(deps);
+    blobs.replace("sales-files/a.pdf", "locked bytes v2", '"abcdef12-second"');
+    clock.now = DAY2;
+    await runBackupTick(deps);
+    // Leave only the disambiguated locked file in the pool, then lose the key file.
+    const dataKey = openVaultKey(masterKey, manifestOf(store, RUN1).encryption as EncryptionInfo);
+    const pool = await poolEntries(store, "main");
+    for (const entry of pool.filter((e) => e.name === poolStoredName(item, dataKey))) await store.trash(entry.id);
+    const left = (await poolEntries(store, "main")).map((e) => e.name);
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatch(/\.enc\.e[0-9a-f]{16}$/);
+    await store.trash((await store.list(store.rootId)).find((e) => e.name === "vault-key.json")!.id);
+    const before = store.files().map((f) => `${f.path}:${f.md5}`);
+
+    const error = await runBackupTick({ ...deps, masterKey }, { runId: "2026-12-05" }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(VaultKeyMissingError);
+    expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+  });
+
   it("reads a brand new vault-key.json back, and stops when it is not what was just written", async () => {
     const memory = new MemoryDriveStore();
     const racing = new Proxy(memory, {

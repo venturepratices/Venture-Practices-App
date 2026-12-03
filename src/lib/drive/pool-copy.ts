@@ -128,11 +128,19 @@ export async function sweepStaleTempDirs(now: number = Date.now()): Promise<void
   }
 }
 
-/** True when the vault already holds locked pool files (names ending in .enc), which means its vault key must exist. */
+/**
+ * The one test for "this pool file is locked": a name made by `poolStoredName` for a keyed
+ * run (`.<8 hex>.enc`), with or without the `.e<16 hex>` suffix `resolveName` adds.
+ */
+export function isEncryptedPoolName(name: string): boolean {
+  return /\.[0-9a-f]{8}\.enc(\.e[0-9a-f]{16})?$/.test(name);
+}
+
+/** True when the vault already holds locked pool files (see isEncryptedPoolName), which means its vault key must exist. */
 export async function hasLockedPoolFiles(store: DriveStore, root: DriveEntry[]): Promise<boolean> {
   for (const blobs of root.filter((e) => e.isFolder && e.name === BLOBS_FOLDER)) {
     for (const poolStore of (await store.list(blobs.id)).filter((e) => e.isFolder && (e.name === "main" || e.name === "assets"))) {
-      if ((await store.list(poolStore.id)).some((e) => !e.isFolder && e.name.endsWith(".enc"))) return true;
+      if ((await store.list(poolStore.id)).some((e) => !e.isFolder && isEncryptedPoolName(e.name))) return true;
     }
   }
   return false;
