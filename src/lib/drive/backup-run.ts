@@ -23,6 +23,7 @@ import {
 } from "./format";
 import {
   copyBlobFiles,
+  dataKeyId,
   explainDriveError,
   hasLockedPoolFiles,
   storedIntact,
@@ -86,6 +87,21 @@ export class VaultKeyMissingError extends Error {
         "The app never makes a new key for a vault that already holds locked files."
     );
     this.name = "VaultKeyMissingError";
+  }
+}
+
+/**
+ * A locked redo of the database half found an older unlocked table file in today's run
+ * folder that it could not replace (the backup account cannot delete it). The run stops
+ * rather than finish with readable table data next to the locked parts.
+ */
+export class StaleTablePartError extends Error {
+  constructor() {
+    super(
+      "Today's backup folder still holds an unlocked copy of a database table from before the key was set, and it could not be replaced, so the backup stopped. " +
+        "Move today's run folder out of the vault by hand (or give the service account the Content manager role) and run the backup again."
+    );
+    this.name = "StaleTablePartError";
   }
 }
 
@@ -159,7 +175,7 @@ export async function runBackupTick(deps: BackupTickDeps, opts: { budgetMs?: num
   if (!root.some((e) => !e.isFolder && e.name === README_FILE)) await ctx.put(store.rootId, README_FILE, Buffer.from(README_TEXT, "utf8"));
 
   // (2) The database, unless an earlier tick already finished it (and, when keyed, finished it locked).
-  const dbIndex = (await readDbIndex(store, runFolder, encrypted)) ?? (await writeDatabase(ctx, deps));
+  const dbIndex = (await readDbIndex(store, runFolder, dataKey)) ?? (await writeDatabase(ctx, deps));
 
   // (3) The files, until the time budget is spent.
   const files = await copyBlobFiles(ctx, deps.blobs, timing);
@@ -195,10 +211,12 @@ async function writeVaultKey(ctx: Ctx, encryption: EncryptionInfo): Promise<void
 
 /**
  * The finished database half of a run, or null when it must be (re)written: no marker,
- * a damaged marker, a listed part that is gone or the wrong size, or (when keyed) a part
- * that was written before the key existed and so is not locked.
+ * a damaged marker, a listed part that is gone or the wrong size, or parts not locked the
+ * way this tick is: unlocked parts (written before the key existed) or parts locked with
+ * another data key (the vault key was recreated) for a keyed tick, locked parts for an
+ * unkeyed one.
  */
-async function readDbIndex(store: DriveStore, runFolder: string, keyed: boolean): Promise<DbIndex | null> {
+async function readDbIndex(store: DriveStore, runFolder: string, dataKey: Buffer | null): Promise<DbIndex | null> {
   const inRun = await store.list(runFolder);
   const marker = inRun.find((e) => !e.isFolder && e.name === DB_INDEX_FILE);
   const tablesFolder = inRun.find((e) => e.isFolder && e.name === TABLES_FOLDER);
@@ -215,7 +233,8 @@ async function readDbIndex(store: DriveStore, runFolder: string, keyed: boolean)
   }
 
   const sizes = new Map((await store.list(tablesFolder.id)).map((e) => [e.name, e.size]));
-  const intact = parts.every((part) => sizes.get(part.file) === part.bytes && (!keyed || part.crypt));
+  const sameLock = dataKey ? index.dataKeyId === dataKeyId(dataKey) && parts.every((part) => part.crypt) : !index.dataKeyId && parts.every((part) => !part.crypt);
+  const intact = sameLock && parts.every((part) => sizes.get(part.file) === part.bytes);
   return intact ? index : null;
 }
 
@@ -238,9 +257,40 @@ async function writeDatabase(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex> {
     tables[table] = { rows: tableRows.length, parts };
   }
 
-  const dbIndex: DbIndex = { snapshotVersion: snapshot.version, createdAt: deps.now().toISOString(), tables };
+  const staleParts = ctx.dataKey ? await lockStaleParts(ctx, ctx.dataKey, tablesFolder, tables) : [];
+  const dbIndex: DbIndex = {
+    snapshotVersion: snapshot.version,
+    createdAt: deps.now().toISOString(),
+    tables,
+    ...(ctx.dataKey && { dataKeyId: dataKeyId(ctx.dataKey) }),
+    ...(staleParts.length > 0 && { staleParts }),
+  };
   await ctx.put(ctx.runFolder, DB_INDEX_FILE, json(dbIndex));
   return dbIndex;
+}
+
+/**
+ * A locked redo can find files in `tables/` that it did not write this time: parts of an
+ * earlier unlocked attempt of the same run whose names the new part list no longer has (a
+ * table that shrank or went away). The backup account cannot delete them, so each one is
+ * overwritten in place with a tiny locked stub, leaving no readable table data. Runs before
+ * the marker is written: if one cannot be replaced the tick stops (StaleTablePartError) and
+ * the half is never marked done. Returns the stale names, sorted, for the manifest.
+ */
+async function lockStaleParts(ctx: Ctx, dataKey: Buffer, tablesFolder: string, tables: Record<string, TableEntry>): Promise<string[]> {
+  const written = new Set(Object.values(tables).flatMap((table) => table.parts.map((part) => part.file)));
+  const stale = (await ctx.store.list(tablesFolder))
+    .filter((e) => !e.isFolder && !written.has(e.name))
+    .map((e) => e.name)
+    .sort();
+  for (const name of stale) {
+    try {
+      await ctx.put(tablesFolder, name, encryptBuffer(dataKey, Buffer.from("stale", "utf8"), aadPart(ctx.runId, name)).data);
+    } catch {
+      throw new StaleTablePartError();
+    }
+  }
+  return stale;
 }
 
 /** Writes pool-refs.json (plain), the blob index (locked when keyed), then manifest.json LAST. */
@@ -276,6 +326,7 @@ async function writeManifest(
     tables: dbIndex.tables,
     blobs: { index, count: entries.length, totalBytes: blobBytes, skipped },
     totalBytes: partBytes + index.bytes + blobBytes,
+    ...(dbIndex.staleParts && dbIndex.staleParts.length > 0 ? { staleParts: dbIndex.staleParts } : {}),
   };
   parseManifest(JSON.stringify(manifest)); // never write a manifest the reader would refuse
   await ctx.put(ctx.runFolder, MANIFEST_FILE, json(manifest));

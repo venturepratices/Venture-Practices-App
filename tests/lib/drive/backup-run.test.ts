@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { gunzipSync } from "node:zlib";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +18,7 @@ import {
   EncryptionKeyMissingError,
   MAX_BLOB_BYTES,
   README_FILE,
+  StaleTablePartError,
   VaultKeyMissingError,
   WrongKeyError,
   dataKeyId,
@@ -1164,6 +1166,98 @@ describe("runBackupTick: a database half that cannot be trusted is written again
       }
     }
     expect(new Set(paths(store)).size).toBe(paths(store).length);
+  });
+
+  it("when the vault key was recreated after a keyed tick, so no part locked with the old data key is kept", async () => {
+    const masterKey = randomBytes(32);
+    const { store, deps, clock } = setup({ blobs: withOneBlob(), masterKey });
+    await runBackupTick(deps, { budgetMs: 0 });
+    const oldKeyFile = (await store.list(store.rootId)).find((e) => e.name === "vault-key.json")!;
+    const oldDataKey = openVaultKey(masterKey, parseVaultKeyFile((await store.download(oldKeyFile.id)).toString("utf8")).encryption);
+    // No pool file was copied yet, so nothing locked is stranded: the next tick makes a new vault key.
+    await store.trash(oldKeyFile.id);
+
+    clock.now = new Date("2026-12-03T10:30:00.000Z");
+    const second = await runBackupTick(deps);
+
+    expect(second).toMatchObject({ status: "complete", encrypted: true });
+    const manifest = manifestOf(store, RUN1);
+    const dataKey = openVaultKey(masterKey, manifest.encryption as EncryptionInfo);
+    expect(dataKey.equals(oldDataKey)).toBe(false);
+    for (const [table, entry] of Object.entries(manifest.tables)) {
+      for (const part of entry.parts) {
+        const stored = read(store, `daily/${RUN1}/tables/${part.file}`);
+        expect(gunzipJson(decryptBuffer(dataKey, stored, part.crypt!, aadPart(RUN1, part.file)))).toEqual(defaultTables()[table]);
+      }
+    }
+    const report = await verifyRun(store, RUN1, { masterKey, sampleBlobs: 10 });
+    expect(report.problems).toEqual([]);
+  });
+
+  it("when a key was added after a plaintext tick, leaving no readable table value anywhere in tables/", async () => {
+    const masterKey = randomBytes(32);
+    const needle = "secret-needle-4c1f";
+    const plainTables = { ...defaultTables(), tasks: rows(45000, needle), legacyNotes: rows(3, needle) };
+    const { store, deps, clock } = setup({ blobs: withOneBlob(), tables: plainTables });
+    await runBackupTick(deps, { budgetMs: 0 });
+    // The plaintext tick left 3 task parts and a legacyNotes part, all readable.
+    expect(paths(store).filter((p) => p.startsWith(`daily/${RUN1}/tables/`))).toHaveLength(6);
+
+    // The keyed redo has fewer task rows (2 parts) and no legacyNotes table: two old names it does not produce.
+    deps.snapshot = async () => fakeSnapshot({ ...defaultTables(), tasks: rows(25000, needle) });
+    clock.now = new Date("2026-12-03T10:30:00.000Z");
+    const second = await runBackupTick({ ...deps, masterKey });
+
+    expect(second).toMatchObject({ status: "complete", encrypted: true });
+    const tableFiles = store.files().filter((f) => f.path.startsWith(`daily/${RUN1}/tables/`));
+    expect(tableFiles).toHaveLength(6);
+    for (const file of tableFiles) {
+      expect(file.bytes.includes(Buffer.from(needle)), file.path).toBe(false);
+      expect(() => gunzipSync(file.bytes), file.path).toThrow();
+    }
+    const manifest = manifestOf(store, RUN1);
+    expect(manifest.staleParts).toEqual(["legacyNotes.part-0001.json.gz", "tasks.part-0003.json.gz"]);
+    expect(manifest.tables.legacyNotes).toBeUndefined();
+    expect(manifest.tables.tasks.parts.map((p) => p.file)).toEqual(["tasks.part-0001.json.gz", "tasks.part-0002.json.gz"]);
+    const report = await verifyRun(store, RUN1, { masterKey, sampleBlobs: 10 });
+    expect(report.problems).toEqual([]);
+  });
+
+  it("leaves staleParts out of the manifest when nothing was left behind", async () => {
+    const { store, deps } = setup({ masterKey: randomBytes(32) });
+    await runBackupTick(deps);
+    expect(JSON.parse(read(store, `daily/${RUN1}/manifest.json`).toString("utf8"))).not.toHaveProperty("staleParts");
+  });
+
+  it("stops with a plain error, writing no marker and no manifest, when an old plaintext part cannot be replaced", async () => {
+    const masterKey = randomBytes(32);
+    const memory = new MemoryDriveStore();
+    const { store, deps, clock } = setup({ store: memory, blobs: withOneBlob(), tables: { ...defaultTables(), legacyNotes: rows(3, "old") } });
+    await runBackupTick(deps, { budgetMs: 0 });
+    const refusing = new Proxy(memory, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === "upload") {
+          return async (...args: Parameters<MemoryDriveStore["upload"]>) => {
+            if (args[1] === "legacyNotes.part-0001.json.gz") throw new Error("cannot edit this file");
+            return target.upload(...args);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as DriveStore;
+
+    deps.snapshot = async () => fakeSnapshot(defaultTables());
+    clock.now = new Date("2026-12-03T10:30:00.000Z");
+    const error = await runBackupTick({ ...deps, store: refusing, masterKey }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(StaleTablePartError);
+    expect((error as Error).message).toMatch(/could not be replaced/);
+    expect((error as Error).message).not.toMatch(/legacyNotes/);
+    // The marker is still the old one (so the next tick tries again), and no manifest exists.
+    const marker = JSON.parse(read(store, `daily/${RUN1}/db-index.json`).toString("utf8"));
+    expect(marker.tables.legacyNotes).toBeDefined();
+    expect(paths(store)).not.toContain(`daily/${RUN1}/manifest.json`);
   });
 
   it("when a listed part has gone missing", async () => {

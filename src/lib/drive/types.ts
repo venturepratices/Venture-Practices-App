@@ -171,10 +171,27 @@ export type Manifest = {
     skipped: { pathname: string; reason: string }[];
   };
   totalBytes: number;
+  /**
+   * File names in `tables/` left there by an earlier, unlocked attempt of this same run
+   * that the run does not use. The backup account cannot delete them, so each one was
+   * overwritten with a tiny locked stub that holds no table data. Readers ignore them.
+   * Absent when there are none (older manifests never have it).
+   */
+  staleParts?: string[];
 };
 
-/** Progress of the database half of a run: which tables are already written. */
-export type DbIndex = { snapshotVersion: number; createdAt: string; tables: Record<string, TableEntry> };
+/**
+ * Progress of the database half of a run: which tables are already written. `dataKeyId`
+ * names the data key the parts were locked with (absent for an unlocked half);
+ * `staleParts` is carried into the manifest.
+ */
+export type DbIndex = {
+  snapshotVersion: number;
+  createdAt: string;
+  tables: Record<string, TableEntry>;
+  dataKeyId?: string;
+  staleParts?: string[];
+};
 
 /** One run folder under `daily/` or `monthly/`, as listRuns reports it. */
 export type RunSummary = {

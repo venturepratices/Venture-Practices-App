@@ -208,6 +208,14 @@ describe("parseManifest", () => {
     expect(parseManifest(JSON.stringify(manifest))).toEqual(manifest);
   });
 
+  it("keeps an optional staleParts list, and refuses one that is not a list of names", () => {
+    const manifest = { ...makeManifest({}), staleParts: ["legacyNotes.part-0001.json.gz"] };
+    expect(parseManifest(JSON.stringify(manifest))).toEqual(manifest);
+    expect(parseManifest(JSON.stringify(makeManifest({})))).not.toHaveProperty("staleParts");
+    expect(() => parseManifest(JSON.stringify({ ...makeManifest({}), staleParts: [""] }))).toThrow(/staleParts/);
+    expect(() => parseManifest(JSON.stringify({ ...makeManifest({}), staleParts: "x" }))).toThrow(/staleParts/);
+  });
+
   it("accepts a run with no blob index and no tables", () => {
     const manifest = makeManifest({ tables: {} });
     manifest.blobs = { index: null, count: 0, totalBytes: 0, skipped: [] };

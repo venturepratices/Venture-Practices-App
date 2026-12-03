@@ -197,6 +197,7 @@ const manifestSchema = z.object({
     skipped: z.array(z.object({ pathname: z.string(), reason: z.string() })),
   }),
   totalBytes: nonNegativeInt,
+  staleParts: z.array(z.string().min(1)).optional(),
 });
 
 /**
