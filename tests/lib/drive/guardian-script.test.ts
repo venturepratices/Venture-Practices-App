@@ -671,6 +671,21 @@ describe("planRetention: the script gives the same answer as src/lib/drive/reten
       input: { daily: [{ id: "2099-01-01", complete: false, ageDays: 400 }, complete(0)], monthly: [] },
       expected: { deleteDaily: [], deleteMonthly: [], futureRuns: ["2099-01-01"] },
     },
+    {
+      name: "gaps in the date sequence: 35 runs two days apart, the five oldest are past the keep count and over 30 days old",
+      input: { daily: Array.from({ length: 35 }, (_, i) => complete(i * 2)), monthly: [] },
+      expected: { deleteDaily: [60, 62, 64, 66, 68].map(dayId), deleteMonthly: [] },
+    },
+    {
+      name: "gaps in the date sequence: a gap does not make a younger run a candidate",
+      input: { daily: [...Array.from({ length: 15 }, (_, i) => complete(i)), ...Array.from({ length: 16 }, (_, i) => complete(i + 16))], monthly: [] },
+      expected: { deleteDaily: [dayId(31)], deleteMonthly: [] },
+    },
+    {
+      name: "gaps in the month sequence",
+      input: { daily: [], monthly: [0, 1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24].map(monthId) },
+      expected: { deleteDaily: [], deleteMonthly: [monthId(22), monthId(24)].sort().reverse() },
+    },
     { name: "tomorrow and the current month are not the future", input: { daily: [fake("2026-12-04")], monthly: ["2026-12"] }, expected: { deleteDaily: [], deleteMonthly: [], futureRuns: [] } },
   ];
 

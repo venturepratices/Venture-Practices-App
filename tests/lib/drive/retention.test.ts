@@ -1037,6 +1037,15 @@ describe("planRetention: folders dated in the future", () => {
     expect(result.futureRuns).toEqual(["2099-01-01"]);
   });
 
+  it("with gaps in the dates, deletes only runs that are both past the keep count and 30 days old", () => {
+    const everyOtherDay = Array.from({ length: 35 }, (_, i) => complete(i * 2));
+    expect(plan({ daily: everyOtherDay, monthly: [] }).deleteDaily).toEqual([60, 62, 64, 66, 68].map(dayId));
+    const oneGap = [...Array.from({ length: 15 }, (_, i) => complete(i)), ...Array.from({ length: 16 }, (_, i) => complete(i + 16))];
+    expect(plan({ daily: oneGap, monthly: [] }).deleteDaily).toEqual([dayId(31)]);
+    const gappyMonths = [0, 1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24].map((i) => months(25)[i]);
+    expect(plan({ daily: [], monthly: gappyMonths }).deleteMonthly).toEqual([months(25)[22], months(25)[24]]);
+  });
+
   it("refuses to plan without the current time", () => {
     expect(() => planRetention({ daily: [], monthly: [] } as unknown as Parameters<typeof planRetention>[0])).toThrow(/nowMs/);
     expect(() => planRetention({ daily: [], monthly: [], nowMs: Number.NaN })).toThrow(/nowMs/);
