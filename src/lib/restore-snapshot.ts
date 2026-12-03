@@ -35,6 +35,22 @@ export type RestoreResult = {
 /** `onWarning` is called the moment each warning is known (the wipe warnings before the transaction starts); `warnings` in the result holds them all. */
 export type RestoreOptions = { onWarning?: (message: string) => void };
 
+/**
+ * Something failed AFTER the transaction committed (the final count check, or
+ * reporting a warning). The wipe and the refill are already done, so unlike a
+ * failure inside the transaction (which rolls back, and is thrown as it is)
+ * this must never be read as "nothing was changed". `cause` is the original error.
+ */
+export class RestoreCountError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "The data was written, but the final count check could not finish. Run the check again or inspect the target database; do not assume it is empty or unchanged.",
+      { cause }
+    );
+    this.name = "RestoreCountError";
+  }
+}
+
 /** The warnings to show BEFORE the wipe starts: what this snapshot cannot refill and so what the restore will leave or empty. */
 export function snapshotWarnings(snapshot: RestorableSnapshot): string[] {
   const t = snapshot.tables;
@@ -299,20 +315,25 @@ export async function restoreSnapshot(
     { timeout: 120_000 }
   );
 
-  if (t.botTokens?.length) {
-    warn("Bot keys were restored turned off. Rotate each key, then turn it back on.");
+  // The transaction has committed. From here a failure no longer means "nothing was changed".
+  try {
+    if (t.botTokens?.length) {
+      warn("Bot keys were restored turned off. Rotate each key, then turn it back on.");
+    }
+
+    // Confirm the restore round-tripped by counting rows back out.
+    const restored = await countTables(prisma);
+
+    // The history log is never wiped, so the target may hold newer rows than the
+    // snapshot: for it, "at least the snapshot's rows" is a correct restore.
+    const mismatches = Object.entries(snapshot.counts)
+      .filter(([key, expected]) => (key === "salesAuditLogs" ? restored[key] < expected : restored[key] !== expected))
+      .map(([key, expected]): [string, number, number] => [key, expected, restored[key]]);
+
+    return { restored, mismatches, warnings };
+  } catch (error) {
+    throw new RestoreCountError(error);
   }
-
-  // Confirm the restore round-tripped by counting rows back out.
-  const restored = await countTables(prisma);
-
-  // The history log is never wiped, so the target may hold newer rows than the
-  // snapshot: for it, "at least the snapshot's rows" is a correct restore.
-  const mismatches = Object.entries(snapshot.counts)
-    .filter(([key, expected]) => (key === "salesAuditLogs" ? restored[key] < expected : restored[key] !== expected))
-    .map(([key, expected]): [string, number, number] => [key, expected, restored[key]]);
-
-  return { restored, mismatches, warnings };
 }
 
 /** Rows in every table the backup covers, by snapshot key. */

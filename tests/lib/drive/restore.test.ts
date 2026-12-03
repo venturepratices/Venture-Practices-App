@@ -109,6 +109,54 @@ describe("resolveRun", () => {
     expect(monthly.manifest.runId).toBe("2026-11-02");
   });
 
+  describe("a folder whose manifest belongs to another day", () => {
+    it("refuses latest rather than restore another day's data, naming both ids", async () => {
+      const store = new MemoryDriveStore();
+      await buildRun({ store, runId: "2026-12-01", encrypt: false });
+      const newest = await buildRun({ store, runId: "2026-12-02", encrypt: false });
+      await rewriteManifest(newest, (manifest) => {
+        manifest.runId = "2026-11-20";
+      });
+
+      const error = (await resolveRun(store, "latest").catch((e: unknown) => e)) as BackupIntegrityError;
+      expect(error).toBeInstanceOf(BackupIntegrityError);
+      expect(error.problems).toHaveLength(1);
+      expect(error.message).toContain("2026-12-02");
+      expect(error.message).toContain("2026-11-20");
+    });
+
+    it("refuses a daily run asked for by date", async () => {
+      const f = await buildRun({ runId: "2026-12-02", encrypt: false });
+      await rewriteManifest(f, (manifest) => {
+        manifest.runId = "2026-12-01";
+      });
+      await expect(resolveRun(f.store, "2026-12-02")).rejects.toBeInstanceOf(BackupIntegrityError);
+    });
+
+    it("refuses a monthly copy whose manifest is from another month, and accepts one from its own month", async () => {
+      const f = await buildRun({ runId: "2026-11-02", folder: "monthly", encrypt: false });
+      expect((await resolveRun(f.store, "2026-11")).manifest.runId).toBe("2026-11-02");
+
+      await rewriteManifest(f, (manifest) => {
+        manifest.runId = "2026-10-30";
+      });
+      const error = (await resolveRun(f.store, "2026-11").catch((e: unknown) => e)) as BackupIntegrityError;
+      expect(error).toBeInstanceOf(BackupIntegrityError);
+      expect(error.message).toContain("2026-11");
+      expect(error.message).toContain("2026-10-30");
+    });
+
+    it("never copies anything from the manifest but the two ids into the message", async () => {
+      const f = await buildRun({ runId: "2026-12-02", encrypt: false });
+      await rewriteManifest(f, (manifest) => {
+        manifest.runId = "2026-12-01";
+        manifest.commitSha = "secret-looking-sha";
+      });
+      const error = (await resolveRun(f.store, "latest").catch((e: unknown) => e)) as Error;
+      expect(error.message).not.toContain("secret-looking-sha");
+    });
+  });
+
   it("says which backups exist when the one asked for does not", async () => {
     const store = new MemoryDriveStore();
     await buildRun({ store, runId: "2026-12-01", encrypt: false });

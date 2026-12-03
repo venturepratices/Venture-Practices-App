@@ -135,6 +135,15 @@ describe("parseArgs", () => {
   });
 });
 
+describe("usage text", () => {
+  it("shows --dry-run --allow-wipe as the way to reuse a scratch database that has data", async () => {
+    const lines: string[] = [];
+    const code = await runCli(["--nope"], {}, { err: (line) => lines.push(line), out: (line) => lines.push(line) });
+    expect(code).toBe(2);
+    expect(lines.join(" | ")).toContain("--dry-run --allow-wipe");
+  });
+});
+
 describe("createRestoreClient", () => {
   it("uses the Neon adapter for a neon.tech host and the plain Postgres adapter for anything else", () => {
     built.neon.length = built.pg.length = built.clients.length = 0;
@@ -157,7 +166,7 @@ describe("createRestoreClient", () => {
 });
 
 // A stand-in for the target database: records every call and counts rows from `before` until the restore ran, then from `after`.
-function stubDb(counts: { before?: Record<string, number>; after?: Record<string, number> } = {}) {
+function stubDb(counts: { before?: Record<string, number>; after?: Record<string, number>; failCountAfterRestore?: Error } = {}) {
   const calls: string[] = [];
   let restored = false;
   const delegate = (model: string) =>
@@ -167,6 +176,7 @@ function stubDb(counts: { before?: Record<string, number>; after?: Record<string
         get: (_target, op) => async () => {
           calls.push(`${model}.${String(op)}`);
           if (op === "findMany") return [];
+          if (op === "count" && restored && counts.failCountAfterRestore) throw counts.failCountAfterRestore;
           return op === "count" ? ((restored ? counts.after : counts.before)?.[model] ?? 0) : { count: 0 };
         },
       },
@@ -295,6 +305,20 @@ describe("restore command: refusals before anything is touched", () => {
     for (const secret of ["live-pw-456", "live_user", "neon.tech"]) expect(h.text()).not.toContain(secret);
   });
 
+  it("--dry-run is refused for a target that already has data unless --allow-wipe is also given, and deletes nothing", async () => {
+    const f = await buildRun();
+    const db = stubDb({ before: { teamMember: 4 }, after: MATCHING_COUNTS });
+    const h = harness(f, db);
+
+    expect(await h.run(["--dry-run"], ENV)).toBe(1);
+
+    expect(h.text()).toMatch(/already holds data \(4 team members\).*--allow-wipe/);
+    expect(h.text()).not.toContain("SCRATCH RESTORE VERIFIED");
+    expect(db.calls).not.toContain("$transaction");
+    expect(db.calls).not.toContain("teamMember.createMany");
+    expect(db.calls).toContain("$disconnect");
+  });
+
   it("refuses a target that already has data unless --allow-wipe is given, and deletes nothing", async () => {
     const f = await buildRun();
     const db = stubDb({ before: { teamMember: 4 } });
@@ -408,13 +432,50 @@ describe("restore command: restoring", () => {
     expect(h.text()).not.toContain("restore-pw-123");
   });
 
-  it("--dry-run wipes a scratch database that has data, and says so", async () => {
+  it("--dry-run --allow-wipe reuses a scratch database that has data, and names it before the first write", async () => {
     const f = await buildRun();
     const db = stubDb({ before: { teamMember: 9 }, after: MATCHING_COUNTS });
     const h = harness(f, db);
 
+    expect(await h.run(["--dry-run", "--allow-wipe"], ENV)).toBe(0);
+
+    expect(h.text()).toContain('Restoring into database "scratch" on "localhost". Every table there will be emptied first');
+    expect(h.text()).toMatch(/9 team members/);
+    expect(h.text()).toContain("SCRATCH RESTORE VERIFIED");
+    expect(db.calls).toContain("$transaction");
+  });
+
+  it("says which database it is restoring into before the first write, even when the target is empty", async () => {
+    const f = await buildRun();
+    const h = harness(f, stubDb({ after: MATCHING_COUNTS }));
+
     expect(await h.run(["--dry-run"], ENV)).toBe(0);
-    expect(h.text()).toMatch(/9 team members.*erase/);
+
+    const lines = h.out;
+    const naming = lines.findIndex((line) => line.startsWith('Restoring into database "scratch" on "localhost"'));
+    expect(naming).toBeGreaterThan(-1);
+    expect(lines[naming]).not.toContain("emptied first");
+    expect(lines.findIndex((line) => line.startsWith("Restoring into the target database"))).toBe(-1);
+  });
+
+  it("names the target by host and database only, never by user, password or the address itself", async () => {
+    const f = await buildRun();
+    const neon = "postgres://prod_user:prod-pw-789@ep-prod-123.us-east-2.aws.neon.tech/neondb?sslmode=require";
+    const h = harness(f, stubDb({ before: { teamMember: 2 }, after: MATCHING_COUNTS }));
+
+    expect(await h.run(["--dry-run", "--allow-wipe"], { ...ENV, RESTORE_DATABASE_URL: neon })).toBe(0);
+
+    expect(h.out.join(" | ")).toContain('Restoring into database "neondb" on "ep-prod-123.us-east-2.aws.neon.tech". Every table there will be emptied first');
+    for (const secret of ["prod_user", "prod-pw-789", "sslmode", "postgres://"]) expect(h.text()).not.toContain(secret);
+  });
+
+  it("does not guess at a target address it cannot read", async () => {
+    const f = await buildRun();
+    const h = harness(f, stubDb({ after: MATCHING_COUNTS }));
+
+    expect(await h.run([], { ...ENV, RESTORE_DATABASE_URL: "not a url at all" })).toBe(0);
+    expect(h.out).toContain("Restoring into the target database.");
+    expect(h.text()).not.toContain("not a url at all");
   });
 
   it("--dry-run reports SCRATCH RESTORE FAILED with the mismatch table, and a nonzero code", async () => {
@@ -468,6 +529,43 @@ describe("restore command: restoring", () => {
     expect(out.join("\n")).toContain("Foreign key constraint violated");
     expect(out.join("\n")).not.toContain("Ada");
     expect(out.join("\n")).not.toContain("restore-pw-123");
+  });
+
+  it("a failure after the commit (the final count) never says nothing was changed", async () => {
+    const f = await buildRun();
+    const db = stubDb({ failCountAfterRestore: new Error(`connection terminated (${RESTORE_URL})`) });
+    const h = harness(f, db);
+
+    expect(await h.run(["--dry-run"], ENV)).toBe(1);
+
+    expect(h.text()).toContain("SCRATCH RESTORE FAILED");
+    expect(h.text()).toContain(
+      "The data was written, but the final count check could not finish. Run the check again or inspect the target database; do not assume it is empty or unchanged.",
+    );
+    expect(h.text()).not.toContain("nothing was changed");
+    expect(h.text()).toContain("connection terminated");
+    expect(h.text()).not.toContain("restore-pw-123");
+    expect(db.calls).toContain("teamMember.createMany");
+    expect(db.calls.at(-1)).toBe("$disconnect");
+  });
+
+  it("a failure inside the transaction says it rolled back and nothing was changed, never that data was written", async () => {
+    const f = await buildRun();
+    const db = stubDb();
+    const refusing = new Proxy(db.client as object, {
+      get: (target, prop) => (prop === "$transaction" ? async () => Promise.reject(new Error("Foreign key constraint violated")) : Reflect.get(target, prop)),
+    });
+    const out: string[] = [];
+    const code = await runCli(["--dry-run"], { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...ENV }, {
+      createStore: async () => f.store,
+      createClient: () => refusing as never,
+      out: (l) => out.push(l),
+      err: (l) => out.push(l),
+    });
+
+    expect(code).toBe(1);
+    expect(out.join(" | ")).toContain("nothing was changed");
+    expect(out.join(" | ")).not.toContain("The data was written");
   });
 
   it("with --blobs puts the files and rewrites links after the database came back", async () => {

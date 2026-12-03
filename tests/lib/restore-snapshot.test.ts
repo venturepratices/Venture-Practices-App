@@ -7,7 +7,7 @@ vi.mock("@vercel/blob", () => ({ put: vi.fn(), list: vi.fn(), del: vi.fn() }));
 
 const { BACKUP_MODEL_KEYS } = await import("@/lib/backup");
 const { V3_SNAPSHOT_TABLES } = await import("@/lib/restore-helpers");
-const { countTables, restoreSnapshot, snapshotWarnings } = await import("@/lib/restore-snapshot");
+const { RestoreCountError, countTables, restoreSnapshot, snapshotWarnings } = await import("@/lib/restore-snapshot");
 
 import type { RestorableSnapshot } from "@/lib/restore-snapshot";
 
@@ -18,7 +18,7 @@ type Call = { model: string; op: string; args: unknown };
  * runs its callback straight away with a recording transaction client, so
  * the order of wipes and inserts can be read back. `count` answers from `counts`.
  */
-function stubPrisma(counts: Record<string, number> = {}) {
+function stubPrisma(counts: Record<string, number> = {}, fail: { transaction?: Error; count?: Error } = {}) {
   const calls: Call[] = [];
   const events: string[] = [];
   const transactionOptions: unknown[] = [];
@@ -29,6 +29,7 @@ function stubPrisma(counts: Record<string, number> = {}) {
       {
         get: (_target, op) => async (args?: unknown) => {
           calls.push({ model, op: String(op), args });
+          if (op === "count" && fail.count) throw fail.count;
           return op === "count" ? (counts[model] ?? 0) : { count: 0 };
         },
       },
@@ -43,6 +44,7 @@ function stubPrisma(counts: Record<string, number> = {}) {
     $transaction: async (fn: (tx: unknown) => Promise<unknown>, options?: unknown) => {
       events.push("transaction start");
       transactionOptions.push(options);
+      if (fail.transaction) throw fail.transaction;
       const result = await fn(tx);
       events.push("transaction end");
       return result;
@@ -198,6 +200,45 @@ describe("restoreSnapshot", () => {
     const { prisma } = stubPrisma({ session: 0 });
     const result = await restoreSnapshot(prisma, snapshot({ teamMembers: [] }, { teamMembers: 0 }));
     expect(result.mismatches).toEqual([]);
+  });
+});
+
+describe("restoreSnapshot failure phases", () => {
+  it("passes a failure inside the transaction on as it is: the transaction rolled back and nothing was counted", async () => {
+    const refusal = new Error("Foreign key constraint violated");
+    const { prisma, calls } = stubPrisma({}, { transaction: refusal });
+
+    const error = await restoreSnapshot(prisma, snapshot({ teamMembers: [{ id: "a" }] })).catch((e: unknown) => e);
+
+    expect(error).toBe(refusal);
+    expect(error).not.toBeInstanceOf(RestoreCountError);
+    expect(calls.filter((c) => c.op === "count")).toEqual([]);
+  });
+
+  it("tags a failure after the commit (the count check), saying the data was written", async () => {
+    const dropped = new Error("connection terminated");
+    const { prisma, calls, events } = stubPrisma({}, { count: dropped });
+
+    const error = await restoreSnapshot(prisma, snapshot({ teamMembers: [{ id: "a" }] })).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(RestoreCountError);
+    expect((error as Error).message).toBe(
+      "The data was written, but the final count check could not finish. Run the check again or inspect the target database; do not assume it is empty or unchanged.",
+    );
+    expect((error as Error).cause).toBe(dropped);
+    // The transaction really did commit and write before the count failed.
+    expect(events).toEqual(["transaction start", "transaction end"]);
+    expect(calls.some((c) => c.op === "createMany")).toBe(true);
+  });
+
+  it("tags a failure while reporting the bot key warning, which also happens after the commit", async () => {
+    const { prisma } = stubPrisma();
+    const error = await restoreSnapshot(prisma, snapshot({ botTokens: [{ id: "b1" }] }), {
+      onWarning: (message) => {
+        if (message.startsWith("Bot keys")) throw new Error("output closed");
+      },
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RestoreCountError);
   });
 });
 

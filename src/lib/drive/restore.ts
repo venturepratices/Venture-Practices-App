@@ -99,6 +99,11 @@ class FileProblem extends Error {
  * `latest` is the newest COMPLETE daily run (a folder with a valid manifest;
  * an unfinished one is skipped, and so is a monthly copy). A date like
  * 2026-12-03 is that daily run, a month like 2026-12 that monthly copy.
+ *
+ * The folder's name must agree with the manifest inside it (daily/<id> holds
+ * the manifest of run <id>; monthly/<YYYY-MM> a run from that month), or this
+ * throws BackupIntegrityError: a moved or swapped folder must never make
+ * `latest` restore another day's data.
  */
 export async function resolveRun(store: DriveStore, ref: "latest" | string): Promise<ResolvedRun> {
   const runs = await listRuns(store, new Date());
@@ -109,6 +114,7 @@ export async function resolveRun(store: DriveStore, ref: "latest" | string): Pro
     if (!newest || !complete(newest)) {
       throw new Error("No complete daily backup was found in this vault. A run only counts once its manifest.json has been written.");
     }
+    assertFolderMatchesManifest(newest);
     return newest;
   }
 
@@ -126,7 +132,18 @@ export async function resolveRun(store: DriveStore, ref: "latest" | string): Pro
   if (!complete(run)) {
     throw new Error(`The ${kind} backup ${ref} was never finished (it has no valid manifest.json), so it cannot be restored. Pick another one.`);
   }
+  assertFolderMatchesManifest(run);
   return run;
+}
+
+/** Only the two ids go into the message, never anything else from the manifest. */
+function assertFolderMatchesManifest(run: ResolvedRun): void {
+  const manifestId = run.manifest.runId;
+  const matches = run.kind === "daily" ? manifestId === run.runId : manifestId.startsWith(run.runId);
+  if (matches) return;
+  throw new BackupIntegrityError([
+    `The ${run.kind} folder ${run.runId} holds the manifest of run ${manifestId}. A folder was moved or swapped, so this backup is not trusted and will not be restored.`,
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -771,6 +788,8 @@ function databaseIdentity(url: string): string | null {
  *   port and database name, whatever the password or options; no flag
  *   overrides this;
  * - it already holds data (`teamMemberCount > 0`) and `allowWipe` is false.
+ *   "Empty" here means no team members: every real app database has at least
+ *   one, and a restore target that was only just migrated has none.
  * The messages never contain either URL (they hold a password).
  */
 export function assertSafeTarget(restoreUrl: string, liveUrl: string | undefined, teamMemberCount: number, allowWipe: boolean): void {

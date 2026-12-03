@@ -22,7 +22,7 @@ import {
   verifyRun,
 } from "../src/lib/drive/restore";
 import type { DriveStore } from "../src/lib/drive/types";
-import { restoreSnapshot } from "../src/lib/restore-snapshot";
+import { RestoreCountError, restoreSnapshot } from "../src/lib/restore-snapshot";
 import { safeEqualSecret } from "../src/lib/secret-compare";
 
 /**
@@ -34,7 +34,8 @@ import { safeEqualSecret } from "../src/lib/secret-compare";
  *
  * Usage (from the project root; the full steps are in docs/backup-restore-runbook.md):
  *   npx tsx scripts/restore-from-drive-backup.ts --verify-only
- *   npx tsx scripts/restore-from-drive-backup.ts --dry-run
+ *   npx tsx scripts/restore-from-drive-backup.ts --dry-run                 into a brand new, empty scratch database
+ *   npx tsx scripts/restore-from-drive-backup.ts --dry-run --allow-wipe    into a scratch database that already has data (it is erased)
  *   npx tsx scripts/restore-from-drive-backup.ts --run 2026-12-03 --blobs
  *
  * Options:
@@ -42,14 +43,21 @@ import { safeEqualSecret } from "../src/lib/secret-compare";
  *   --from-folder <path>               read a downloaded copy of the vault folder instead of Google Drive
  *   --verify-only                      check the backup is intact; touches no database
  *   --dry-run                          restore into the scratch database and compare every table
- *                                      with the backup; the target may be wiped
- *   --allow-wipe                       allow restoring into a database that already has data
+ *                                      with the backup. It does NOT allow wiping: a target that
+ *                                      already has data also needs --allow-wipe.
+ *   --allow-wipe                       allow restoring into a database that already has data (every
+ *                                      table in it is erased first), with or without --dry-run
  *   --blobs                            also put the uploaded files into NEW Blob stores
  *   --key-file <path>                  read the master key from a file (keeps it out of shell history)
  *
  * Environment:
- *   RESTORE_DATABASE_URL               the database to restore into. Never DATABASE_URL: that is the
- *                                      live database, only used to refuse a restore into it.
+ *   RESTORE_DATABASE_URL               the database to restore into, and the ONLY one this command writes to.
+ *                                      Use a database you can afford to lose. DATABASE_URL is never the
+ *                                      target; it is read only to refuse a restore into that same database.
+ *                                      On a development machine it normally points at the development
+ *                                      database, NOT production, so that check cannot tell production
+ *                                      from any other database. Read the "Restoring into database ... on
+ *                                      ..." line the command prints before it erases anything.
  *   BACKUP_ENCRYPTION_KEY              the master key (or --key-file)
  *   GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON, GOOGLE_DRIVE_BACKUP_FOLDER_ID   the vault (or --from-folder)
  *   RESTORE_BLOB_READ_WRITE_TOKEN, RESTORE_ASSETS_READ_WRITE_TOKEN     for --blobs: the NEW stores
@@ -79,9 +87,10 @@ const USAGE = [
   "  --from-folder <path>               read a downloaded copy of the vault folder instead of Google Drive",
   "  --verify-only                      check the backup is intact; touches no database",
   "  --dry-run                          restore into the scratch database and compare every table",
-  "  --allow-wipe                       allow restoring into a database that already has data",
+  "  --allow-wipe                       allow erasing a target that already has data (also needed with --dry-run)",
   "  --blobs                            also put the uploaded files into new Blob stores",
   "  --key-file <path>                  read the master key from a file",
+  "Example for a scratch database that already has data: --dry-run --allow-wipe",
 ];
 
 const VALUE_FLAGS = new Set(["--run", "--from-folder", "--key-file"]);
@@ -214,6 +223,18 @@ function shortReason(error: unknown, secrets: string[]): string {
   return line.length > 300 ? `${line.slice(0, 300)}...` : line;
 }
 
+/** `database "name" on "host"` for a message: no user, password, port or options. "the target database" when the address will not parse. */
+function describeTarget(url: string): string {
+  try {
+    const parsed = new URL(url.trim());
+    const database = decodeURIComponent(parsed.pathname.replace(/^\/+/, "").split("/")[0] ?? "");
+    if (parsed.hostname && database) return `database "${database}" on "${parsed.hostname}"`;
+  } catch {
+    // Falls through to the plain wording.
+  }
+  return "the target database";
+}
+
 /** Everything in a database address that must never be printed. */
 function secretsIn(url: string): string[] {
   const secrets = [url, url.trim()];
@@ -242,7 +263,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
       if (!restoreUrl) {
         throw new CliError(
           "RESTORE_DATABASE_URL is not set. Point it at a NEW, EMPTY Postgres database (with --dry-run, a scratch one). " +
-            "This command never restores into DATABASE_URL: that is the live database."
+            "This command never uses DATABASE_URL as the target."
         );
       }
       secrets.push(...secretsIn(restoreUrl));
@@ -285,6 +306,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
     const label = args.dryRun ? "SCRATCH RESTORE" : "RESTORE";
     const prisma = (deps.createClient ?? createRestoreClient)(restoreUrl);
     try {
+      // "Empty" means no team members (see assertSafeTarget): a migrated but unused database has none.
       let existing: number;
       try {
         existing = await prisma.teamMember.count();
@@ -295,17 +317,27 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
             `(${shortReason(error, secrets)})`
         );
       }
-      refuseUnsafeTarget(restoreUrl, env.DATABASE_URL, existing, args.allowWipe || args.dryRun);
-      if (existing > 0) {
-        out(`The target database holds ${plural(existing, "team member")}. ${args.dryRun ? "--dry-run" : "--allow-wipe"} was given, so it is erased before the restore.`);
-      }
+      // --dry-run does not skip this: a non-empty target needs --allow-wipe in every mode.
+      refuseUnsafeTarget(restoreUrl, env.DATABASE_URL, existing, args.allowWipe);
 
-      out("Restoring into the target database...");
+      // The one line before the first write that lets the operator see WHICH database is about to be written (host and name only).
+      const where = describeTarget(restoreUrl);
+      out(
+        existing > 0
+          ? `Restoring into ${where}. Every table there will be emptied first (it holds ${plural(existing, "team member")}).`
+          : `Restoring into ${where}.`
+      );
       let result: Awaited<ReturnType<typeof restoreSnapshot>>;
       try {
         result = await restoreSnapshot(prisma, snapshot, { onWarning: err });
       } catch (error) {
-        err(`${label} FAILED: the database refused the data, so nothing was changed. (${shortReason(error, secrets)})`);
+        if (error instanceof RestoreCountError) {
+          // The transaction committed: the target was wiped and refilled.
+          err(`${label} FAILED: ${error.message} (${shortReason(error.cause, secrets)})`);
+        } else {
+          // The transaction failed and rolled back.
+          err(`${label} FAILED: the database refused the data, so nothing was changed. (${shortReason(error, secrets)})`);
+        }
         return 1;
       }
 
