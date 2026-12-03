@@ -1,6 +1,6 @@
 import { CalendarCheck, CheckCircle2, Eye, FileText, Mail, MessageCircle, MoveRight, Phone, Star, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { TimelineEventKind, TimelineEventV2 } from "@/lib/sales/timeline-sources";
+import type { TimelineEventKind, TimelineEventV2 } from "@/lib/sales/timeline-types";
 
 export const KIND_ICON: Record<TimelineEventKind, LucideIcon> = {
   ad: Eye, form: FileText, text: MessageCircle, call: Phone, booking: CalendarCheck, email: Mail, stage: MoveRight, note: FileText, task: CheckCircle2,

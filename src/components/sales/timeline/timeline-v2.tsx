@@ -20,7 +20,7 @@ import {
   type PinRequestBody,
 } from "@/lib/sales/api-client";
 import { applyFilters, groupByDay, isInRecent, monthsFromGroups, splitRecentAndEarlier, type GroupedDay } from "@/lib/sales/timeline-client";
-import { TIMELINE_EVENT_KINDS, type TimelineEventKind, type TimelineEventV2 } from "@/lib/sales/timeline-sources";
+import { TIMELINE_EVENT_KINDS, type TimelineEventKind, type TimelineEventV2 } from "@/lib/sales/timeline-types";
 import type { TimelineV2Page } from "@/lib/sales/timeline-v2";
 
 type KindKey = TimelineEventKind | "all";

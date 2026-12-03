@@ -1,7 +1,7 @@
 import { Star } from "lucide-react";
 import { KIND_ICON, KIND_TINT } from "@/components/sales/timeline/event-row";
 import { cn } from "@/lib/utils";
-import type { TimelineEventV2 } from "@/lib/sales/timeline-sources";
+import type { TimelineEventV2 } from "@/lib/sales/timeline-types";
 
 export function PinnedSection({ events, onOpen }: { events: TimelineEventV2[]; onOpen: (eventId: string) => void }) {
   return (

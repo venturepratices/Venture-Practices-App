@@ -1,6 +1,13 @@
 import type { prisma } from "@/lib/prisma";
 import { shortName } from "@/lib/sales/format";
 import { describeAuditRow } from "@/lib/sales/timeline";
+import {
+  TIMELINE_EVENT_KINDS,
+  type TimelineDirection,
+  type TimelineEventKind,
+  type TimelineEventV2,
+  type TimelineTarget,
+} from "@/lib/sales/timeline-types";
 
 // Per-source readers for the lead/deal history timeline. Each one reads one
 // existing table and normalizes its rows into the shared TimelineEventV2 shape;
@@ -8,26 +15,8 @@ import { describeAuditRow } from "@/lib/sales/timeline";
 // takes the database as an argument so tests can pass a fake, and looks up
 // names with one IN query, never one query per row.
 
-export const TIMELINE_EVENT_KINDS = ["ad", "form", "text", "call", "booking", "email", "stage", "note", "task"] as const;
-export type TimelineEventKind = (typeof TIMELINE_EVENT_KINDS)[number];
-export type TimelineDirection = "in" | "out" | null;
-
-export type TimelineEventV2 = {
-  /** "<kind>:<sourceId>", stable across pages. */
-  id: string;
-  sourceId: string;
-  kind: TimelineEventKind;
-  /** ISO 8601, always parseable. */
-  occurredAt: string;
-  direction: TimelineDirection;
-  actor: { id: string | null; name: string; role: "team" | "lead" | "auto" };
-  title: string;
-  preview: string;
-  source: "audit" | "activity" | "note" | "history" | "hl-message" | "hl-call";
-  raw: Record<string, unknown>;
-};
-
-export type TimelineTarget = { kind: "lead" | "deal"; id: string };
+export { TIMELINE_EVENT_KINDS };
+export type { TimelineDirection, TimelineEventKind, TimelineEventV2, TimelineTarget };
 
 type Actor = TimelineEventV2["actor"];
 

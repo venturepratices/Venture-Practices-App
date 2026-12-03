@@ -1,6 +1,6 @@
 import { EventRow, KIND_TINT } from "@/components/sales/timeline/event-row";
 import { cn } from "@/lib/utils";
-import type { TimelineEventKind, TimelineEventV2 } from "@/lib/sales/timeline-sources";
+import type { TimelineEventKind, TimelineEventV2 } from "@/lib/sales/timeline-types";
 
 type Day = { dateLabel: string; relLabel: string; countsByKind: Partial<Record<TimelineEventKind, number>>; events: TimelineEventV2[]; monthKey: string };
 

@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { TimelineEventKind } from "@/lib/sales/timeline-sources";
+import type { TimelineEventKind } from "@/lib/sales/timeline-types";
 
 type Key = TimelineEventKind | "all";
 const CHIPS: Array<[Key, string]> = [

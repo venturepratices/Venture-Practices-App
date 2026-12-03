@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { TimelineEventV2 } from "@/lib/sales/timeline-sources";
+import type { TimelineEventV2 } from "@/lib/sales/timeline-types";
 
 export type BodyProps = { event: TimelineEventV2; onJump: (id: string) => void };
 

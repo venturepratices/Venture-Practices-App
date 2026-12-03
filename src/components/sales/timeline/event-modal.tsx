@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import type { TimelineEventKind, TimelineEventV2 } from "@/lib/sales/timeline-sources";
+import type { TimelineEventKind, TimelineEventV2 } from "@/lib/sales/timeline-types";
 import { KIND_ICON, KIND_TINT } from "@/components/sales/timeline/event-row";
 import { AdBody } from "./event-bodies/ad-body";
 import { BookingBody } from "./event-bodies/booking-body";
