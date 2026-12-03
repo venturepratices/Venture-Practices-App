@@ -21,6 +21,24 @@ describe("the vault README", () => {
     expect(README_TEXT).toMatch(/too big/);
   });
 
+  it("does not claim that everything in the vault is locked", () => {
+    expect(README_TEXT).not.toMatch(/everything this vault holds is locked/i);
+    expect(README_TEXT).not.toMatch(/nobody who gets into this Drive can read the backup/i);
+  });
+
+  it("says which files are locked and that files copied before the key was set stay readable until a new vault is started", () => {
+    const flat = README_TEXT.replace(/\s+/g, " ");
+    expect(flat).toMatch(/end in \.enc/);
+    expect(flat).toMatch(/before the key was set/i);
+    expect(flat).toMatch(/stay readable/i);
+    expect(flat).toMatch(/until a new vault is started/i);
+  });
+
+  it("says that losing the key makes the locked backup unreadable", () => {
+    const flat = README_TEXT.replace(/\s+/g, " ");
+    expect(flat).toMatch(/without (the|that) key[^.]*cannot be (opened|read)/i);
+  });
+
   it("is plain ASCII with no em or en dashes", () => {
     expect(README_TEXT).toMatch(/^[\x00-\x7F]*$/);
     for (const code of [0x2013, 0x2014]) expect(README_TEXT).not.toContain(String.fromCharCode(code));

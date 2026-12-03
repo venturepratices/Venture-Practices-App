@@ -22,13 +22,21 @@ WHAT IS IN HERE
 A file that is too big to copy, or that could not be read that night, is not
 copied. It is listed under "skipped" in that night's manifest.json instead.
 
-THE FILES ARE LOCKED
+WHICH FILES ARE LOCKED
 
-Before anything leaves the app it is locked with a secret key called
-BACKUP_ENCRYPTION_KEY. The key is kept OUTSIDE Drive (in the app's settings on
-Vercel and in the password manager), so nobody who gets into this Drive can read
-the backup. If vault-key.json is here, everything this vault holds is locked, and
-it can only be opened with that key. Keep a safe copy of it.
+Once a secret key called BACKUP_ENCRYPTION_KEY is set, the app locks what it
+writes here before it leaves the app: each night's database tables and list of
+uploaded files, and every uploaded file it copies from then on (those end in
+.enc). The key is kept OUTSIDE Drive (in the app's settings on Vercel and in the
+password manager). vault-key.json is useless without it.
+
+Not everything here is locked. Nights backed up before the key was set, and
+uploaded files copied before the key was set (their names do not end in .enc),
+stay readable to anyone who can open this Drive until a new vault is started.
+
+Without the key, the locked files cannot be opened by anyone, the app and the
+restore script included. If the key is lost, the locked part of this backup is
+lost with it. Keep a safe copy of it.
 
 HOW TO OPEN A .json.gz FILE
 
