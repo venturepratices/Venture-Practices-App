@@ -225,3 +225,120 @@ function expectNoSecret(error: Error): void {
   expect(everything).not.toContain(FAKE_KEY_BODY);
   expect(everything).not.toContain("PRIVATE KEY");
 }
+
+describe("getDriveConfig with a prefix (the second vault)", () => {
+  const MIRROR = "GOOGLE_DRIVE_MIRROR";
+  const MIRROR_JSON_VAR = "GOOGLE_DRIVE_MIRROR_SERVICE_ACCOUNT_JSON";
+  const MIRROR_FOLDER_VAR = "GOOGLE_DRIVE_MIRROR_FOLDER_ID";
+  const MIRROR_IMPERSONATE_VAR = "GOOGLE_DRIVE_MIRROR_IMPERSONATE_EMAIL";
+
+  const MIRROR_ACCOUNT = {
+    ...SERVICE_ACCOUNT,
+    client_email: "mirror-bot@other-project.iam.gserviceaccount.com",
+    private_key: FAKE_PRIVATE_KEY.replace(FAKE_KEY_BODY, "OTHER-MIRROR-KEY-BODY-55d2"),
+  };
+
+  function mirrorErrorFrom(env: Record<string, string | undefined>): DriveConfigError {
+    try {
+      getDriveConfig(env, MIRROR);
+    } catch (error) {
+      expect(error).toBeInstanceOf(DriveConfigError);
+      return error as DriveConfigError;
+    }
+    throw new Error("expected getDriveConfig to throw");
+  }
+
+  it("is off (null) when no mirror variable is set, even when the primary is fully set", () => {
+    expect(getDriveConfig({ [JSON_VAR]: JSON.stringify(SERVICE_ACCOUNT), [FOLDER_VAR]: "primary-folder" }, MIRROR)).toBeNull();
+  });
+
+  it("reads the mirror's own key, folder id and impersonation email", () => {
+    const config = getDriveConfig(
+      {
+        [JSON_VAR]: JSON.stringify(SERVICE_ACCOUNT),
+        [FOLDER_VAR]: "primary-folder",
+        [IMPERSONATE_VAR]: "primary-person@example.com",
+        [MIRROR_JSON_VAR]: JSON.stringify(MIRROR_ACCOUNT),
+        [MIRROR_FOLDER_VAR]: "mirror-folder",
+        [MIRROR_IMPERSONATE_VAR]: "mirror-person@example.com",
+      },
+      MIRROR
+    );
+    expect(config!.folderId).toBe("mirror-folder");
+    expect(config!.impersonate).toBe("mirror-person@example.com");
+    expect(config!.credentials.client_email).toBe(MIRROR_ACCOUNT.client_email);
+    expect(config!.credentials.private_key).toBe(MIRROR_ACCOUNT.private_key);
+  });
+
+  it("reuses the primary key when only the mirror folder id is set", () => {
+    const config = getDriveConfig(
+      { [JSON_VAR]: JSON.stringify(SERVICE_ACCOUNT), [FOLDER_VAR]: "primary-folder", [MIRROR_FOLDER_VAR]: "mirror-folder" },
+      MIRROR
+    );
+    expect(config!.folderId).toBe("mirror-folder");
+    expect(config!.credentials.client_email).toBe(SERVICE_ACCOUNT.client_email);
+    expect(config!.credentials.private_key).toBe(FAKE_PRIVATE_KEY);
+  });
+
+  it("keeps private_key non-enumerable on the reused credentials (a log of the config never prints it)", () => {
+    const config = getDriveConfig(
+      { [JSON_VAR]: asBase64(JSON.stringify(SERVICE_ACCOUNT)), [FOLDER_VAR]: "primary-folder", [MIRROR_FOLDER_VAR]: "mirror-folder" },
+      MIRROR
+    )!;
+    expect(config.credentials.private_key).toBe(FAKE_PRIVATE_KEY);
+    expect(Object.keys(config.credentials)).not.toContain("private_key");
+    const printed = [JSON.stringify(config), inspect(config, { depth: 10 })].join("\n");
+    expect(printed).not.toContain(FAKE_KEY_BODY);
+    expect(printed).not.toContain("PRIVATE KEY");
+  });
+
+  it("does not hand the primary's impersonation email to the mirror (it is another account)", () => {
+    const config = getDriveConfig(
+      {
+        [JSON_VAR]: JSON.stringify(SERVICE_ACCOUNT),
+        [FOLDER_VAR]: "primary-folder",
+        [IMPERSONATE_VAR]: "primary-person@example.com",
+        [MIRROR_FOLDER_VAR]: "mirror-folder",
+      },
+      MIRROR
+    );
+    expect(config!.impersonate).toBeNull();
+  });
+
+  it("names the mirror folder variable when only the mirror key is set", () => {
+    const error = mirrorErrorFrom({ [MIRROR_JSON_VAR]: JSON.stringify(MIRROR_ACCOUNT) });
+    expect(error.message).toContain(MIRROR_FOLDER_VAR);
+    expect(error.message).not.toContain("OTHER-MIRROR-KEY-BODY-55d2");
+  });
+
+  it("names both keys when the mirror folder id is set and no key exists anywhere", () => {
+    const error = mirrorErrorFrom({ [MIRROR_FOLDER_VAR]: "mirror-folder" });
+    expect(error.message).toContain(MIRROR_FOLDER_VAR);
+    expect(error.message).toContain(MIRROR_JSON_VAR);
+    expect(error.message).toContain(JSON_VAR);
+  });
+
+  it("names the primary variable when the reused primary key is the broken one, and never prints it", () => {
+    const error = mirrorErrorFrom({ [JSON_VAR]: `{"client_email":"a@b.example","private_key":"${FAKE_KEY_BODY}"`, [MIRROR_FOLDER_VAR]: "mirror-folder" });
+    expect(error.message).toContain(JSON_VAR);
+    expectNoSecret(error);
+  });
+
+  it("explains a mirror folder id that is really a link, naming the mirror variable", () => {
+    const error = mirrorErrorFrom({
+      [JSON_VAR]: JSON.stringify(SERVICE_ACCOUNT),
+      [MIRROR_FOLDER_VAR]: "https://drive.google.com/drive/folders/abc123",
+    });
+    expect(error.message).toContain(MIRROR_FOLDER_VAR);
+  });
+
+  it("names the mirror impersonation variable when it is not an email address", () => {
+    const error = mirrorErrorFrom({ [JSON_VAR]: JSON.stringify(SERVICE_ACCOUNT), [MIRROR_FOLDER_VAR]: "f", [MIRROR_IMPERSONATE_VAR]: "dj" });
+    expect(error.message).toContain(MIRROR_IMPERSONATE_VAR);
+  });
+
+  it("leaves the primary alone: the default prefix never reads a mirror variable", () => {
+    expect(getDriveConfig({ [MIRROR_JSON_VAR]: JSON.stringify(MIRROR_ACCOUNT), [MIRROR_FOLDER_VAR]: "mirror-folder" })).toBeNull();
+    expect(getDriveConfig({ [MIRROR_JSON_VAR]: JSON.stringify(MIRROR_ACCOUNT), [MIRROR_FOLDER_VAR]: "mirror-folder" }, "GOOGLE_DRIVE")).toBeNull();
+  });
+});

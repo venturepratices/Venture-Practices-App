@@ -8,6 +8,12 @@
  * Neither of the first two set means Drive backup is off (getDriveConfig
  * returns null). Exactly one set is a mistake and throws a DriveConfigError.
  *
+ * The second vault (the mirror) is read with the prefix GOOGLE_DRIVE_MIRROR:
+ *
+ *   GOOGLE_DRIVE_MIRROR_SERVICE_ACCOUNT_JSON  optional: without it the first vault's key is reused
+ *   GOOGLE_DRIVE_MIRROR_FOLDER_ID             turns the mirror on
+ *   GOOGLE_DRIVE_MIRROR_IMPERSONATE_EMAIL     optional, never taken from the first vault
+ *
  * Errors here are plain English, name the variable, and NEVER repeat any part
  * of the key: not the private key, and not the JSON parser's own message,
  * which can quote a piece of the text it choked on.
@@ -40,39 +46,58 @@ export class DriveConfigError extends Error {
   }
 }
 
-const JSON_VAR = "GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON";
-const FOLDER_VAR = "GOOGLE_DRIVE_BACKUP_FOLDER_ID";
-const IMPERSONATE_VAR = "GOOGLE_DRIVE_IMPERSONATE_EMAIL";
+/** The prefix of the first vault's variables. Any other prefix is a second vault (GOOGLE_DRIVE_MIRROR). */
+const PRIMARY_PREFIX = "GOOGLE_DRIVE";
+const JSON_VAR = `${PRIMARY_PREFIX}_SERVICE_ACCOUNT_JSON`;
 
-export function getDriveConfig(env: Record<string, string | undefined> = process.env): DriveConfig | null {
-  const rawKey = clean(env[JSON_VAR]);
-  const folderId = clean(env[FOLDER_VAR]);
+/** The three variable names of one vault. The first vault's folder is "..._BACKUP_FOLDER_ID", a second one's "..._FOLDER_ID". */
+function variableNames(prefix: string): { json: string; folder: string; impersonate: string } {
+  return {
+    json: `${prefix}_SERVICE_ACCOUNT_JSON`,
+    folder: prefix === PRIMARY_PREFIX ? `${prefix}_BACKUP_FOLDER_ID` : `${prefix}_FOLDER_ID`,
+    impersonate: `${prefix}_IMPERSONATE_EMAIL`,
+  };
+}
 
-  if (!rawKey && !folderId) return null;
+/**
+ * `prefix` picks which vault's variables to read (see the top of this file). A second vault with
+ * a folder id but no key of its own reuses the first vault's key; its credentials are built by
+ * the same code as any other (never copied), so `private_key` stays hidden from logs.
+ */
+export function getDriveConfig(env: Record<string, string | undefined> = process.env, prefix: string = PRIMARY_PREFIX): DriveConfig | null {
+  const vars = variableNames(prefix);
+  const isPrimary = prefix === PRIMARY_PREFIX;
+  const ownKey = clean(env[vars.json]);
+  const folderId = clean(env[vars.folder]);
+
+  if (!ownKey && !folderId) return null;
+
+  const reusedKey = !ownKey && !isPrimary ? clean(env[JSON_VAR]) : undefined;
+  const rawKey = ownKey ?? reusedKey;
+  const keyVar = reusedKey ? JSON_VAR : vars.json;
+  const what = isPrimary ? "the Google Drive backup" : "the second vault";
+
   if (!rawKey) {
-    throw new DriveConfigError(
-      `${FOLDER_VAR} is set but ${JSON_VAR} is not. Set both to turn on the Google Drive backup, or remove both to leave it off.`
-    );
+    const keyNames = isPrimary ? vars.json : `${vars.json} (or ${JSON_VAR}, which the second vault reuses)`;
+    throw new DriveConfigError(`${vars.folder} is set but ${keyNames} is not. Set both to turn on ${what}, or remove both to leave it off.`);
   }
   if (!folderId) {
-    throw new DriveConfigError(
-      `${JSON_VAR} is set but ${FOLDER_VAR} is not. Set both to turn on the Google Drive backup, or remove both to leave it off.`
-    );
+    throw new DriveConfigError(`${vars.json} is set but ${vars.folder} is not. Set both to turn on ${what}, or remove both to leave it off.`);
   }
 
   if (/[\s/]/.test(folderId)) {
     throw new DriveConfigError(
-      `${FOLDER_VAR} should be only the folder id, the part of the folder's link after "folders/", not the whole link.`
+      `${vars.folder} should be only the folder id, the part of the folder's link after "folders/", not the whole link.`
     );
   }
 
-  const impersonate = clean(env[IMPERSONATE_VAR]);
+  const impersonate = clean(env[vars.impersonate]);
   if (impersonate && !impersonate.includes("@")) {
-    throw new DriveConfigError(`${IMPERSONATE_VAR} should be an email address.`);
+    throw new DriveConfigError(`${vars.impersonate} should be an email address.`);
   }
 
   return {
-    credentials: parseCredentials(rawKey),
+    credentials: parseCredentials(rawKey, keyVar),
     folderId,
     impersonate: impersonate ?? null,
   };
@@ -83,24 +108,25 @@ function clean(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-function parseCredentials(raw: string): DriveCredentials {
+/** `varName` is the variable the key came from, so a message names the right one. */
+function parseCredentials(raw: string, varName: string): DriveCredentials {
   const account = parseObject(raw) ?? parseObject(Buffer.from(raw, "base64").toString("utf8"));
   if (!account) {
     throw new DriveConfigError(
-      `${JSON_VAR} is neither the service account's JSON key nor that JSON encoded as base64. Paste the whole downloaded key file again.`
+      `${varName} is neither the service account's JSON key nor that JSON encoded as base64. Paste the whole downloaded key file again.`
     );
   }
 
   const clientEmail = account.client_email;
   if (typeof clientEmail !== "string" || !clientEmail.trim()) {
     throw new DriveConfigError(
-      `${JSON_VAR} has no client_email, so it does not look like a service account key. Use the JSON key file made for the service account.`
+      `${varName} has no client_email, so it does not look like a service account key. Use the JSON key file made for the service account.`
     );
   }
   const privateKey = account.private_key;
   if (typeof privateKey !== "string" || !privateKey.trim()) {
     throw new DriveConfigError(
-      `${JSON_VAR} has no private_key, so it does not look like a service account key. Use the JSON key file made for the service account.`
+      `${varName} has no private_key, so it does not look like a service account key. Use the JSON key file made for the service account.`
     );
   }
 
