@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -34,7 +35,7 @@ vi.mock("../../../src/generated/prisma/client", () => ({
   },
 }));
 
-const { createRestoreClient, parseArgs, runCli } = await import("../../../scripts/restore-from-drive-backup");
+const { createRestoreClient, parseArgs, runCli, terminalAsk } = await import("../../../scripts/restore-from-drive-backup");
 
 const RESTORE_URL = "postgres://restore_user:restore-pw-123@localhost:5432/scratch";
 const LIVE_URL = "postgres://live_user:live-pw-456@ep-live-123.us-east-2.aws.neon.tech/neondb?sslmode=require";
@@ -107,7 +108,7 @@ describe("assertSafeTarget", () => {
 
 describe("parseArgs", () => {
   it("defaults to the latest run and no flags", () => {
-    expect(parseArgs([])).toEqual({ run: "latest", fromFolder: null, verifyOnly: false, dryRun: false, allowWipe: false, allowUnencrypted: false, allowFuture: false, blobs: false, keyFile: null });
+    expect(parseArgs([])).toEqual({ run: "latest", fromFolder: null, verifyOnly: false, dryRun: false, allowWipe: false, allowUnencrypted: false, allowFuture: false, confirmHost: null, blobs: false, keyFile: null });
   });
 
   it("reads every flag, with a space or an equals sign", () => {
@@ -119,18 +120,22 @@ describe("parseArgs", () => {
       allowWipe: false,
       allowUnencrypted: false,
       allowFuture: false,
+      confirmHost: null,
       blobs: false,
       keyFile: "key.txt",
     });
     expect(parseArgs(["--dry-run", "--allow-wipe", "--blobs"])).toMatchObject({ dryRun: true, allowWipe: true, blobs: true, verifyOnly: false });
     expect(parseArgs(["--allow-future"])).toMatchObject({ allowFuture: true });
     expect(parseArgs(["--allow-unencrypted"])).toMatchObject({ allowUnencrypted: true });
+    expect(parseArgs(["--confirm-host", "db.example.com"])).toMatchObject({ confirmHost: "db.example.com" });
+    expect(parseArgs(["--confirm-host=db.example.com"])).toMatchObject({ confirmHost: "db.example.com" });
   });
 
   it("rejects what it does not know, and flags that are missing their value", () => {
     expect(() => parseArgs(["--wipe-everything"])).toThrow(/Unknown option --wipe-everything/);
     expect(() => parseArgs(["--run"])).toThrow(/--run needs a value/);
     expect(() => parseArgs(["--key-file", "--blobs"])).toThrow(/--key-file needs a value/);
+    expect(() => parseArgs(["--confirm-host"])).toThrow(/--confirm-host needs a value/);
   });
 
   it("rejects combinations that do not make sense", () => {
@@ -145,6 +150,7 @@ describe("usage text", () => {
     const code = await runCli(["--nope"], {}, { err: (line) => lines.push(line), out: (line) => lines.push(line) });
     expect(code).toBe(2);
     expect(lines.join(" | ")).toContain("--dry-run --allow-wipe");
+    expect(lines.join(" | ")).toContain("--confirm-host");
   });
 });
 
@@ -200,13 +206,14 @@ function stubDb(counts: { before?: Record<string, number>; after?: Record<string
   return { client, calls };
 }
 
-function harness(f: Fixture, db: ReturnType<typeof stubDb> = stubDb()) {
+function harness(f: Fixture, db: ReturnType<typeof stubDb> = stubDb(), deps: Pick<NonNullable<Parameters<typeof runCli>[2]>, "ask"> = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const createClient = vi.fn(() => db.client as never);
   const createStore = vi.fn(async () => f.store);
   const run = (argv: string[], env: Record<string, string | undefined> = {}) =>
-    runCli(argv, { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...env }, { createStore, createClient, out: (l) => out.push(l), err: (l) => err.push(l) });
+    // No terminal unless a test supplies one: the command must never wait for a person while a test runs.
+    runCli(argv, { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...env }, { ask: null, createStore, createClient, out: (l) => out.push(l), err: (l) => err.push(l), ...deps });
   return { run, out, err, createClient, createStore, text: () => [...out, ...err].join("\n") };
 }
 
@@ -522,7 +529,7 @@ describe("restore command: restoring", () => {
     const db = stubDb({ before: { teamMember: 9 }, after: MATCHING_COUNTS });
     const h = harness(f, db);
 
-    expect(await h.run(["--dry-run", "--allow-wipe"], ENV)).toBe(0);
+    expect(await h.run(["--dry-run", "--allow-wipe", "--confirm-host", "localhost"], ENV)).toBe(0);
 
     expect(h.text()).toContain('Restoring into database "scratch" on "localhost". Every table there will be emptied first');
     expect(h.text()).toMatch(/9 team members/);
@@ -548,7 +555,7 @@ describe("restore command: restoring", () => {
     const neon = "postgres://prod_user:prod-pw-789@ep-prod-123.us-east-2.aws.neon.tech/neondb?sslmode=require";
     const h = harness(f, stubDb({ before: { teamMember: 2 }, after: MATCHING_COUNTS }));
 
-    expect(await h.run(["--dry-run", "--allow-wipe"], { ...ENV, RESTORE_DATABASE_URL: neon })).toBe(0);
+    expect(await h.run(["--dry-run", "--allow-wipe", "--confirm-host", "ep-prod-123.us-east-2.aws.neon.tech"], { ...ENV, RESTORE_DATABASE_URL: neon })).toBe(0);
 
     expect(h.out.join(" | ")).toContain('Restoring into database "neondb" on "ep-prod-123.us-east-2.aws.neon.tech". Every table there will be emptied first');
     for (const secret of ["prod_user", "prod-pw-789", "sslmode", "postgres://"]) expect(h.text()).not.toContain(secret);
@@ -692,6 +699,206 @@ describe("restore command: restoring", () => {
     expect(code).toBe(1);
     expect(put).not.toHaveBeenCalled();
     expect(out.join("\n")).toContain("archive/a.txt");
+  });
+});
+
+describe("restore command: confirming that an existing target may be erased", () => {
+  const NEON = "postgres://prod_user:prod-pw-789@ep-prod-123.us-east-2.aws.neon.tech/neondb?sslmode=require";
+  const NEON_HOST = "ep-prod-123.us-east-2.aws.neon.tech";
+
+  async function erasing(args: string[], deps: Parameters<typeof harness>[2] = {}, url = RESTORE_URL) {
+    const f = await buildRun();
+    const db = stubDb({ before: { teamMember: 9 }, after: MATCHING_COUNTS });
+    const h = harness(f, db, deps);
+    const code = await h.run(args, { ...ENV, RESTORE_DATABASE_URL: url });
+    return { h, db, code };
+  }
+
+  it("refuses --allow-wipe on a target that has data, when nothing confirms it and there is no terminal, with a fixed message", async () => {
+    const { h, db, code } = await erasing(["--dry-run", "--allow-wipe"]);
+
+    expect(code).toBe(1);
+    expect(h.text()).toContain('This restore would ERASE every table in database "scratch" on "localhost".');
+    expect(h.text()).toContain("--confirm-host localhost");
+    expect(h.text()).toContain("type the host name when asked");
+    expect(h.text()).toContain("Nothing was changed.");
+    expect(db.calls).not.toContain("$transaction");
+    expect(db.calls).toContain("$disconnect");
+    for (const secret of ["restore_user", "restore-pw-123", "postgres://"]) expect(h.text()).not.toContain(secret);
+  });
+
+  it("goes ahead when --confirm-host is exactly the host of the target, in either letter case", async () => {
+    for (const typed of ["localhost", "LocalHost"]) {
+      const { h, db, code } = await erasing(["--dry-run", "--allow-wipe", "--confirm-host", typed]);
+      expect(code, typed).toBe(0);
+      expect(h.text()).toContain("SCRATCH RESTORE VERIFIED");
+      expect(db.calls).toContain("$transaction");
+    }
+    // The same flag works with an equals sign, and for a real restore as well as a dry run.
+    const real = await erasing(["--allow-wipe", "--confirm-host=localhost"]);
+    expect(real.code).toBe(0);
+    expect(real.h.text()).toContain("RESTORE COMPLETE");
+  });
+
+  it("refuses a host that is not exactly the target's, before the vault is read or a connection opened", async () => {
+    const lookalikes = [
+      "other.example.com",
+      "localhost.evil.com",
+      "local",
+      "",
+      "localhost:5432",
+      " ",
+      RESTORE_URL,
+      "postgres://localhost/scratch",
+    ];
+    for (const typed of lookalikes) {
+      const { h, code } = await erasing(["--dry-run", "--allow-wipe", `--confirm-host=${typed}`]);
+      expect(code, JSON.stringify(typed)).toBe(1);
+      expect(h.text()).toContain('--confirm-host is not the host of RESTORE_DATABASE_URL, which is "localhost".');
+      expect(h.text()).toContain("Nothing was changed.");
+      expect(h.createStore).not.toHaveBeenCalled();
+      expect(h.createClient).not.toHaveBeenCalled();
+      // What was typed is never echoed back, and the address and its password never appear.
+      if (typed.length > "localhost".length) expect(h.text()).not.toContain(typed);
+      expect(h.text()).not.toContain("restore-pw-123");
+    }
+  });
+
+  it("holds a real-looking neon host to the same exactness (a pooled alias, a port, a longer or shorter name all fail)", async () => {
+    const wrong = [`${NEON_HOST}.evil.com`, "ep-prod-12.us-east-2.aws.neon.tech", "ep-prod-123-pooler.us-east-2.aws.neon.tech", `${NEON_HOST}:5432`, "neondb"];
+    for (const typed of wrong) {
+      const { code, h } = await erasing(["--dry-run", "--allow-wipe", `--confirm-host=${typed}`], {}, NEON);
+      expect(code, typed).toBe(1);
+      expect(h.text()).toContain(`which is "${NEON_HOST}"`);
+    }
+    const ok = await erasing(["--dry-run", "--allow-wipe", "--confirm-host", NEON_HOST], {}, NEON);
+    expect(ok.code).toBe(0);
+  });
+
+  it("cannot confirm an erase when the host of the target address cannot be read, and says so without echoing the address", async () => {
+    const unreadable = "not a url at all";
+    const noFlag = await erasing(["--dry-run", "--allow-wipe"], { ask: async () => "anything" }, unreadable);
+    expect(noFlag.code).toBe(1);
+    expect(noFlag.h.text()).toContain("The host of RESTORE_DATABASE_URL cannot be read");
+    expect(noFlag.db.calls).not.toContain("$transaction");
+    expect(noFlag.h.text()).not.toContain(unreadable);
+
+    const withFlag = await erasing(["--dry-run", "--allow-wipe", "--confirm-host", "anything"], {}, unreadable);
+    expect(withFlag.code).toBe(1);
+    expect(withFlag.h.text()).toContain("--confirm-host cannot be checked");
+    expect(withFlag.h.createClient).not.toHaveBeenCalled();
+  });
+
+  it("does not let --confirm-host stand in for --allow-wipe", async () => {
+    const { h, db, code } = await erasing(["--dry-run", "--confirm-host", "localhost"]);
+    expect(code).toBe(1);
+    expect(h.text()).toMatch(/already holds data \(9 team members\).*--allow-wipe/);
+    expect(db.calls).not.toContain("$transaction");
+  });
+
+  it("asks nothing of a target that is empty", async () => {
+    const f = await buildRun();
+    const ask = vi.fn(async () => "never asked");
+    const h = harness(f, stubDb({ after: MATCHING_COUNTS }), { ask });
+    expect(await h.run(["--dry-run"], ENV)).toBe(0);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  describe("at a terminal", () => {
+    it("shows the host and the database before asking, then goes ahead when the host is typed", async () => {
+      let shown: string[] = [];
+      let question = "";
+      let h!: ReturnType<typeof harness>;
+      const ask = vi.fn(async (q: string) => {
+        shown = [...h.out];
+        question = q;
+        return "  LOCALHOST \n";
+      });
+      const f = await buildRun();
+      h = harness(f, stubDb({ before: { teamMember: 9 }, after: MATCHING_COUNTS }), { ask });
+
+      expect(await h.run(["--dry-run", "--allow-wipe"], ENV)).toBe(0);
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(shown.join(" | ")).toContain('database "scratch" on "localhost"');
+      expect(shown.join(" | ")).toContain("9 team members");
+      expect(shown.join(" | ")).toContain("ERASED");
+      expect(question).toBe("To confirm, type the host name (localhost) and press Enter, or just press Enter to cancel: ");
+      expect(h.text()).toContain("SCRATCH RESTORE VERIFIED");
+    });
+
+    it("refuses anything but the exact host (a wrong one, a lookalike, a part of it, or just Enter) and changes nothing", async () => {
+      for (const typed of ["localhos", "localhost.evil.com", "scratch", "", "yes", "y", "localhost scratch"]) {
+        const ask = vi.fn(async () => typed);
+        const { h, db, code } = await erasing(["--dry-run", "--allow-wipe"], { ask });
+        expect(code, JSON.stringify(typed)).toBe(1);
+        expect(ask).toHaveBeenCalledTimes(1);
+        expect(h.text()).toContain('The host name typed is not "localhost".');
+        expect(h.text()).toContain("Nothing was changed.");
+        expect(db.calls).not.toContain("$transaction");
+        expect(h.text()).not.toContain("SCRATCH RESTORE VERIFIED");
+      }
+    });
+
+    it("does not ask when --confirm-host already settled it", async () => {
+      const ask = vi.fn(async () => "never asked");
+      const { code } = await erasing(["--dry-run", "--allow-wipe", "--confirm-host", "localhost"], { ask });
+      expect(code).toBe(0);
+      expect(ask).not.toHaveBeenCalled();
+    });
+
+    it("never asks when an earlier guard refuses (the live database, or no --allow-wipe)", async () => {
+      const ask = vi.fn(async () => "localhost");
+      const live = await erasing(["--dry-run", "--allow-wipe"], { ask }, LIVE_URL);
+      expect(live.code).toBe(1);
+      expect(live.h.text()).toMatch(/live database/);
+      const noWipe = await erasing(["--dry-run"], { ask });
+      expect(noWipe.code).toBe(1);
+      expect(ask).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("terminalAsk", () => {
+  const stream = (isTTY: boolean) => Object.assign(new PassThrough(), { isTTY });
+
+  it("is not available without a terminal on both ends, so a script never waits for an answer", () => {
+    expect(terminalAsk(stream(false), stream(false))).toBeNull();
+    expect(terminalAsk(stream(true), stream(false))).toBeNull();
+    expect(terminalAsk(stream(false), stream(true))).toBeNull();
+    expect(terminalAsk(stream(true), stream(true))).not.toBeNull();
+  });
+
+  it("prints the question and returns the line that was typed", async () => {
+    const input = stream(true);
+    const output = stream(true);
+    const ask = terminalAsk(input, output) as (question: string) => Promise<string>;
+
+    const answer = ask("Type the host: ");
+    input.write("localhost\n");
+    expect(await answer).toBe("localhost");
+    expect(output.read()?.toString()).toContain("Type the host: ");
+  });
+
+  it("answers with nothing when the input ends (Ctrl-D), which confirms nothing", async () => {
+    const input = stream(true);
+    const ask = terminalAsk(input, stream(true)) as (question: string) => Promise<string>;
+    const answer = ask("Type the host: ");
+    input.end();
+    expect(await answer).toBe("");
+  });
+
+  it("is what the command uses when it is run by hand at a terminal: wrong text there cancels, the host goes ahead", async () => {
+    for (const [typed, expected] of [["localhost\n", 0], ["nope\n", 1]] as const) {
+      const input = stream(true);
+      const output = stream(true);
+      const f = await buildRun();
+      const db = stubDb({ before: { teamMember: 9 }, after: MATCHING_COUNTS });
+      const h = harness(f, db, { ask: terminalAsk(input, output) });
+      const running = h.run(["--dry-run", "--allow-wipe"], ENV);
+      await vi.waitFor(() => expect(output.readableLength).toBeGreaterThan(0));
+      input.write(typed);
+      expect(await running, typed).toBe(expected);
+    }
   });
 });
 

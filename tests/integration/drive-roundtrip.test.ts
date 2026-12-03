@@ -491,6 +491,7 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
       lines.err.length = 0;
       lines.clients = 0;
       const code = await runCli(args, { ...env, ...overrides }, {
+        ask: null, // never wait for a person at the keyboard
         createStore: async () => store,
         createClient: (url) => {
           lines.clients += 1;
@@ -529,9 +530,20 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
       expect(await tableDigests(populated.db, tableKeys)).toEqual(before);
     }
 
-    // With --allow-wipe the same populated target is erased and refilled, and ends up equal to the source again
+    // --allow-wipe alone is not enough on a populated target: the host must be named, and the wrong one is refused.
+    const host = new URL(targetUrl).hostname;
+    const unconfirmed = await cli(["--dry-run", "--allow-wipe"]);
+    expect(unconfirmed.code, unconfirmed.text).toBe(1);
+    expect(unconfirmed.text).toMatch(/would ERASE every table.*--confirm-host/s);
+    const wrongHost = await cli(["--dry-run", "--allow-wipe", `--confirm-host=${host}.example.com`]);
+    expect(wrongHost.code, wrongHost.text).toBe(1);
+    expect(wrongHost.text).toMatch(/not the host of RESTORE_DATABASE_URL/);
+    expect(wrongHost.clients).toBe(0);
+    expect(await tableDigests(populated.db, tableKeys)).toEqual(before);
+
+    // With --allow-wipe and the host named, the same populated target is erased and refilled, and ends up equal to the source again
     // (this also proves the wipe copes with the Sales history lock and every foreign key on real Postgres).
-    const wiped = await cli(["--dry-run", "--allow-wipe"]);
+    const wiped = await cli(["--dry-run", "--allow-wipe", "--confirm-host", host]);
     expect(wiped.code, wiped.text).toBe(0);
     expect(wiped.text).toMatch(/SCRATCH RESTORE VERIFIED/);
     expect(wiped.text).not.toContain(targetUrl);

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
 
 import { neonConfig } from "@neondatabase/serverless";
 import { PrismaNeon } from "@prisma/adapter-neon";
@@ -51,6 +52,9 @@ import { safeEqualSecret } from "../src/lib/secret-compare";
  *                                      already has data also needs --allow-wipe.
  *   --allow-wipe                       allow restoring into a database that already has data (every
  *                                      table in it is erased first), with or without --dry-run
+ *   --confirm-host <host>              needed with --allow-wipe on a target that has data: the host name of
+ *                                      RESTORE_DATABASE_URL, typed exactly. Run in a terminal without it and the command
+ *                                      shows the host and database and asks you to type the host instead.
  *   --allow-unencrypted                open a backup that is NOT encrypted even though a key was given (refused
  *                                      otherwise: a locked vault should not hold an unlocked night)
  *   --allow-future                     restore a backup dated in the future when it is named with --run (refused otherwise:
@@ -81,6 +85,7 @@ export type CliArgs = {
   allowWipe: boolean;
   allowUnencrypted: boolean;
   allowFuture: boolean;
+  confirmHost: string | null;
   blobs: boolean;
   keyFile: string | null;
 };
@@ -98,6 +103,7 @@ const USAGE = [
   "  --verify-only                      check the backup is intact; touches no database",
   "  --dry-run                          restore into the scratch database and compare every table",
   "  --allow-wipe                       allow erasing a target that already has data (also needed with --dry-run)",
+  "  --confirm-host <host>              with --allow-wipe on a target that has data: the host of RESTORE_DATABASE_URL, to confirm it is the right database",
   "  --allow-unencrypted                open a backup that is NOT encrypted although a key was given",
   "  --allow-future                     restore a backup dated in the future when named with --run (refused otherwise)",
   "  --blobs                            also put the uploaded files into new Blob stores",
@@ -105,7 +111,7 @@ const USAGE = [
   "Example for a scratch database that already has data: --dry-run --allow-wipe",
 ];
 
-const VALUE_FLAGS = new Set(["--run", "--from-folder", "--key-file"]);
+const VALUE_FLAGS = new Set(["--run", "--from-folder", "--key-file", "--confirm-host"]);
 const SWITCHES = new Set(["--verify-only", "--dry-run", "--allow-wipe", "--allow-unencrypted", "--allow-future", "--blobs"]);
 
 export function parseArgs(argv: string[]): CliArgs {
@@ -133,6 +139,7 @@ export function parseArgs(argv: string[]): CliArgs {
     allowWipe: switches.has("--allow-wipe"),
     allowUnencrypted: switches.has("--allow-unencrypted"),
     allowFuture: switches.has("--allow-future"),
+    confirmHost: values.get("--confirm-host") ?? null,
     blobs: switches.has("--blobs"),
     keyFile: values.get("--key-file") ?? null,
   };
@@ -193,9 +200,82 @@ export type CliDeps = {
   createStore?: (args: CliArgs, env: Env) => Promise<DriveStore>;
   createClient?: (url: string) => PrismaClient;
   makeBlobTargets?: (env: Env) => { main: BlobTarget; assets: BlobTarget };
+  /** Asks the person at the keyboard one question and returns what they typed. null: nobody is there to ask (the default is terminalAsk()). */
+  ask?: ((question: string) => Promise<string>) | null;
   out?: (line: string) => void;
   err?: (line: string) => void;
 };
+
+/**
+ * A function that prints a question and returns the line typed back, or null when this is not a real terminal
+ * (input or output is a pipe or a file: a script, a scheduled job, a test), so nothing ever waits for an answer
+ * that cannot come. Input that ends (Ctrl-D) answers with nothing, which confirms nothing.
+ */
+export function terminalAsk(
+  input: NodeJS.ReadableStream & { isTTY?: boolean } = process.stdin,
+  output: NodeJS.WritableStream & { isTTY?: boolean } = process.stdout
+): ((question: string) => Promise<string>) | null {
+  if (!input.isTTY || !output.isTTY) return null;
+  return async (question) => {
+    const rl = createInterface({ input, output, terminal: false });
+    try {
+      const closed = new Promise<string>((resolve) => rl.once("close", () => resolve("")));
+      const typed = rl.question(question).catch(() => "");
+      return await Promise.race([typed, closed]);
+    } finally {
+      rl.close();
+    }
+  };
+}
+
+/** The host name of a database address, lower case, or null when it will not parse. */
+function targetHost(url: string): string | null {
+  try {
+    return new URL(url.trim()).hostname.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Typed or given host against the target's host: the whole name, any letter case, nothing else. */
+function sameHost(typed: string, host: string): boolean {
+  return typed.trim().toLowerCase() === host;
+}
+
+/**
+ * Before erasing a target that has data: the operator must say, in words, WHICH database it is. A flag that was
+ * given has already been checked (refuseWrongConfirmHost); otherwise a person at a terminal is shown the host and
+ * database and must type the host, and with nobody to ask the restore is refused. Every message is fixed text.
+ */
+async function confirmErase(args: CliArgs, restoreUrl: string, existing: number, ask: CliDeps["ask"], out: (line: string) => void): Promise<void> {
+  if (args.confirmHost !== null) return;
+  const host = targetHost(restoreUrl);
+  const where = describeTarget(restoreUrl);
+  if (host === null) {
+    throw new CliError("The host of RESTORE_DATABASE_URL cannot be read, so erasing the data in it cannot be confirmed. Nothing was changed.");
+  }
+  if (!ask) {
+    throw new CliError(
+      `This restore would ERASE every table in ${where}. To confirm that is the right database, run again with --confirm-host ${host} ` +
+        "(the host name exactly as it appears in RESTORE_DATABASE_URL), or run the command in a terminal and type the host name when asked. Nothing was changed."
+    );
+  }
+  out(`The target is ${where}. It holds ${plural(existing, "team member")} and every table in it will be ERASED.`);
+  const typed = await ask(`To confirm, type the host name (${host}) and press Enter, or just press Enter to cancel: `);
+  if (!sameHost(typed, host)) throw new CliError(`The host name typed is not "${host}". Nothing was changed.`);
+}
+
+/** A --confirm-host that is not the target's host is refused at once (what was given is never echoed). */
+function refuseWrongConfirmHost(args: CliArgs, restoreUrl: string): void {
+  if (args.confirmHost === null) return;
+  const host = targetHost(restoreUrl);
+  if (host === null) {
+    throw new CliError("--confirm-host cannot be checked because the host of RESTORE_DATABASE_URL cannot be read. Nothing was changed.");
+  }
+  if (!sameHost(args.confirmHost, host)) {
+    throw new CliError(`--confirm-host is not the host of RESTORE_DATABASE_URL, which is "${host}". Nothing was changed.`);
+  }
+}
 
 async function createStore(args: CliArgs, env: Env): Promise<DriveStore> {
   if (args.fromFolder) return new LocalFolderStore(args.fromFolder);
@@ -307,6 +387,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
       secrets.push(...secretsIn(restoreUrl));
       // Same database as the live one: refused here, before any connection is opened.
       refuseUnsafeTarget(restoreUrl, env.DATABASE_URL, 0, true);
+      refuseWrongConfirmHost(args, restoreUrl);
       if (args.blobs) requireNewBlobStores(env);
     }
 
@@ -370,6 +451,8 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
       }
       // --dry-run does not skip this: a non-empty target needs --allow-wipe in every mode.
       refuseUnsafeTarget(restoreUrl, env.DATABASE_URL, existing, args.allowWipe);
+      // --allow-wipe says the data may go; naming the host says this is the database it may go from.
+      if (existing > 0) await confirmErase(args, restoreUrl, existing, deps.ask === undefined ? terminalAsk() : deps.ask, out);
 
       // The one line before the first write that lets the operator see WHICH database is about to be written (host and name only).
       const where = describeTarget(restoreUrl);
