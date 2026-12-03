@@ -13,10 +13,10 @@ Every command here is for Windows PowerShell. Text in `<angle brackets>` is a pl
 Think of the vault as a safe with a mail slot.
 
 - Every night the app copies its whole database, and every file people uploaded, into a folder in a Google Shared Drive. This runs at 03:30 UTC. It runs again at 09:30 UTC as a safety net, and that second run also reads the newest backup back to test it.
-- Before anything leaves the app it is locked with a key (`BACKUP_ENCRYPTION_KEY`). The key is never put in Google Drive. Without it, the copy in Drive is unreadable, even to Google.
-- The app's Google account is a **Contributor**. It can drop files in through the slot. It cannot delete anything. So even a hacked app cannot erase the backups.
+- Before anything leaves the app it is locked with a key (`BACKUP_ENCRYPTION_KEY`). The key is never put in Google Drive. Without it, the contents of the copy in Drive are unreadable, even to Google. (A few bookkeeping files list names and counts, not contents: table names and row counts, and the names of uploaded files. They are not locked.)
+- The app's Google account is a **Contributor**. It can drop files in through the slot. It cannot delete anything. So even a hacked app cannot erase the backups. It can still replace a file it can see. Drive keeps the old version about 30 days (see the known limits at the end).
 - Optionally, a **second vault** in a different Google account gets a copy of every finished night, so one closed or hacked Google account cannot take every copy.
-- A small **guardian script** runs in your own Google account, outside the app. It emails you if no complete backup arrives for 2 days. It also tidies old backups into Drive's trash (it keeps 30 nightly and 12 monthly copies).
+- A small **guardian script** runs in your own Google account, outside the app. It emails you if no complete backup arrives for 2 days. It also tidies old backups into Drive's trash (it keeps 30 nightly and 12 monthly copies). A second vault has its own copy of the guardian, in the second Google account.
 - A night only counts once its `manifest.json` file exists. That file is written last, like a receipt. No receipt means the night did not finish.
 - Login sessions are left out on purpose (they are worthless after a restore). The older daily backup into Vercel Blob (03:00 UTC) is unchanged and still runs.
 
@@ -41,12 +41,15 @@ Venture Practices App Backup/        the folder whose id goes into Vercel
     2026-12/                             a full copy of that night (the same files as above)
   blobs/                               the uploaded files, each stored once and shared by every night
     main/                                files from the main Vercel Blob store
-    assets/                              files from the assets Vercel Blob store (locked ones end in .enc)
+    assets/                              files from the assets Vercel Blob store (locked ones end in .enc;
+                                         each file name still contains the original file name)
 ```
 
 [SCREENSHOT TODO: Backups page, healthy (take after the page is live)]
 
-The Backups page is in the app's sidebar (admin only, address ends in `/ops/backups`). It shows a banner (Safe, Needs a look, or Not safe), a list of nightly backups, a **Back up now** button, and a "How your data is protected" list. Section F explains that list. (This page is being added in the same change as this runbook. The names here come from the approved mockup, so the live page may word things slightly differently.)
+The Backups page is in the app's sidebar (admin only, address ends in `/ops/backups`). It shows a banner (Safe, Needs a look, or Not safe), a list of nightly backups, a **Back up now** button, and a "How your data is protected" list. Section F explains that list.
+
+**About the page names in this runbook.** The page is being added in the same change as this runbook. The banner words, the button and dialog names come from the approved design. The six protection titles and the messages come from the code. Re-check the page names against the live page once it is up.
 
 ## Before a risky deploy
 
@@ -84,7 +87,7 @@ A service account is a robot login for the app. It gets its own email address an
 1. Go to the Google Cloud console and pick a project (or make one, for example `Venture Practices Backup`).
 2. Turn on the **Google Drive API**: APIs and Services, Library, search "Google Drive API", Enable.
 3. Make the account: IAM and Admin, Service accounts, Create service account. Name it, for example `vp-backup`. You do not need to give it any project roles. Skip those screens.
-4. Open the new account, go to the **Keys** tab, choose Add key, Create new key, type **JSON**. A file downloads. Move it to your password manager at once. It is the key to the account.
+4. Open the new account, go to the **Keys** tab, choose Add key, Create new key, type **JSON**. A file downloads. Move it to your password manager at once and delete the copy in your Downloads folder. It is the key to the account. (Steps that need the file later, A13, B5 and D1, say to save it from the password manager into `C:\secure\` and to delete it again afterwards.)
 5. Copy the account's email address. It looks like `vp-backup@<project>.iam.gserviceaccount.com`. You need it in step A3.
 
 [SCREENSHOT TODO: Google Cloud console, Enable the Google Drive API. DJ's login needed]
@@ -100,7 +103,7 @@ If Google says creating keys is switched off by an organization policy, a Worksp
 1. In the Shared Drive choose **Manage members**.
 2. Add the service account's email address with the role **Contributor**. Do not pick a higher role.
 
-**Why Contributor:** it can add files but cannot delete or trash any. So even if the app or the key is stolen, nobody can erase the backups with it. You, the Manager, are the only one who can remove things.
+**Why Contributor:** it can add files but cannot delete or trash any. So even if the app or the key is stolen, nobody can erase the backups with it. You, the Manager, are the only one who can remove things. (It can still replace a file it can see. See the known limits at the end.)
 
 If Google will not let you add the account, check your Workspace sharing settings for outside accounts. Ask for help rather than picking a higher role.
 
@@ -116,9 +119,11 @@ Open the Shared Drive's settings (the gear, or Manage members then Settings). Se
 - No sharing outside the company.
 - Viewers and commenters cannot download, print or copy.
 
+**Keep the service account working.** The service account's address (`...@<project>.iam.gserviceaccount.com`) is outside your Workspace domain, and in a second vault (a different Google account) it certainly is. Turning off outside access can block it, and then every backup fails with "Google Drive refused the backup". If Google offers an exception for service accounts or for listed domains, allow `iam.gserviceaccount.com`. After this step, the first backup (A9) or the live test (A13) must still succeed. If either says Google refused, this setting is the first thing to check.
+
 [SCREENSHOT TODO: Google Drive, Shared drive settings. DJ's login needed]
 
-**What good looks like:** members only, no outside sharing, and viewers and commenters have no download or copy.
+**What good looks like:** members only, no outside sharing for people, viewers and commenters have no download or copy, and the service account is still a member that can add files.
 
 ### A5. Make the encryption key BEFORE the first backup
 
@@ -173,10 +178,10 @@ New settings only reach a new deployment. In Vercel open Deployments, find the l
 
 ### A8. Install the guardian script
 
-The guardian is a small script in your own Google account. It needs no secrets: it runs as you. The file is `docs/backup-guardian.gs`. Its own header has the same steps.
+The guardian is a small script in your own Google account. It needs no secrets: it runs as you. The file is `docs/backup-guardian.gs`. Its own header has the same steps. (Its header also suggests a `MIRROR_FOLDER_ID` property. Do not use it. A2 and A11 explain why: each vault gets its own guardian in its own Google account.)
 
 1. While signed in as yourself (a Manager of the Shared Drive), open `script.google.com` and make a new project. Paste the whole of `docs/backup-guardian.gs` over the sample code. In the left bar, next to **Services**, press **+** and add **Drive API** (version v3, keep the name `Drive`).
-2. Open Project Settings, then Script Properties. Add `VAULT_FOLDER_ID` with the folder id from A1. If you use a second vault, also add `MIRROR_FOLDER_ID` with its folder id.
+2. Open Project Settings, then Script Properties. Add `VAULT_FOLDER_ID` with the folder id from A1. Add nothing else. (If you set up a second vault later, it gets a second copy of this script, in the second Google account: see A11.)
 3. In the editor pick `installTrigger` and press **Run**. Accept the permission prompt. Google will probably say "Google hasn't verified this app". That is normal for your own script. Press **Advanced**, then **Go to <your project name> (unsafe)**, then **Allow**. It makes exactly one daily trigger.
 4. Open the Triggers page (the clock icon in the left bar) and check there is exactly one trigger, for `dailyGuardian`.
 5. Pick `dryRunGuardian` and press **Run**. It changes nothing and emails nothing. Read the Execution log.
@@ -194,8 +199,10 @@ Normal way: open the Backups page and press **Back up now**. It answers "The bac
 
 If the Backups page is not live yet, the first backup runs by itself at 03:30 UTC and 09:30 UTC. Or you can start it by hand with your own `CRON_SECRET` from your password manager:
 
+First copy `CRON_SECRET` from your password manager (so it is on the clipboard), then run these two lines. The first line reads the secret from the clipboard. You never type it, so it is never saved in PowerShell's command history:
+
 ```powershell
-$secret = "<paste your CRON_SECRET from your password manager>"
+$secret = (Get-Clipboard -Raw).Trim()
 (Invoke-WebRequest -UseBasicParsing -Uri "https://<your-app-address>/api/cron/backup-to-drive" -Headers @{ Authorization = "Bearer $secret" }).Content
 ```
 
@@ -203,7 +210,7 @@ The answer is a short line of text. `"ok":true` and `"status":"complete"` means 
 
 Other answers: `"skipped":"tick-in-progress"` means another backup is running right now, so wait a minute and try again. `"skipped":"drive-not-configured"` means the Drive settings are not in Vercel yet (or you have not redeployed). PowerShell shows an error for `401` (the secret is wrong) and `500` (the backup failed: look for a Slack alert, section E).
 
-When you finish, close the window. The secret only lived in that window.
+When you finish, copy any ordinary text to clear the clipboard (and clear Windows clipboard history: Windows key and V, then Clear all), and close the window.
 
 **What good looks like:** the answer says `"ok":true`, `"status":"complete"` and `"encrypted":true`.
 
@@ -211,7 +218,7 @@ When you finish, close the window. The secret only lived in that window.
 
 1. In the vault folder in Google Drive you should see `README-HOW-TO-READ-THIS-BACKUP.txt`, `vault-key.json`, a `daily` folder holding today's date, and a `blobs` folder.
 2. Open `daily`, then today's folder. `manifest.json` must be there. Open it (Drive can preview it). Check that `"status"` says `"complete"` and that `"encryption"` is a block that contains `"alg": "aes-256-gcm"`, not the word `"none"`.
-3. On the Backups page the banner should be green (Safe), and the newest backup should show as locked.
+3. On the Backups page the banner should be green, and the newest backup should show as locked.
 4. Run `dryRunGuardian` again (A8) and look for "healthy, nothing to trash".
 
 [SCREENSHOT TODO: Backups page, healthy (take after the page is live)]
@@ -224,12 +231,12 @@ When you finish, close the window. The secret only lived in that window.
 
 Do this when the first vault works. It is the protection against losing the whole Google account.
 
-1. In the second Google account make a Shared Drive and a folder, as in A1. A normal "My Drive" folder will not work: Google does not let a service account own files there, so the second account needs Shared Drives too.
-2. Add the service account as **Contributor** there. Normally the same account from A2 is reused, so no second key is needed. If you made a second service account, paste its key into `GOOGLE_DRIVE_MIRROR_SERVICE_ACCOUNT_JSON`.
+1. Sign in to the SECOND Google account (keep its login in your password manager and turn on 2-step verification). Make a Shared Drive and a folder, as in A1. A normal "My Drive" folder will not work: Google does not let a service account own files there, so the second account needs Shared Drives too. Check A4 there as well.
+2. Add the service account as **Contributor** there. By default the same service account from A2 is reused, so no second key is needed. If you want a different account for the second vault, make one in Google Cloud and paste its key into `GOOGLE_DRIVE_MIRROR_SERVICE_ACCOUNT_JSON` (a separate account is better, but both keys still sit in the same Vercel project).
 3. In Vercel add `GOOGLE_DRIVE_MIRROR_FOLDER_ID` (Production only). Redeploy. It must be a different folder from the first vault.
-4. Add `MIRROR_FOLDER_ID` to the guardian's Script Properties (A8), and make the Google account that runs the guardian a **Manager** of the second drive too, or the guardian cannot tidy it.
+4. **Do not add your main Google account to the second drive.** A Manager can trash files and empty that drive's trash, so one hacked main account could then take both copies, which is what the second vault is there to prevent. Instead, sign in to the SECOND Google account and install a second copy of the guardian there (A8), with `VAULT_FOLDER_ID` set to the second vault's folder id and no `MIRROR_FOLDER_ID`. Leave `MIRROR_FOLDER_ID` out of the first guardian. The second guardian does the same watching and tidying for the second vault, and its emails go to the second account's address (they will say "Main vault", because from its point of view that is its only vault). Check that mailbox now and then.
 
-**What good looks like:** after the next backup finishes, the second vault holds the same folders and the same `vault-key.json`, and the Backups page shows "A second copy in a different Google account" as in place. The second copy can trail by a day while it catches up.
+**What good looks like:** after the next backup finishes, the second vault holds the same folders and the same `vault-key.json`, and the Backups page shows "A second copy in a different Google account" as in place. The second copy can trail by a day while it catches up. In the second account, `dryRunGuardian` ends with "healthy, nothing to trash".
 
 ### A12. Optional: a scratch Neon branch for the "test restore" button
 
@@ -240,7 +247,9 @@ The Backups page can test a restore into a throwaway database. It needs one.
 
 **Never use the production branch.** A test restore erases everything in that database and fills it with a copy of the backup (real client data), so treat the scratch branch like production. The app refuses when the address is the same database as `DATABASE_URL`.
 
-**What good looks like:** the Backups page offers "Test a restore into the practice database" (the label may differ slightly on the live page).
+**Keep it up to date.** A branch is a copy made at one moment. After a release that changes the database's tables, the scratch branch is behind, and a test restore into it fails with "The practice database refused the data". The app does not update the scratch branch's tables. In Neon, open the scratch branch and choose **Reset from parent** (it gets production's current tables again; the restore erases its data anyway). Do this before every drill and after every release that changes the database.
+
+**What good looks like:** the Backups page offers "Test a restore into the practice database".
 
 ### A13. Optional: run the live Drive test once
 
@@ -255,7 +264,7 @@ $env:GOOGLE_DRIVE_TEST_FOLDER_ID = "<the scratch folder id>"
 npx vitest run tests/integration/drive-live.test.ts
 ```
 
-3. Close the window when done.
+3. Delete the key file copy (`C:\secure\service-account-key.json`) and close the window when done.
 
 It writes about 10 MB into one uniquely named subfolder, reads it back byte for byte, and checks it. Because the service account is only a Contributor it cannot clean up after itself: delete that subfolder by hand (you are the Manager).
 
@@ -265,14 +274,30 @@ It writes about 10 MB into one uniquely named subfolder, reads it back byte for 
 
 **Who:** DJ, or someone DJ trusts with the keys. **Time:** a few hours, most of it waiting for downloads and installs.
 
+**If the app still works but the data is wrong** (a bad deploy, a deleted client, a wrong click), do not use this section. Use Neon's own history first (layer 1 in section F). This section is only for when the app and the database are gone. Never point `RESTORE_DATABASE_URL` at the live database.
+
 Take a breath. The restore only ever writes into the NEW database you give it, and it checks every file before it touches that database. Follow the order.
+
+**Start here if everything is gone** (the short version; the steps below explain each one):
+
+1. Get your keys: `BACKUP_ENCRYPTION_KEY` (password manager or the sealed printed copy) and the Google service account key (or make a new key, B5).
+2. Open the vault in Google Drive, open the newest `daily` folder that has a `manifest.json`, and copy its `commitSha` (B1).
+3. Get the code at that commit, install it, and run `npx prisma generate` (B2, B3).
+4. Make a new, empty Neon database and give it the app's tables with `npx prisma migrate deploy` (B4).
+5. Tell the restore command where things are: the new database, the vault, your key (B5).
+6. Check the backup with `--verify-only` (B6).
+7. Optional rehearsal with `--dry-run` (B7).
+8. Restore for real into the new empty database with `--blobs` (B8).
+9. Make a new Vercel project, set every secret again, deploy (B10).
+10. Sign in, check, press **Back up now**, then delete the key files and the command history (B11).
 
 You need:
 
 - `BACKUP_ENCRYPTION_KEY` from your password manager (or the sealed printed copy).
 - Either the service account key file and the vault folder id, or a downloaded copy of the vault on a disk (B5 explains both).
-- A laptop with Node.js 22 or newer and Git.
+- A laptop with Node.js 22.12 or newer (Prisma 7 needs 20.19, 22.12 or 24 and up; the project's own checks run on Node 22) and Git.
 - Logins for GitHub (the code), Neon (the database) and Vercel (hosting and file storage).
+- If the main Google account is gone too, the login of the second Google account (the second vault lives there).
 
 ### B1. Find which version of the code to use
 
@@ -301,11 +326,11 @@ The second line is needed. The generated database code is not stored in git, and
 
 ### B4. Make a new, empty database and give it the app's tables
 
-1. In Neon make a new project (a new, empty database). Copy its connection address. If Neon shows two (pooled and direct) and the next step complains about the connection, use the direct one (the one without `-pooler` in it).
-2. Give it the app's tables. This step reads `DATABASE_URL`, not `RESTORE_DATABASE_URL`, so set `DATABASE_URL` for this one command and then remove it:
+1. In Neon make a new project (a new, empty database). Copy its connection address. If Neon shows two (pooled and direct), use the direct address (the one without `-pooler` in it) for `prisma migrate deploy`.
+2. Give it the app's tables. This step reads `DATABASE_URL`, not `RESTORE_DATABASE_URL`, so set `DATABASE_URL` for this one command and then remove it. With the address on the clipboard (copied from Neon, so you never type it and it is never saved in PowerShell's command history), run:
 
 ```powershell
-$env:DATABASE_URL = "<the new empty database address from Neon>"
+$env:DATABASE_URL = (Get-Clipboard -Raw).Trim()
 npx prisma migrate deploy
 Remove-Item Env:DATABASE_URL
 ```
@@ -316,17 +341,36 @@ Removing it matters. The restore command refuses to write to whatever `DATABASE_
 
 ### B5. Tell the restore command where everything is
 
-In the same PowerShell window:
+In the same PowerShell window. **Never type a secret into PowerShell.** Whatever you type is saved to a history file on disk. So copy each secret from your password manager (or from Neon) and let the line read it from the clipboard. Do these one at a time: copy first, then run the line. Your password manager may clear the clipboard after a short time, so copy right before you run each line.
+
+1. Copy the new database address from Neon, then run:
 
 ```powershell
-$env:RESTORE_DATABASE_URL = "<the new empty database address from Neon>"
-$env:GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON = Get-Content -Raw "C:\secure\service-account-key.json"
-$env:GOOGLE_DRIVE_BACKUP_FOLDER_ID = "<the vault folder id>"
-$env:BACKUP_ENCRYPTION_KEY = "<paste from your password manager>"
+$env:RESTORE_DATABASE_URL = (Get-Clipboard -Raw).Trim()
 ```
 
-- To keep the key out of the command history, instead save it as a one line text file (for example `C:\secure\backup-key.txt`) and add `--key-file "C:\secure\backup-key.txt"` to every restore command below.
-- If the service account key is gone, download the vault folder yourself from Google Drive (right click, Download, then unzip) so that you have a folder that contains `daily` and `monthly` (and `blobs`). Skip the two Google lines and add `--from-folder "D:\vault-copy"` (your folder) to every restore command below.
+2. Copy `BACKUP_ENCRYPTION_KEY` from your password manager, then run:
+
+```powershell
+$env:BACKUP_ENCRYPTION_KEY = (Get-Clipboard -Raw).Trim()
+```
+
+3. Save the service account key file from your password manager as `C:\secure\service-account-key.json` (or make a new key, see below). Then the Google lines (a file path and an id, nothing secret is typed):
+
+```powershell
+$env:GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON = Get-Content -Raw "C:\secure\service-account-key.json"
+$env:GOOGLE_DRIVE_BACKUP_FOLDER_ID = "<the vault folder id>"
+```
+
+- **If only the service account key is gone**, make a new one: in Google Cloud open the service account, Keys tab, Add key, Create new key, JSON (A2, step 4), and save it as `C:\secure\service-account-key.json`. That is much faster than downloading the whole vault. Nothing is lost by making a new key.
+- **If Google Cloud or the account is gone, or you want to restore from a copy on a disk,** download the vault folder yourself from Google Drive (right click, Download, then unzip; if the main Google account is gone, sign in to the second Google account and download the second vault) so that you have a folder that contains `daily` and `monthly` (and `blobs`). Skip step 3 and add `--from-folder "D:\vault-copy"` (your folder) to every restore command below.
+- **Option, a key file instead of step 2.** With `BACKUP_ENCRYPTION_KEY` on the clipboard, run the two lines below, then add `--key-file "C:\secure\backup-key.txt"` to every restore command below and do not run step 2. Delete the file when you are done (B11). Do not make this file with `>` or `Out-File`: on many Windows PowerShell 5.1 setups those write UTF-16, which the restore command cannot read (it stops with "BACKUP_ENCRYPTION_KEY is not a valid key"). The command reads the file as plain text, trims spaces and line breaks, and needs the 44 character key on its own.
+
+```powershell
+New-Item -ItemType Directory -Force "C:\secure" | Out-Null
+(Get-Clipboard -Raw).Trim() | Set-Content -Encoding ascii -NoNewline "C:\secure\backup-key.txt"
+```
+
 - The command also reads a file named `.env` in the project folder if there is one. Variables set in your window win over that file.
 
 Now check which database you are about to write into. Print its host (no password) and compare it with the host Neon shows for the new database. Every Neon branch has its own host:
@@ -359,11 +403,23 @@ The target must be a brand new EMPTY database. After the rehearsal it is no long
 
 ### B8. The real restore, with the uploaded files
 
-First make two NEW, empty Blob stores in the new Vercel project (Storage): one **Private** (the main store) and one **Public** (the assets store). Copy each store's read and write token, then:
+First, in Vercel, open Storage and create two NEW, empty Blob stores: one **Private** (the main store) and one **Public** (the assets store). You connect them to the new project in B10. Then, one at a time (copy the token, then run the line, as in B5):
+
+1. Copy the read and write token of the new Private store, then run:
 
 ```powershell
-$env:RESTORE_BLOB_READ_WRITE_TOKEN = "<token of the new private store>"
-$env:RESTORE_ASSETS_READ_WRITE_TOKEN = "<token of the new public store>"
+$env:RESTORE_BLOB_READ_WRITE_TOKEN = (Get-Clipboard -Raw).Trim()
+```
+
+2. Copy the read and write token of the new Public store, then run:
+
+```powershell
+$env:RESTORE_ASSETS_READ_WRITE_TOKEN = (Get-Clipboard -Raw).Trim()
+```
+
+3. Restore:
+
+```powershell
 npx tsx scripts/restore-from-drive-backup.ts --blobs
 ```
 
@@ -387,22 +443,22 @@ It ends with exit code 0. A failure ends with 1, and a typo in the options ends 
 ### B9. What came back, and what did not
 
 - **Bot keys come back turned OFF.** A restored key may be one that was meant to be dead. For each bot, make a new key, then turn it on.
-- **Saved login sessions are not restored** (on purpose, they are worthless after a restore). Logins are cookies signed with `AUTH_SECRET`. Set a new `AUTH_SECRET` and everyone signs in again. Keep the same one and people who were signed in may stay signed in until their login runs out.
+- **Saved login sessions are not restored** (on purpose, they are worthless after a restore). Logins are cookies signed with `AUTH_SECRET`. Use the same `AUTH_SECRET` if you have it (people who were signed in may stay signed in until their login runs out). A new one is fine too: it only signs everyone out.
 - The Sales history log is never wiped by a restore (a database rule forbids deleting it).
 - The Vercel settings (environment variables) are not in any backup. Set them again in step B10. The passwords and connections saved inside the database do come back, but they stay locked until `CREDENTIALS_ENCRYPTION_KEY` is set again.
 
 ### B10. Point a new Vercel project at it and set the secrets again
 
 1. Make a new Vercel project from the GitHub repository (newest code on `master`). Add the settings in steps 2 to 5 before the first deploy, or redeploy after adding them. The build runs `prisma migrate deploy` against `DATABASE_URL`, so any change newer than the backup is applied to your restored database by itself.
-2. Set `DATABASE_URL` to the new database. Attach the two new Blob stores (their ids and tokens come from Vercel; `.env.example` explains `BLOB_STORE_ID`, `BLOB_READ_WRITE_TOKEN`, `ASSETS_STORE_ID` and `ASSETS_READ_WRITE_TOKEN`).
-3. Set every secret again from your password manager. `.env.example` is the full list of names. The ones that matter most are in section C: `AUTH_SECRET`, `CREDENTIALS_ENCRYPTION_KEY` and `BACKUP_ENCRYPTION_KEY`. Use the SAME values as before, or the saved passwords cannot be opened (`CREDENTIALS_ENCRYPTION_KEY`) and the nightly backup will refuse to run (`BACKUP_ENCRYPTION_KEY`). Make a new `CRON_SECRET`. Set the other service keys again (Slack, HighLevel, Google and so on).
+2. Set `DATABASE_URL` to the new database. Connect the two new Blob stores to the project (the ones you made in B8). Connect the main store as usual. Connect the assets store with the custom prefix `ASSETS`, so Vercel names its variables `ASSETS_READ_WRITE_TOKEN` (and `ASSETS_STORE_ID`). The app reads exactly those names, and a production build fails without one of them (`.env.example` explains this, and `BLOB_STORE_ID` and `BLOB_READ_WRITE_TOKEN` for the main store). If Vercel names them differently, add them by hand under those names.
+3. Set every secret again from your password manager. `.env.example` is the full list of names. The ones that matter most are in section C. Use the SAME `CREDENTIALS_ENCRYPTION_KEY` and `BACKUP_ENCRYPTION_KEY` as before, or the saved passwords cannot be opened and the nightly backup will refuse to run. `AUTH_SECRET`: the same one if you have it, a new one only signs everyone out. Make a new `CRON_SECRET`. Set the other service keys again (Slack, HighLevel, Google and so on).
 4. Set `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON`, `GOOGLE_DRIVE_BACKUP_FOLDER_ID` and `BACKUP_ENCRYPTION_KEY` as in A6, with the same folder, so the nightly backup carries on in the same vault.
 5. If the app's web address changed, update `NEXT_PUBLIC_APP_URL` and the allowed redirect addresses at Google (see `.env.example`).
 
 ### B11. Check the app, then tidy up
 
 1. Sign in. Open a few clients. Open a few uploaded pictures and files. Open the Backups page and press **Back up now**.
-2. Delete the key files you made on this laptop, close PowerShell, and clear its history: `Remove-Item (Get-PSReadLineOption).HistorySavePath`.
+2. Delete the key files you made on this laptop (`C:\secure\backup-key.txt` and your copy of the service account key), clear the clipboard (and Windows clipboard history: Windows key and V, then Clear all), run `Remove-Item (Get-PSReadLineOption).HistorySavePath`, then close PowerShell. (An error saying the history file does not exist is fine.)
 3. Rotate every bot key. When you are sure the new app is fine, cancel the old Neon project, Blob stores and Vercel project tokens.
 
 ### If the restore command says something you do not understand
@@ -410,18 +466,19 @@ It ends with exit code 0. A failure ends with 1, and a typo in the options ends 
 | What it says | What it means | What to do |
 |---|---|---|
 | `BACKUP_ENCRYPTION_KEY does not open this vault. Use the same key that locked it ...` | Wrong key. The backup is fine. | Use the key from the password manager or the sealed copy. Check nothing was cut off. Try the other copy. |
-| `BACKUP_ENCRYPTION_KEY looks like the right key for this vault, but this backup's copy of the locked data key is damaged ...` | The key is right, but that night's copy of the lock is damaged. | Try another night with `--run 2026-12-02`. Every night carries its own copy. If every night says it, ask for help. The vault root also holds `vault-key.json`, a good copy of the same lock. |
+| `BACKUP_ENCRYPTION_KEY looks like the right key for this vault, but this backup's copy of the locked data key is damaged ...` | The key is right, but that night's copy of the lock is damaged. | Try other nights (`--run 2026-12-02`, and so on). Every night carries its own copy of the lock. If every night says this, ask for help. |
 | `BACKUP_ENCRYPTION_KEY is not a valid key. It must be exactly 32 random bytes written as standard base64.` | The pasted key is cut off, has extra characters, or is not the key. | Paste it again. It is 44 characters and ends with `=`. |
 | `This backup is encrypted, so opening it needs the key that locked it ...` | No key was given. | Set `BACKUP_ENCRYPTION_KEY` or add `--key-file <path>`. |
-| `The backup failed its integrity check (N problems): ...` or `A backup file failed its authentication check: it was changed, damaged or swapped for another file, or it was locked with a different key.` | A file does not match the receipt. It was damaged or changed. | Do not use that night. Nothing was written to your database. Try an earlier night with `--run`, or the same night from the second vault. |
+| `The backup failed its integrity check (N problems): ...` or `A backup file failed its authentication check: it was changed, damaged or swapped for another file, or it was locked with a different key.` | A file does not match the receipt. It was damaged or changed. | Do not use that night. Nothing was written to your database. Try an earlier night with `--run`, or the same night from the second vault (sign in to the second Google account to reach it). |
 | `BACKUP DAMAGED: N problems found.` | The same, found by `--verify-only`. | The same. |
 | `RESTORE_DATABASE_URL is not set. ...` | The target is missing. | Set it as in B5. |
 | `RESTORE_DATABASE_URL points at the live database (the same one as DATABASE_URL). Nothing was changed. ...` | The safety lock worked. | Remove `DATABASE_URL` (`Remove-Item Env:DATABASE_URL`) or point `RESTORE_DATABASE_URL` at the new database. |
 | `The target database already holds data (N team members), and a restore wipes everything in it. Nothing was changed. ...` | The target is not empty. | If it is the new database you made (or filled in the B7 rehearsal), add `--allow-wipe`. If you do not recognise the database, STOP. |
 | `The target database could not be read, most likely because it has no tables yet. ...` | No tables. | Run the migrate step in B4. (That message says "against RESTORE_DATABASE_URL"; the command really reads `DATABASE_URL`, as B4 shows.) |
-| `No complete daily backup was found in this vault. ...` | No finished night, or the wrong folder. | Check the folder id. For a cold copy that only has `monthly`, add `--run 2026-12`. |
+| `The restore stopped: No complete daily backup was found in this vault. ...` | No finished night, or the wrong folder. (A message that starts with "The restore stopped:" is an unexpected problem the command wrapped. The reason follows.) | Check the folder id. For a cold copy that only has `monthly`, add `--run 2026-12`. |
+| `The restore stopped: ...` followed by a line of advice | Something outside the restore itself: Google refused or could not be reached, a file could not be read, or the network failed. | Read the reason. If Google refused, check the service account is still a member of the Shared Drive. If you cannot fix it, download the vault yourself and use `--from-folder`. |
 | `No Google Drive vault is set up here. ...` | The Google variables are missing. | Set both, or use `--from-folder`. |
-| `RESTORE FAILED: the database refused the data, so nothing was changed. (...)` | Usually the database layout does not match the backup. | Check you used the code at the manifest's `commitSha` (B1 to B3), make a fresh database and try again. |
+| `RESTORE FAILED: the database refused the data, so nothing was changed. (...)` | The most common cause in a drill: the scratch database is behind (it was made before the latest release, so it lacks the newest tables or columns). In a real emergency: the tables were made from different code than the backup came from. A very long restore (it must finish inside 2 minutes) also ends this way: the reason in brackets then may mention a timeout or a transaction. | In a drill, reset the scratch branch from parent in Neon (A12) and run again. In an emergency, check you used the code at the manifest's `commitSha` (B1 to B3), make a fresh database and try again. For a timeout, ask for help. |
 | `RESTORE FAILED: N tables did not come back with the number of rows the backup has.` | The data was written but the counts differ. | Do not use this database. Make a new one and try again. If it repeats, ask for help. |
 | `The data was written, but the final count check could not finish ...` | The data went in but the last check failed. | Do not assume the database is empty. Run again with `--allow-wipe`. |
 | `--blobs needs RESTORE_BLOB_READ_WRITE_TOKEN and RESTORE_ASSETS_READ_WRITE_TOKEN ...` or `... is the token of the live Blob store ...` | The new store tokens are missing, or you used a live store's token. | Make NEW stores and use their tokens (B8). |
@@ -432,16 +489,20 @@ It ends with exit code 0. A failure ends with 1, and a typo in the options ends 
 
 **Who:** DJ. **Time:** 15 minutes, once, and again whenever a key changes.
 
-Each of these four must live in three places: Vercel (so the app works), your password manager, and a **sealed printed copy** kept somewhere safe (not next to your laptop). Vercel does not show a Sensitive value again after you save it, so if the password manager copy is gone, the key is gone. Never put them in Google Drive, email, chat or this repository.
+Every one of these four lives in Vercel (so the app works) and in your password manager. Vercel does not show a Sensitive value again after you save it, so if the password manager copy is gone, the value is gone. Never put them in Google Drive, email, chat or this repository.
+
+Two of them cannot be made again, so they ALSO need a **sealed printed copy** kept somewhere safe (not next to your laptop): `BACKUP_ENCRYPTION_KEY` and `CREDENTIALS_ENCRYPTION_KEY`. The other two can be replaced, so the password manager alone is enough: the service account key (make a new one in Google Cloud) and `AUTH_SECRET` (losing it only signs everyone out).
 
 | Key | What it does | If you lose it |
 |---|---|---|
-| `BACKUP_ENCRYPTION_KEY` | Locks and unlocks every backup file. | The locked backups cannot be opened by anyone, the app and the restore command included. They are useless. The app still runs. Make a new key and a new, empty vault folder at once so new nights are protected, and ask for help. |
-| `CREDENTIALS_ENCRYPTION_KEY` | Locks the passwords saved in the Client Credentials vault and the saved connection keys (HighLevel, Google Calendar, Gmail) inside the database. | After a restore the database comes back, but those saved passwords and connections cannot be decrypted. Everything else restores normally. You would enter the passwords and reconnect the services again. |
+| `BACKUP_ENCRYPTION_KEY` | Locks and unlocks every backup file. | The locked backups cannot be opened by anyone, the app and the restore command included. They are useless. The app still runs. Start a new vault at once so new nights are protected, and ask for help. A new key alone is not enough. Also change: `GOOGLE_DRIVE_BACKUP_FOLDER_ID` (a new, empty folder, because the old folder holds the old lock), a new empty folder for the second vault and `GOOGLE_DRIVE_MIRROR_FOLDER_ID` (the old second vault also holds the old lock), and `VAULT_FOLDER_ID` in each guardian. |
+| `CREDENTIALS_ENCRYPTION_KEY` | Locks the passwords saved in the Client Credentials vault and the saved connection keys (HighLevel, Google Calendar, Gmail) inside the database. | The live app can no longer open those saved passwords and connections once the key is gone from Vercel (or replaced by a different one), not only after a restore. After a restore the database comes back, but they cannot be decrypted. Everything else works normally. You would enter the passwords and reconnect the services again. |
 | The service account key file | Lets the app write into the vault. | Make a new key for the same service account in Google Cloud (A2, step 4) and paste it into Vercel. Nothing is lost. Delete the old key if it turns up. If the whole Google Cloud project is gone, make a new service account and add it to the Shared Drive as Contributor. Until then nightly backups fail and tell you. |
 | `AUTH_SECRET` | Signs the login cookies (and the guest asset-review cookies). | Everyone has to sign in again, and guests on a review link start their session over. No data is lost. Make a new random value (A5's command works for it). |
 
-**Changing `BACKUP_ENCRYPTION_KEY`.** There is no command for this yet. Do not change it by hand. A changed key stops new backups until the lock in `vault-key.json` is re-wrapped under the new key. Also, once it is changed, the second vault's `vault-key.json` must be replaced with the new one, or the second copy stops with "The second vault already holds a different vault key" in its alert. Ask for help first.
+**While a `CREDENTIALS_ENCRYPTION_KEY` change is in progress** (see `.env.example`), the old key is also set, as `CREDENTIALS_ENCRYPTION_KEY_OLD`. Keep that one in the password manager too until the change is finished, or values saved with the old key cannot be opened.
+
+**Changing `BACKUP_ENCRYPTION_KEY`.** There is no command for this yet. Do not change it by hand. A changed key stops new backups until the lock in `vault-key.json` is re-wrapped under the new key. Also, once it is changed, the second vault's `vault-key.json` must be replaced with the new one, or the second copy stops, with the alert "The second copy of the backups could not be updated". Ask for help first.
 
 **Check your saved copy works.** The monthly drill (section D) opens a backup with the copy from your password manager. If it passes, the saved key is right.
 
@@ -453,31 +514,58 @@ A backup nobody has restored is not a backup. These two drills prove it works.
 
 **Who:** DJ. **Time:** about 15 minutes.
 
-This restores the newest backup into a scratch database and compares every table. Use a scratch Neon branch (see A12) that is neither production nor the one you use for development, because the restore erases it.
+This restores the newest backup into a scratch database and compares every table. It also checks one older night, because the nightly check only ever reads the newest night. Use a scratch Neon branch (see A12) that is neither production nor the one you use for development, because the restore erases it.
+
+0. **First, in Neon, open the scratch branch and choose Reset from parent.** The scratch branch was made at one moment. If a release has changed the database since, it is behind, and the drill fails with "the database refused the data". Reset gives it production's current tables. The drill erases its data anyway.
+
+1. In PowerShell, in the project folder, bring the code up to date:
 
 ```powershell
 cd "<your project folder>"
 git pull
 npm ci
 npx prisma generate
-$env:RESTORE_DATABASE_URL = "<the scratch branch address from Neon>"
+```
+
+2. Save the service account key file from your password manager as `C:\secure\service-account-key.json`. Then copy the scratch branch's address from Neon and run these lines (never type the address; the first line reads it from the clipboard):
+
+```powershell
+$env:RESTORE_DATABASE_URL = (Get-Clipboard -Raw).Trim()
 $env:GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON = Get-Content -Raw "C:\secure\service-account-key.json"
 $env:GOOGLE_DRIVE_BACKUP_FOLDER_ID = "<the vault folder id>"
 ([uri]$env:RESTORE_DATABASE_URL).Host
 ```
 
-The last line prints the host of the database you are about to erase. Compare it with the scratch branch's host in Neon. If it is the production host, **stop**. If it matches, run the two restore lines:
+The last line prints the host of the database you are about to erase. Compare it with the scratch branch's host in Neon. If it is the production host, **stop**.
+
+3. Copy `BACKUP_ENCRYPTION_KEY` from your password manager, then make the key file (delete it at the end). Do not make it with `>` or `Out-File`, which can write UTF-16 that the restore command cannot read:
+
+```powershell
+New-Item -ItemType Directory -Force "C:\secure" | Out-Null
+(Get-Clipboard -Raw).Trim() | Set-Content -Encoding ascii -NoNewline "C:\secure\backup-key.txt"
+```
+
+4. If the host matched, run the checks. The first checks the newest night, the second an older night (pick a date from the `daily` folder about three weeks back), the third restores the newest night into the scratch branch:
 
 ```powershell
 npx tsx scripts/restore-from-drive-backup.ts --key-file "C:\secure\backup-key.txt" --verify-only
+npx tsx scripts/restore-from-drive-backup.ts --key-file "C:\secure\backup-key.txt" --verify-only --run "<an older night, for example 2026-11-12>"
 npx tsx scripts/restore-from-drive-backup.ts --key-file "C:\secure\backup-key.txt" --dry-run --allow-wipe
 ```
 
-`--allow-wipe` is needed because the scratch branch already has data. The key file `C:\secure\backup-key.txt` is your key, copied from the password manager into a one line text file (delete it after the drill).
+`--allow-wipe` is needed because the scratch branch already has data. Each `--verify-only` also opens 10 random uploaded files, so a different set is tested every month.
 
-**What good looks like:** `BACKUP VERIFIED: ...` and then `SCRATCH RESTORE VERIFIED: all <N> tables in the target match the backup's row counts.` Write the date down (a calendar note is fine, or a line in the Log at the bottom of `docs/credentials.md`).
+5. Clean up. Delete the key file, clear the clipboard (and Windows clipboard history), delete PowerShell's command history, then close the window:
 
-If the Backups page is live and the scratch database is set up in Vercel, the same check is available in the browser: on a backup press Restore, then choose "Check that this backup is intact" or "Test a restore into the practice database" (labels from the approved mockup). Replacing the live data is never a browser button.
+```powershell
+Remove-Item "C:\secure\backup-key.txt"
+Remove-Item "C:\secure\service-account-key.json"
+Remove-Item (Get-PSReadLineOption).HistorySavePath
+```
+
+**What good looks like:** `BACKUP VERIFIED: ...` twice and then `SCRATCH RESTORE VERIFIED: all <N> tables in the target match the backup's row counts.` Write the date down (a calendar note is fine, or a line in the Log at the bottom of `docs/credentials.md`).
+
+If the Backups page is live and the scratch database is set up in Vercel (A12), the same checks are available in the browser, on a backup's restore options. Replacing the live data is never a browser button.
 
 ### D2. Quarterly cold copy drill
 
@@ -486,14 +574,28 @@ If the Backups page is live and the scratch database is set up in Vercel, the sa
 This proves you can restore from a copy on a disk with no Google access at all.
 
 1. On an external disk make a folder, for example `E:\vault-cold-copy`.
-2. In Google Drive open the vault folder. Download the newest folder inside `monthly` (for example `2026-12`) and the `blobs` folder. Drive makes zip files. Unzip them so that these exist: `E:\vault-cold-copy\monthly\2026-12\manifest.json` and `E:\vault-cold-copy\blobs\main`.
-3. Make sure no Google variables are set, then restore from the disk:
+2. In Google Drive open the vault folder. Download the newest folder inside `monthly` (for example `2026-12`) and the `blobs` folder. Drive makes zip files. Unzip them so that these exist: `E:\vault-cold-copy\monthly\2026-12\manifest.json` and `E:\vault-cold-copy\blobs\main`. Every other quarter, do this from the second vault instead (sign in to the second Google account), so both copies get tested.
+3. In Neon, choose Reset from parent on the scratch branch (D1, step 0). Do the project update (D1, step 1) and make the key file (D1, step 3).
+4. Make sure no Google variables are set. Copy the scratch branch's address from Neon, then run:
 
 ```powershell
 Remove-Item Env:GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON, Env:GOOGLE_DRIVE_BACKUP_FOLDER_ID -ErrorAction SilentlyContinue
-$env:RESTORE_DATABASE_URL = "<the scratch branch address from Neon>"
+$env:RESTORE_DATABASE_URL = (Get-Clipboard -Raw).Trim()
+([uri]$env:RESTORE_DATABASE_URL).Host
+```
+
+5. Check the host is the scratch branch's (stop if it is production), then restore from the disk:
+
+```powershell
 npx tsx scripts/restore-from-drive-backup.ts --from-folder "E:\vault-cold-copy" --run 2026-12 --key-file "C:\secure\backup-key.txt" --verify-only
 npx tsx scripts/restore-from-drive-backup.ts --from-folder "E:\vault-cold-copy" --run 2026-12 --key-file "C:\secure\backup-key.txt" --dry-run --allow-wipe
+```
+
+6. Clean up as in D1, step 5 (delete the key file, clear the clipboard, delete the command history, close the window):
+
+```powershell
+Remove-Item "C:\secure\backup-key.txt"
+Remove-Item (Get-PSReadLineOption).HistorySavePath
 ```
 
 You must give `--run` a month, because a cold copy of only `monthly` has no `daily` folder for "newest" to look in. If you leave the `blobs` folder out of the copy, `--verify-only` reports the sample of uploaded files as missing. That is expected. `--dry-run` still works.
@@ -510,7 +612,7 @@ Alerts come three ways: a Slack message to every admin (or the team channel if n
 
 | Title and words | What it means | What to do |
 |---|---|---|
-| **The Google Drive backup failed**: `Google Drive refused the backup.` plus a hint | Google said no. Usually the folder is a normal My Drive folder, or the service account is not a Contributor (or higher). | Put the folder in a Shared Drive and add the service account as Contributor (A1, A3). |
+| **The Google Drive backup failed**: `Google Drive refused the backup.` plus a hint | Google said no. Usually the folder is a normal My Drive folder, the service account is not a Contributor (or higher), or the Shared Drive's settings block outside accounts (A4). | Put the folder in a Shared Drive and add the service account as Contributor (A1, A3). If that is already right, check the Shared Drive settings (A4): the service account's address must still be allowed. |
 | `BACKUP_ENCRYPTION_KEY does not open the backup vault, so nothing was backed up. Use the key that locked it (saved in the password manager).` | The key in Vercel is not the key that locked this vault. | Put the right key (from the password manager) into Vercel and redeploy. |
 | `The backup vault is locked but BACKUP_ENCRYPTION_KEY is not set in Vercel, so nothing was backed up.` | The key variable went missing. The app will never write an unlocked backup into a locked vault. | Set it again and redeploy. |
 | `The backup vault holds locked files but its vault-key.json is gone, so nothing was backed up. The backup runbook says how to bring it back.` | The lock file vanished from the vault root. | See "If `vault-key.json` is gone" below. |
@@ -540,7 +642,7 @@ Alerts come three ways: a Slack message to every admin (or the team channel if n
 
 ### Emails from the guardian script
 
-These come from your own Google account. The subject starts with `Backup guardian:`. The guardian emails only when something is wrong, never to say all is well. The urgent ones repeat every day they last. The calmer ones come at most once a week.
+These come from your own Google account. If you have a second vault, its guardian (in the second Google account) sends the same emails to that account's mailbox, and they say "Main vault" too, because each guardian has only one vault. The subject starts with `Backup guardian:`. The guardian emails only when something is wrong, never to say all is well. The urgent ones repeat every day they last. The calmer ones come at most once a week.
 
 | Subject and words | What it means | What to do |
 |---|---|---|
@@ -552,13 +654,13 @@ These come from your own Google account. The subject starts with `Backup guardia
 | `backups with an unreadable manifest`: `these backup folders have a manifest.json this script cannot read ... so they are kept and never cleaned up` | Calm one. A `manifest.json` is damaged or a newer format. | Run the check on those nights from the Backups page. |
 | `stopped early`: `stopped early because the time limit was reached. The next daily run carries on.` | Calm one. The vault is big. | Nothing to do. |
 | `stopped early, backups not checked`: `stopped early because the time limit was reached before the guardian could check whether a recent complete backup exists, so the backups were NOT checked this time. The next daily run tries again.` | Urgent. The guardian ran out of time before it could tell whether a backup is missing. | Open the vault in Drive and look for a recent `daily` folder with a `manifest.json`. If this repeats every day, ask for help. |
-| `could not finish`: `the guardian could not finish its check, so nothing may have been tidied.` | Drive failed, or a Script Property is wrong. | Check `VAULT_FOLDER_ID` and, if used, `MIRROR_FOLDER_ID` in the Script Properties (A8). |
+| `could not finish`: `the guardian could not finish its check, so nothing may have been tidied.` | Drive failed, or a Script Property is wrong. | Check `VAULT_FOLDER_ID` in the Script Properties (A8). |
 
 ### If `vault-key.json` is gone
 
 The alert says the lock file vanished. The app will not make a new lock for a vault that already holds locked files, because that would strand them.
 
-1. Easiest: if you have a second vault, copy its `vault-key.json` into the main vault's root folder. It is the same file.
+1. Easiest: if you have a second vault, sign in to the second Google account, download its `vault-key.json`, and upload it into the main vault's root folder. It is the same file.
 2. Otherwise rebuild it from any night that was written locked. Download that night's `manifest.json` (not a night whose `"encryption"` is `"none"`), and run this (change the two paths). The second to last line writes the file without a hidden marker at its start, which the app needs:
 
 ```powershell
@@ -582,8 +684,8 @@ The vault is protected in layers, so one failure is not enough to lose everythin
 | 1. Neon's own history | The live database, for as far back as your Neon plan keeps history | A bad deploy, a wrong click or a deleted table, made recently | The quickest way back for yesterday afternoon's mistake. Nightly backups only reach back to the last night. Check how far back your plan reaches. | None (Neon manages it) |
 | 2. Daily copy in Vercel Blob | The database rows (not the uploaded files), kept about a year | The database being damaged while Vercel still works | You would have only the copy in Google Drive. It lives in the same company as the app, so it goes if the Vercel account goes. | None (the older 03:00 UTC backup) |
 | 3. The encrypted Google Drive vault | The database and every uploaded file | The whole app, database and Blob stores being gone | Nothing outside Neon and Vercel to rebuild from. | "Scrambled before it leaves the app" |
-| 4. A second vault in a different Google account | The backups themselves | One Google account being hacked, closed or locked | One account problem could lose every backup. | "A second copy in a different Google account" |
-| 5. Out of the app's reach | The backups, from the app | A bug or a stolen app key trying to delete backups, or a cleanup mistake. Contributor cannot delete. The guardian does the tidying with a limit on how much it may remove, and Drive keeps older versions about 30 days and its Trash 30 days. | If the app could delete, a hacked app could erase the backups. If the guardian is missing, nobody emails you when backups stop, and old backups pile up. | "The app can add files but cannot delete them", "A watcher outside the app", "Older copies tidied automatically" |
+| 4. A second vault in a different Google account | The backups themselves | One Google account being hacked, closed or locked | One account problem could lose every backup. It protects best when it has its own guardian in the second account and its own service account. By default both vaults share one service account, and both keys would sit in the same Vercel project. | "A second copy in a different Google account" |
+| 5. Out of the app's reach | The backups, from the app | A bug or a stolen app key trying to delete backups, or a cleanup mistake. Contributor cannot delete. The guardian does the tidying with a limit on how much it may remove, and Drive keeps older versions about 30 days and its Trash 30 days. | If the app could delete, a hacked app could erase the backups. If the guardian is missing, nobody emails you when backups stop, and old backups pile up. It does not stop a stolen key from replacing a file it can see: Drive keeps the old version about 30 days. | "The app can add files but cannot delete them", "A watcher outside the app", "Older copies tidied automatically" |
 | 6. Cold copy on a disk | Your ability to restore with no Google at all | Google access gone, or Drive down, when you need it | A Google problem would block your restore. | None (the quarterly drill, D2) |
 | 7. Zero errors: checking | Your trust that the backups can really be read | A silent bad file, a half-written file, or a wrong key found too late | You could hold 30 unreadable backups and not know. Every upload is checked against Google's checksum, the 09:30 run reads the newest back, and the monthly drill restores one for real. | "Checked by reading it back" |
 
@@ -596,8 +698,9 @@ Be honest with yourself about these.
 - **The live Google upload has not been run against real Google yet.** It is tested against a fake Drive. Your first backup (A9) is the real test, and step A13 runs it deliberately in a scratch folder. Watch the first backup.
 - **The app calling itself to carry on a long backup has not run on a real deployment.** Each call copies for about 40 seconds. If the self-call does not work, only the two daily runs (03:30 and 09:30 UTC) carry a big backup forward, and you can run the cron address in A9 again by hand. Hobby's real time limit for a function is also unconfirmed.
 - **The manifest is not signed.** The restore checks every file against `manifest.json`, but nothing checks the manifest itself. Someone who could edit files in the vault could change it so a restore brings back less. The add-only account, the second vault and the checks make this hard, but do not remove it.
-- **Add-only means cannot delete, not cannot change.** The app can still replace a file it can see, because it needs to finish a night's work. Drive keeps the older version of a replaced file for about 30 days. The second vault is the real protection against this.
+- **Add-only means cannot delete, not cannot change.** The app can still replace a file it can see, because it needs to finish a night's work. Drive keeps the older version of a replaced file for about 30 days, and that is the real protection. The second vault helps only if its service account is different, and even then both keys sit in Vercel. The nightly check reads only the newest night, so the monthly drill (D1), which also checks one older night, is what would show damage to older nights.
 - **One backup per UTC day.** Once a day's backup is finished it is not made again that day, so **Back up now** cannot capture a change made after it.
+- **Some names are not locked.** The contents are locked, but `manifest.json` lists table names, row counts and the names of any skipped files, and the file names inside `blobs/` (and `pool-refs.json`) contain the original names of uploaded files. Share the Shared Drive only with people who may see those names.
 - **Files over 200 MB are not copied.** They are listed under "skipped" in that night's `manifest.json`, and the night shows as partial.
 - **Nights written before you set the key stay readable** to anyone who can open the Drive until you start a new vault. That is why A5 comes first.
 - **"Empty" means no team members.** The restore treats a database with no team members as empty. A restore replaces everything in the target database, so the target must be one you can afford to erase.

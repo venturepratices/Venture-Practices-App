@@ -136,15 +136,16 @@ vault in another Google account. The app must be rebuildable from the vault alon
 emergency restore and the drills: [`docs/backup-restore-runbook.md`](./docs/backup-restore-runbook.md).
 It lives in `src/lib/drive/`, the cron route `src/app/api/cron/backup-to-drive/` (03:30 and 09:30
 UTC), the Backups page `src/app/(app)/ops/backups/`, the CLI `scripts/restore-from-drive-backup.ts`,
-and `docs/backup-guardian.gs`, which runs in DJ's own Google account, outside the app, and does the
-deleting (to Drive's trash only) plus the "no backup for 2 days" email. It copies the retention
-rules, so change it and `planRetention` together (`tests/lib/drive/guardian-script.test.ts`).
+and `docs/backup-guardian.gs`, which runs in the Google account that owns a vault (one copy per vault
+account, never one Manager account over both vaults), outside the app, and does the deleting (to
+Drive's trash only) plus the "no backup for 2 days" email. It copies the retention rules, so change
+it and `planRetention` together (`tests/lib/drive/guardian-script.test.ts`).
 
 Rules that must not be broken:
 
 - The app's service account stays add-only (Contributor). No code may rely on deleting in the vault.
 - `manifest.json` is written LAST. A run folder without one is unfinished, never a backup.
-- Never trash a run folder that holds a `manifest.json` file, even an unreadable one.
+- Never trash a run folder that holds a `manifest.json` file as "unfinished", even an unreadable one (retention only trashes old complete runs and monthly copies, within the guard limits).
 - Retention never runs before a finished tick, and always inside the tick lease.
 - No secret, key, Blob pathname, Drive file name or raw error text in an alert, the Backups page or an API answer. Fixed sentences and counts only.
 - Fail closed on key problems: once a vault has a `vault-key.json`, a missing or wrong key fails the run; nothing is written unlocked into a locked vault.
