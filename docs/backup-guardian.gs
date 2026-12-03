@@ -31,8 +31,15 @@
  *      janitor then run on both.
  *  (3) In the editor choose installTrigger, press Run and accept the permission prompt
  *      (Drive, send email as you, calls to Google's own Drive API to read manifest.json
- *      files, and triggers). It creates one daily time-driven trigger. Then run
- *      dryRunGuardian once and read the log: it shows what would be trashed and emails nothing.
+ *      files, and triggers). Google will probably say "Google hasn't verified this app".
+ *      That is normal for your own script: click "Advanced", then "Go to <your project
+ *      name> (unsafe)", then Allow. After that, open the Triggers page (the clock icon in
+ *      the left bar) and check there is exactly one trigger, for dailyGuardian.
+ *      Finally run dryRunGuardian once and read the log: it lists the runs it found and
+ *      what it would trash, and emails nothing. The first real trash only happens once a
+ *      31st daily run exists, about a month from now, so for now it says "nothing to
+ *      trash". It must list your runs and must NOT say "cannot trash": if it does, the
+ *      account is not a Manager of the Shared Drive.
  *
  * Why the Drive advanced service and not DriveApp: Google's DriveApp reference says that
  * to access files or folders in shared drives you should use the advanced Drive service,
@@ -82,7 +89,12 @@ const PROP_MIRROR = 'MIRROR_FOLDER_ID';
 const PROP_SOFT_SENT = 'SOFT_ALERT_LAST_SENT_MS';
 /** The daily trigger fires in this hour of the script's time zone (after the app's 03:30 and 09:30 UTC backups for most zones). */
 const TRIGGER_HOUR = 11;
-/** Apps Script stops a run after 6 minutes; stop cleanly after 5. */
+/** Bump this whenever the script changes. It is logged by dryRunGuardian and printed in the footer of every email. */
+const GUARDIAN_VERSION = '2026-12-03-1';
+/**
+ * Apps Script stops a run after 6 minutes; stop cleanly after 5. The 5 minutes are shared by the
+ * vaults in slices: with two, the first may use up to half, the second gets everything that remains.
+ */
 const RUN_BUDGET_MS = 5 * 60 * 1000;
 /** Conditions that do not change from day to day (see alertsForReport) are emailed at most this often. */
 const SOFT_ALERT_EVERY_DAYS = 7;
@@ -101,6 +113,7 @@ function dailyGuardian() {
 
 /** Run this by hand to see what would happen: it logs the plan, trashes nothing and emails nothing. */
 function dryRunGuardian() {
+  Logger.log('Backup guardian version ' + GUARDIAN_VERSION);
   return runGuardian({ nowMs: Date.now(), dryRun: true });
 }
 
@@ -221,7 +234,7 @@ function planRetention(input) {
  * is kept, reported in keptUnreadable, and its pool files stay protected. Only complete
  * monthly copies enter the plan. The mass-deletion guard counts only what would really be trashed.
  *
- * Returns { trashFolders: [{ id, kind, runId }], trashedDaily, trashedMonthly, keptUnreadable,
+ * Returns { trashFolders: [{ id, kind, runId, parentId }], trashedDaily, trashedMonthly, keptUnreadable,
  *           skipped: null | 'guard-tripped', wantedDaily, wantedMonthly,
  *           poolSweep: 'go' | 'blocked' | 'waiting' | 'no-retained-run', retained: [run] }
  */
@@ -301,7 +314,7 @@ function planFolderPass(runs) {
   };
 
   const trashFolders = runs.filter(isDoomed).map(function (r) {
-    return { id: r.folderId, kind: r.kind, runId: r.runId };
+    return { id: r.folderId, kind: r.kind, runId: r.runId, parentId: r.parentId };
   });
 
   // A run that is still being written has uploaded pool files that no complete run lists
@@ -590,11 +603,21 @@ function alertsForReport(report) {
         '.',
     });
   }
-  if (report.timedOut) {
+  if (report.timedOut && report.watchdogAssessed) {
     alerts.push({
       level: 'soft',
       title: 'stopped early (' + label + ')',
       text: label + ': stopped early because the time limit was reached. The next daily run carries on.',
+    });
+  } else if (report.timedOut) {
+    // Time ran out before the watchdog could look at the newest backup, so a dead backup could go unnoticed.
+    // That is never throttled: it is emailed every day it happens.
+    alerts.push({
+      level: 'critical',
+      title: 'stopped early, backups not checked (' + label + ')',
+      text:
+        label +
+        ': stopped early because the time limit was reached before the guardian could check whether a recent complete backup exists, so the backups were NOT checked this time. The next daily run tries again.',
     });
   }
   return alerts;
@@ -619,6 +642,7 @@ function composeEmail(alerts, stoppedEarly) {
   });
   lines.push('To look: open the Backups page in the app and the vault folder in Google Drive.');
   lines.push('This script only moves old backups to the Drive trash (kept 30 days, recoverable) and never permanently deletes anything.');
+  lines.push('Backup guardian version ' + GUARDIAN_VERSION + '.');
   return { subject: subject, body: lines.join('\n') };
 }
 
@@ -674,7 +698,7 @@ function listChildren_(folderId, run) {
     checkTime_(run);
     const args = {
       q: "'" + folderId + "' in parents and trashed = false",
-      fields: 'nextPageToken, files(id, name, mimeType, modifiedTime)',
+      fields: 'nextPageToken, incompleteSearch, files(id, name, mimeType, modifiedTime)',
       pageSize: 1000,
       supportsAllDrives: true,
       includeItemsFromAllDrives: true,
@@ -683,6 +707,8 @@ function listChildren_(folderId, run) {
     const page = withRetry_(function () {
       return Drive.Files.list(args);
     });
+    // Drive says when a listing may be missing entries. A smaller vault must never be mistaken for a clean one.
+    if (page.incompleteSearch === true) throw new Error('Drive said a folder listing was incomplete, so the guardian stopped instead of guessing.');
     (page.files || []).forEach(function (f) {
       entries.push({ id: f.id, name: f.name, isFolder: f.mimeType === FOLDER_MIME, modifiedMs: Date.parse(f.modifiedTime) });
     });
@@ -709,9 +735,17 @@ function readText_(fileId, run) {
 }
 
 /** Moves a file or folder to the Drive trash. This is the ONLY write this script makes, and it can be undone for 30 days. */
-function trashItem_(id, run) {
+function trashItem_(id, expectedParentId, run) {
   assertDriveId_(id);
+  assertDriveId_(expectedParentId);
   checkTime_(run);
+  // The last look: the item must still be in the folder it was listed in (someone may have moved it meanwhile).
+  const current = withRetry_(function () {
+    return Drive.Files.get(id, { fields: 'id, parents', supportsAllDrives: true });
+  });
+  if (!current || !current.parents || current.parents.indexOf(expectedParentId) < 0) {
+    throw new Error('A backup file or folder was moved out of its folder after the guardian listed it, so it was left alone and the guardian stopped.');
+  }
   withRetry_(function () {
     Drive.Files.update({ trashed: true }, id, null, { supportsAllDrives: true });
   });
@@ -742,7 +776,7 @@ function gatherRunFolders_(rootId, run) {
       })
       .forEach(function (holder) {
         listChildren_(holder.id, run).forEach(function (child) {
-          if (child.isFolder && spec[2](child.name)) found.push({ kind: spec[1], runId: child.name, folderId: child.id });
+          if (child.isFolder && spec[2](child.name)) found.push({ kind: spec[1], runId: child.name, folderId: child.id, parentId: holder.id });
         });
       });
   });
@@ -766,6 +800,7 @@ function classifyRun_(item, run) {
     kind: item.kind,
     runId: item.runId,
     folderId: item.folderId,
+    parentId: item.parentId,
     ageDays: ageDaysOf(item.runId, run.nowMs),
     hasManifestFile: manifest !== null,
     complete: manifest !== null && isReadableManifest(readText_(manifest.id, run)),
@@ -789,7 +824,7 @@ function listPoolEntries_(rootEntries, run) {
           })
           .forEach(function (folder) {
             listChildren_(folder.id, run).forEach(function (entry) {
-              if (!entry.isFolder) out.push({ id: entry.id, store: store, name: entry.name, modifiedMs: entry.modifiedMs });
+              if (!entry.isFolder) out.push({ id: entry.id, store: store, name: entry.name, modifiedMs: entry.modifiedMs, parentId: folder.id });
             });
           });
       });
@@ -818,8 +853,11 @@ function completedRuns_(planned, done, kind) {
     .sort(newestFirst_);
 }
 
+/** Short, safe text for an error: any token of 20 or more id characters (a Drive id inside the error message) becomes [id]. */
 function describeError_(e) {
-  return String(e && e.message ? e.message : e).slice(0, 300);
+  return String(e && e.message ? e.message : e)
+    .replace(/[A-Za-z0-9_-]{20,}/g, '[id]')
+    .slice(0, 300);
 }
 
 /**
@@ -832,6 +870,8 @@ function guardVault(vault, run) {
   const report = {
     label: vault.label,
     watchdog: null,
+    watchdogAssessed: false,
+    runs: [],
     retention: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] },
     wanted: { daily: [], monthly: [], pool: 0 },
     timedOut: false,
@@ -865,9 +905,13 @@ function guardVaultSteps_(vault, run, report) {
     classified = false;
   }
 
+  report.runs = runs.map(function (r) {
+    return { kind: r.kind, runId: r.runId, complete: r.complete, hasManifestFile: r.hasManifestFile };
+  });
   const watchdog = assessWatchdog(runs, run.nowMs);
-  // A listing cut short cannot prove that no backup exists.
-  report.watchdog = watchdog && watchdog.kind === 'none' && !classified ? null : watchdog;
+  // A listing cut short cannot prove that no backup exists: then the watchdog has not been answered at all.
+  report.watchdogAssessed = classified || !(watchdog && watchdog.kind === 'none');
+  report.watchdog = report.watchdogAssessed ? watchdog : null;
   if (!classified) return;
 
   // The janitor.
@@ -888,7 +932,7 @@ function guardVaultSteps_(vault, run, report) {
   const done = [];
   try {
     pass.trashFolders.forEach(function (item) {
-      if (!run.dryRun) trashItem_(item.id, run);
+      if (!run.dryRun) trashItem_(item.id, item.parentId, run);
       done.push(item);
     });
   } finally {
@@ -909,7 +953,12 @@ function guardVaultSteps_(vault, run, report) {
     refLists.push(refs);
   }
 
-  const sweep = planPoolSweep(refLists, listPoolEntries_(listing.rootEntries, run), run.nowMs);
+  const poolEntries = listPoolEntries_(listing.rootEntries, run);
+  const poolParent = new Map();
+  poolEntries.forEach(function (entry) {
+    poolParent.set(entry.id, entry.parentId);
+  });
+  const sweep = planPoolSweep(refLists, poolEntries, run.nowMs);
   if (sweep.skipped === 'guard-tripped') {
     report.retention.skipped = 'guard-tripped';
     report.wanted.pool = sweep.wanted;
@@ -918,7 +967,7 @@ function guardVaultSteps_(vault, run, report) {
   let trashed = 0;
   try {
     sweep.trashIds.forEach(function (id) {
-      if (!run.dryRun) trashItem_(id, run);
+      if (!run.dryRun) trashItem_(id, poolParent.get(id), run);
       trashed += 1;
     });
   } finally {
@@ -939,6 +988,8 @@ function configReport_(label, message) {
   const report = {
     label: label,
     watchdog: null,
+    watchdogAssessed: false,
+    runs: [],
     retention: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] },
     wanted: { daily: [], monthly: [], pool: 0 },
     timedOut: false,
@@ -963,6 +1014,15 @@ function logReport_(report, dryRun) {
   const verb = dryRun ? 'Would trash' : 'Trashed';
   const r = report.retention;
   let quiet = true;
+  const completeCount = report.runs.filter(function (x) {
+    return x.complete;
+  }).length;
+  Logger.log(report.label + ': found ' + report.runs.length + ' run folder(s), ' + completeCount + ' complete.');
+  if (dryRun) {
+    report.runs.forEach(function (x) {
+      Logger.log(report.label + ':   ' + x.kind + '/' + x.runId + (x.complete ? ' complete' : x.hasManifestFile ? ' manifest unreadable' : ' unfinished'));
+    });
+  }
   r.trashedDaily.forEach(function (id) {
     Logger.log(report.label + ': ' + verb + ' daily/' + id);
     quiet = false;
@@ -979,7 +1039,7 @@ function logReport_(report, dryRun) {
     Logger.log(report.label + ' (' + a.level + '): ' + a.title);
     quiet = false;
   });
-  if (quiet) Logger.log(report.label + ': healthy, nothing to do.');
+  if (quiet) Logger.log(report.label + ': healthy, nothing to trash.');
 }
 
 /**
@@ -992,7 +1052,7 @@ function runGuardian(opts) {
   const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
   const dryRun = options.dryRun === true;
   const budgetMs = options.budgetMs !== undefined ? options.budgetMs : RUN_BUDGET_MS;
-  const run = { nowMs: nowMs, dryRun: dryRun, deadlineMs: Date.now() + budgetMs };
+  const startMs = Date.now();
   const props = PropertiesService.getScriptProperties();
 
   const vaults = [];
@@ -1013,8 +1073,11 @@ function runGuardian(opts) {
     if (looksLikeId(mirrorId)) vaults.push({ label: 'Mirror vault', folderId: mirrorId });
     else reports.push(configReport_('Mirror vault', PROP_MIRROR + ' does not look like a folder id. Paste only the id, the text after /folders/ in the folder address.'));
   }
-  vaults.forEach(function (vault) {
-    reports.push(guardVault(vault, run));
+  vaults.forEach(function (vault, index) {
+    // Each vault has its own deadline: the first may use up to 1/n of the budget, the last everything that remains,
+    // so a huge vault cannot use up the time of the next one.
+    const deadlineMs = startMs + Math.floor((budgetMs * (index + 1)) / vaults.length);
+    reports.push(guardVault(vault, { nowMs: nowMs, dryRun: dryRun, deadlineMs: deadlineMs }));
   });
 
   const critical = [];
