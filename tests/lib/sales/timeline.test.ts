@@ -179,6 +179,10 @@ describe("describeAuditRow", () => {
     ["merged with no readable name", describeFor("SalesPerson", "merged", { droppedId: "p2" }), "merged", "Merged a duplicate into this person"],
     ["merged into", describeFor("SalesPerson", "merged_into", { keptId: "p1", keptName: "Sarah K." }), "merged", "Merged into Sarah K."],
     ["merged into a name that is gone", describeFor("SalesOrganization", "merged_into", { keptId: "o1" }), "merged", "Merged into another contact"],
+    ["a person archived", describeFor("SalesPerson", "archived", { archivedAt: "2026-12-03T16:00:00.000Z" }, { archivedAt: null }), "deleted", "Archived"],
+    ["an organization archived", describeFor("SalesOrganization", "archived", { archivedAt: "2026-12-03T16:00:00.000Z" }, { archivedAt: null }), "deleted", "Archived"],
+    ["a person restored", describeFor("SalesPerson", "restored", { archivedAt: null }, { archivedAt: "2026-12-03T16:00:00.000Z" }), "reopened", "Restored"],
+    ["an organization restored", describeFor("SalesOrganization", "restored", { archivedAt: null }, { archivedAt: "2026-12-03T16:00:00.000Z" }), "reopened", "Restored"],
     ["an unknown action", describeFor("SalesPerson", "something_new", { x: 1 }), "field", "Contact updated"],
     ["a deal's action on a contact", describeFor("SalesOrganization", "stage_changed", { stageName: "Demo" }), "field", "Contact updated"],
   ])("words contact history: %s", (_name, result, icon, text) => {

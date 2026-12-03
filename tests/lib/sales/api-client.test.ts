@@ -28,6 +28,7 @@ import {
   saveSettingsRequest,
   saveStageRottingRequest,
   searchContactsRequest,
+  setContactArchivedRequest,
   setDealStatusRequest,
   setLeadArchivedRequest,
   setLeadFieldRequest,
@@ -456,6 +457,19 @@ describe("api-client", () => {
       fetchMock.mockResolvedValue(json(200, { kept: { id: "p1", name: "Sarah K." } }));
       await mergeContactsRequest("person", "p1", "p2");
       expect(fetchMock).toHaveBeenCalledWith("/api/sales/contacts/people/p1/merge", sent("POST", { dropId: "p2" }));
+    });
+
+    it("archives or restores a contact with POST on its kind's archive path", async () => {
+      fetchMock.mockResolvedValue(json(200, { ok: true }));
+      const result = await setContactArchivedRequest("person", "p1", true);
+      expect(fetchMock).toHaveBeenLastCalledWith("/api/sales/contacts/people/p1/archive", sent("POST", { archived: true }));
+      expect(result).toEqual({ ok: true, data: { ok: true } });
+
+      await setContactArchivedRequest("organization", "o 1", false);
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        "/api/sales/contacts/organizations/o%201/archive",
+        sent("POST", { archived: false }),
+      );
     });
   });
 

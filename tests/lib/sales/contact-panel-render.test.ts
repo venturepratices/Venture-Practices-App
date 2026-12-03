@@ -287,3 +287,52 @@ describe("ContactPanelBody's Notes section", () => {
     expect(html.indexOf(">Notes<")).toBeLessThan(html.indexOf(">History<"));
   });
 });
+
+describe("ContactPanelBody's three-dots menu", () => {
+  const render = (data: PersonPanelData | OrganizationPanelData) =>
+    clean(renderToString(createElement(ContactPanelBody, { data, now: NOW, onChanged: vi.fn(), onClose: vi.fn() })));
+  /** The opening tag of the button with this accessible name, or undefined. */
+  const buttonNamed = (html: string, label: string) =>
+    (html.match(/<button[^>]*>/g) ?? []).find((tag) => tag.includes(`aria-label="${label}"`));
+
+  it("puts an 'Actions for <name>' trigger in a person's header, sized like the Close button on touch", () => {
+    const trigger = buttonNamed(render(personPanel()), "Actions for Sarah K.");
+    expect(trigger).toBeDefined();
+    expect(trigger).toContain("pointer-coarse:size-10");
+    expect(trigger).toContain("size-[30px]");
+  });
+
+  it("puts the same trigger in an organization's header", () => {
+    expect(buttonNamed(render(organizationPanel()), "Actions for Oak Creek Dental")).toBeDefined();
+  });
+
+  it("shows no trigger and no Archive to a viewer who cannot edit the contact", () => {
+    for (const data of [personPanel({}, { canEdit: false }), organizationPanel({}, { canEdit: false })]) {
+      const html = render(data);
+      expect(html).not.toContain("Actions for");
+      expect(html).not.toContain("Archive");
+    }
+  });
+
+  it("sits to the left of the Close button", () => {
+    const html = render(personPanel());
+    expect(html.indexOf('aria-label="Actions for Sarah K."')).toBeGreaterThan(-1);
+    expect(html.indexOf('aria-label="Actions for Sarah K."')).toBeLessThan(html.indexOf('aria-label="Close (Esc)"'));
+  });
+
+  it("keeps the header row from overflowing at 375px: the crumb shrinks, the buttons do not, no fixed width past the screen", () => {
+    const html = render(personPanel());
+    const header = /<header[\s\S]*?<\/header>/.exec(html)![0];
+    // The row the crumb and the buttons share lets the crumb truncate; both buttons and their group hold their size.
+    expect(/<div class="[^"]*\bmin-w-0\b[^"]*"><p class="[^"]*\btruncate\b[^"]*">Contacts<\/p>/.test(header)).toBe(true);
+    expect(buttonNamed(header, "Actions for Sarah K.")).toMatch(/class="[^"]*\bshrink-0\b/);
+    expect(buttonNamed(header, "Close (Esc)")).toMatch(/class="[^"]*\bshrink-0\b/);
+    const group = /<div class="([^"]*)"><button[^>]*aria-label="Actions for Sarah K\."/.exec(header)?.[1] ?? "";
+    expect(group).toMatch(/\bml-auto\b/);
+    expect(group).toMatch(/\bshrink-0\b/);
+    // Fixed pixel widths in the header (the two 30px buttons): there are some, and none is wider than the screen.
+    const widths = [...header.matchAll(/\b(?:min-|max-)?(?:w|size)-\[(\d+)px\]/g)].map((match) => Number(match[1]));
+    expect(widths.length).toBeGreaterThan(0);
+    expect(Math.max(...widths)).toBeLessThanOrEqual(375);
+  });
+});

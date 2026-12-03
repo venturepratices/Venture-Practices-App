@@ -350,6 +350,11 @@ export function updateContactRequest(
   return send("PATCH", contactUrl(kind, id), body);
 }
 
+/** Archive (`true`) or restore (`false`) a person or an organization (its owner or an admin). */
+export function setContactArchivedRequest(kind: ContactKind, id: string, archived: boolean): Promise<ApiResult<{ ok: true }>> {
+  return send("POST", `${contactUrl(kind, id)}/archive`, { archived });
+}
+
 /** What merging `dropId` into `keepId` would move, for the merge dialog (admins only). */
 export function getMergePreview(
   kind: ContactKind,
