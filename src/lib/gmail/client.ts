@@ -420,10 +420,7 @@ export async function sendReply(input: SendReplyInput): Promise<SendReplyResult>
   const auth = await getAuthenticatedClient(connection);
   const gmail = google.gmail({ version: "v1", auth });
 
-  const from = connection.googleEmail;
-  if (!from) {
-    throw new Error("Can't determine which Gmail address to send from. Reconnect and try again.");
-  }
+  const from = await resolveFromAddress(connection, gmail);
 
   const raw = buildRfc2822({
     from,
@@ -450,6 +447,44 @@ export async function sendReply(input: SendReplyInput): Promise<SendReplyResult>
 }
 
 // ─── Internal helpers ───────────────────────────────────────────────────────
+
+/**
+ * The address Reply sends from. New connections store it at connect time.
+ * Connections made before the openid + email scopes were requested have none,
+ * so the first Reply asks Gmail for it once and saves it. Gmail's own profile
+ * call is used because those older tokens predate the email scope (so Google's
+ * userinfo endpoint would reject them) but still hold gmail.readonly.
+ */
+async function resolveFromAddress(
+  connection: { teamMemberId: string; googleEmail: string | null },
+  gmail: gmail_v1.Gmail
+): Promise<string> {
+  if (connection.googleEmail) return connection.googleEmail;
+
+  let googleEmail: string | undefined;
+  try {
+    const { data } = await gmail.users.getProfile({ userId: "me" });
+    googleEmail = data.emailAddress?.toLowerCase();
+  } catch {
+    // Fall through to the same error as "no address", so the caller sees one
+    // clear message whether the lookup failed or came back empty.
+  }
+  if (!googleEmail) {
+    throw new Error("Can't determine which Gmail address to send from. Reconnect and try again.");
+  }
+
+  try {
+    await prisma.teamMemberGmailConnection.update({
+      where: { teamMemberId: connection.teamMemberId },
+      data: { googleEmail },
+    });
+  } catch {
+    // The address is valid either way. A storage hiccup must not block the
+    // reply; the next Reply just asks Gmail again.
+  }
+
+  return googleEmail;
+}
 
 async function markReadSuccess(teamMemberId: string): Promise<void> {
   await prisma.teamMemberGmailConnection.update({
