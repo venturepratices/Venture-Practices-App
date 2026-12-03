@@ -1,6 +1,6 @@
 import type { MirrorFact } from "./dashboard-layers";
 import { MANIFEST_FILE, runIdToDate } from "./format";
-import { listRuns } from "./runs";
+import { isFutureRunId, listRuns } from "./runs";
 import type { DriveStore, RunSummary } from "./types";
 
 /**
@@ -38,7 +38,8 @@ export async function probeMirror(source: DriveStore | null | "bad", now: Date):
   if (source === null) return { fact: { kind: "none" }, complete: new Set() };
   if (source === "bad") return { fact: { kind: "bad" }, complete: new Set() };
   try {
-    const runs = await listRuns(source, now);
+    // A run dated in the future is never a backup, so a planted one cannot make the second vault look current.
+    const runs = (await listRuns(source, now)).filter((r) => !isFutureRunId(r.runId, now));
     return {
       fact: { kind: "ok", latestCompleteRunId: runs.find((r) => r.kind === "daily" && r.complete)?.runId ?? null },
       complete: new Set(runs.filter((r) => r.complete).map(key)),

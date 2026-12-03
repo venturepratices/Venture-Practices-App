@@ -6,7 +6,7 @@ import type { BackupDashboard, BackupDashboardData, BackupRunRow } from "./dashb
 import { runIdToDate } from "./format";
 import { createGoogleDriveStore } from "./google-store";
 import { assessHealth, type HealthExtra } from "./health";
-import { listRuns } from "./runs";
+import { isFutureRunId, listRuns } from "./runs";
 import { scratchRefusal } from "./scratch-guard";
 import type { DriveStore, RunSummary } from "./types";
 
@@ -82,7 +82,11 @@ export async function loadBackupDashboard(now: Date = new Date(), deps: Dashboar
 }
 
 async function load(primary: DriveStore, mirrorStore: DriveStore | null | "bad", env: Env, now: Date, email: string | null): Promise<BackupDashboardData> {
-  const [allRuns, mirror, canTrash] = await Promise.all([listRuns(primary, now), probeMirror(mirrorStore, now), readCanTrash(primary)]);
+  const [listed, mirror, canTrash] = await Promise.all([listRuns(primary, now), probeMirror(mirrorStore, now), readCanTrash(primary)]);
+  // A folder dated in the future is never a backup (isFutureRunId): it gets no row, no count and no say in
+  // "newest", and it only shows up through the health check, which fails the whole vault because of it.
+  const futureRuns = listed.filter((r) => isFutureRunId(r.runId, now));
+  const allRuns = listed.filter((r) => !isFutureRunId(r.runId, now));
   const dailies = distinct(allRuns, "daily");
   const monthlies = distinct(allRuns, "monthly");
   const rowRuns = dailies.slice(0, MAX_ROWS);
@@ -118,7 +122,7 @@ async function load(primary: DriveStore, mirrorStore: DriveStore | null | "bad",
 
   const extra: HealthExtra = { lastVerifiedAt: latestCheck?.at ?? null };
   if (mirror.fact.kind === "ok") extra.mirror = { configured: true, latestCompleteRunId: mirror.fact.latestCompleteRunId };
-  const health = assessHealth([...dailies, ...monthlies], now, extra);
+  const health = assessHealth([...dailies, ...monthlies, ...futureRuns], now, extra);
 
   const keyState = keyStateOf(env);
   const facts: LayerFacts = {
