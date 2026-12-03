@@ -13,7 +13,7 @@ import {
   openVaultKey,
   parseVaultKeyFile,
 } from "./crypto";
-import { DriveIntegrityError } from "./errors";
+import { DriveAccessError, DriveIntegrityError } from "./errors";
 import {
   BLOBS_INDEX_FILE,
   DAILY_FOLDER,
@@ -117,26 +117,31 @@ export class VaultKeyMissingError extends Error {
 }
 
 /**
- * A locked tick found an older unlocked file in today's run folder (a database table part,
- * or the list of uploaded files saved by an earlier tick) that it could not replace (the
- * backup account cannot delete it). The run stops rather than finish with readable data
- * next to the locked files.
+ * A locked tick found a file in today's run folder (a database table part, or the list of
+ * uploaded files saved by an earlier tick) that is not locked with the current key and that
+ * it could not replace or prove harmless (the backup account cannot delete it). The run
+ * stops rather than finish with possibly readable data next to the locked files.
  */
 export class StaleTablePartError extends Error {
   constructor() {
     super(
-      "Today's backup folder still holds an unlocked file (a database table or the list of uploaded files) from before the key was set, and it could not be replaced, so the backup stopped. " +
+      "Today's backup folder holds a file (a database table or the list of uploaded files) that could not be checked or replaced, so the backup stopped rather than leave it next to the locked files. " +
         "Move today's run folder out of the vault by hand (or give the service account the Content manager role) and run the backup again."
     );
     this.name = "StaleTablePartError";
   }
 }
 
+/** A replacement that failed: Drive's own access and integrity errors keep their hint; anything else is a StaleTablePartError. */
+function replaceFailure(error: unknown): Error {
+  return error instanceof DriveAccessError || error instanceof DriveIntegrityError ? error : new StaleTablePartError();
+}
+
 type Ctx = PoolCtx & {
   runId: string;
   runFolder: string;
   /** Uploads a small file, checks Drive kept it intact and counts it. */
-  put(folderId: string, name: string, data: Buffer): Promise<DriveEntry>;
+  put(folderId: string, name: string, data: Buffer, appProperties?: Record<string, string>): Promise<DriveEntry>;
 };
 
 type Vault = { dataKey: Buffer; encryption: EncryptionInfo; isNew: boolean } | null;
@@ -183,10 +188,10 @@ export async function runBackupTick(deps: BackupTickDeps, opts: { budgetMs?: num
     runFolder,
     dataKey,
     uploaded: 0,
-    async put(folderId, name, data) {
+    async put(folderId, name, data, appProperties) {
       let entry: DriveEntry;
       try {
-        entry = await store.upload(folderId, name, data, { mimeType: mimeFor(name) });
+        entry = await store.upload(folderId, name, data, { mimeType: mimeFor(name), ...(appProperties && { appProperties }) });
       } catch (error) {
         throw explainDriveError(error);
       }
@@ -206,7 +211,7 @@ export async function runBackupTick(deps: BackupTickDeps, opts: { budgetMs?: num
 
   // (3) The files, until the time budget is spent. What earlier ticks settled is kept for a store that cannot be listed now.
   const progress = await readProgress(store, runFolder, runId, dataKey);
-  if (progress.mustLock) await lockForeignProgress(ctx);
+  if (progress.mustLock && dataKey) await lockForeignProgress(ctx, dataKey);
   const files = await copyBlobFiles(ctx, deps.blobs, timing, progress.entries);
   if (!files.finished) {
     if (files.entries.length > 0) await writeProgress(ctx, files.entries);
@@ -275,7 +280,7 @@ async function writeDatabase(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex> {
   const snapshot = await deps.snapshot();
   const tablesFolder = await ctx.store.ensureFolder(ctx.runFolder, TABLES_FOLDER);
   const tables: Record<string, TableEntry> = {};
-  /** File name to the md5 of what this tick wrote there, to check no other copy of that name is left. */
+  /** File name to the md5 of what this tick wrote there, to check every other copy of that name. */
   const written = new Map<string, string>();
 
   for (const [table, tableRows] of Object.entries(snapshot.tables)) {
@@ -285,7 +290,8 @@ async function writeDatabase(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex> {
       const file = partFileName(table, i + 1);
       const gzipped = gzipJson(chunk);
       const sealed = ctx.dataKey ? encryptBuffer(ctx.dataKey, gzipped, aadPart(ctx.runId, file)) : { data: gzipped, crypt: undefined };
-      await ctx.put(tablesFolder, file, sealed.data);
+      // A locked part carries its nonce and tag, so any copy of it can later be proven to open under the current key.
+      await ctx.put(tablesFolder, file, sealed.data, sealed.crypt);
       written.set(file, md5Hex(sealed.data));
       parts.push({ file, rows: chunk.length, bytes: sealed.data.length, sha256: sha256Hex(sealed.data), ...(sealed.crypt && { crypt: sealed.crypt }) });
     }
@@ -309,36 +315,46 @@ async function writeDatabase(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex> {
  * earlier unlocked attempt of the same run whose names the new part list no longer has (a
  * table that shrank or went away). The backup account cannot delete them, so each one is
  * overwritten in place with a tiny locked stub, leaving no readable table data. Runs before
- * the marker is written: if one cannot be replaced the tick stops (StaleTablePartError) and
- * the half is never marked done. Returns the stale names, sorted, for the manifest.
+ * the marker is written: if one cannot be replaced the tick stops and the half is never
+ * marked done. Returns the stale names, sorted, for the manifest.
  *
  * An upload replaces only one file of a name, and Drive can hold two files with the same
- * name (a create whose answer was lost). So afterwards EVERY file in `tables/` must hold
- * exactly what this tick wrote under its name; any other copy (or a store that reports no
- * checksum to prove it) stops the tick the same way. `written` maps names to their md5.
+ * name (a create whose answer was lost). So afterwards every file in `tables/` must either
+ * hold exactly what this tick wrote under its name, or (for a stale name the manifest does
+ * not reference) be a locked file that opens under the current data key (its own nonce and
+ * tag verify): a harmless older locked copy. Anything else (plaintext, another key, a
+ * different copy of a referenced part, no checksum or tag to prove it) stops the tick.
  */
 async function lockStaleParts(ctx: Ctx, dataKey: Buffer, tablesFolder: string, written: Map<string, string>): Promise<string[]> {
   const expected = new Map(written);
   const stale = [...new Set((await ctx.store.list(tablesFolder)).filter((e) => !e.isFolder && !written.has(e.name)).map((e) => e.name))].sort();
   for (const name of stale) {
-    const stub = encryptBuffer(dataKey, Buffer.from("stale", "utf8"), aadPart(ctx.runId, name)).data;
+    const stub = encryptBuffer(dataKey, Buffer.from("stale", "utf8"), aadPart(ctx.runId, name));
     try {
-      await ctx.put(tablesFolder, name, stub);
-    } catch {
-      throw new StaleTablePartError();
+      await ctx.put(tablesFolder, name, stub.data, stub.crypt);
+    } catch (error) {
+      throw replaceFailure(error);
     }
-    expected.set(name, md5Hex(stub));
+    expected.set(name, md5Hex(stub.data));
   }
-  await requireOnlyWritten(ctx.store, tablesFolder, (name) => expected.get(name));
+  for (const entry of await ctx.store.list(tablesFolder)) {
+    if (entry.isFolder || (entry.md5 !== null && entry.md5 === expected.get(entry.name))) continue;
+    // A copy of a name this run references must match byte for byte: a reader picks one same-name copy, and the
+    // manifest's checksum pins the bytes, so a different (even locked) copy would make the run fail its read-back.
+    if (written.has(entry.name) || !(await opensUnderKey(ctx.store, entry, dataKey, aadPart(ctx.runId, entry.name)))) throw new StaleTablePartError();
+  }
   return stale;
 }
 
-/** Throws StaleTablePartError unless every file in the folder that `expectedMd5` knows holds exactly those bytes (an unknown name fails too). */
-async function requireOnlyWritten(store: DriveStore, folderId: string, expectedMd5: (name: string) => string | undefined, only?: string): Promise<void> {
-  for (const entry of await store.list(folderId)) {
-    if (entry.isFolder || (only !== undefined && entry.name !== only)) continue;
-    const md5 = expectedMd5(entry.name);
-    if (md5 === undefined || entry.md5 === null || entry.md5 !== md5) throw new StaleTablePartError();
+/** True when the file carries a nonce and tag and its bytes open under `dataKey` with them. A download failure counts as not proven. */
+async function opensUnderKey(store: DriveStore, entry: DriveEntry, dataKey: Buffer, aad: string): Promise<boolean> {
+  const { nonce, tag } = entry.appProperties;
+  if (!nonce || !tag) return false;
+  try {
+    decryptBuffer(dataKey, await store.download(entry.id), { nonce, tag }, aad);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -357,58 +373,96 @@ function progressBody(ctx: Ctx, entries: BlobIndexEntry[]): Buffer {
   return json(file);
 }
 
+/** The label a progress record carries in its properties: which data key locked it ("none" when unkeyed). */
+function progressLabel(dataKey: Buffer | null): Record<string, string> {
+  return { dataKeyId: dataKey ? dataKeyId(dataKey) : "none" };
+}
+
 /**
  * Saves the pool files an unfinished run has settled so far (copied or found present),
  * so a later tick whose Blob listing fails can still put them in the index and refs.
  * Best effort: a failed save only means a later tick may keep fewer files after a listing
- * failure, so it never fails the tick. It cannot leave plaintext behind when keyed: any
- * record that was not locked with this key was already replaced by lockForeignProgress.
+ * failure, so it never fails the tick (only the error's name is logged). It cannot leave
+ * plaintext behind when keyed: any record not locked with this key was already replaced
+ * by lockForeignProgress.
  */
 async function writeProgress(ctx: Ctx, entries: BlobIndexEntry[]): Promise<void> {
   try {
-    await ctx.put(ctx.runFolder, BLOBS_PROGRESS_FILE, progressBody(ctx, entries));
-  } catch {
-    // Best effort, see above.
+    await ctx.put(ctx.runFolder, BLOBS_PROGRESS_FILE, progressBody(ctx, entries), progressLabel(ctx.dataKey));
+  } catch (error) {
+    console.warn(`Drive backup: the progress record could not be saved (${error instanceof Error ? error.name : "unknown error"}), carrying on.`);
   }
 }
 
 /**
  * A keyed tick must not leave a progress record it cannot open (written unkeyed before the
- * key was set, or under another data key) beside its locked files, even when it finishes
- * without writing a new one: it is replaced by a locked empty record, and every copy of
- * that name must then hold exactly those bytes. Anything less stops the tick.
+ * key was set, under another data key, or damaged) beside its locked files, even when it
+ * finishes without writing a new one: it is replaced by a locked empty record. Every copy
+ * of that name must then be one this key opens (or one labelled as locked with it whose
+ * download failed); anything else stops the tick. Drive's access and integrity errors pass
+ * through unchanged.
  */
-async function lockForeignProgress(ctx: Ctx): Promise<void> {
-  const body = progressBody(ctx, []);
+async function lockForeignProgress(ctx: Ctx, dataKey: Buffer): Promise<void> {
   try {
-    await ctx.put(ctx.runFolder, BLOBS_PROGRESS_FILE, body);
-  } catch {
-    throw new StaleTablePartError();
+    await ctx.put(ctx.runFolder, BLOBS_PROGRESS_FILE, progressBody(ctx, []), progressLabel(dataKey));
+  } catch (error) {
+    throw replaceFailure(error);
   }
-  const md5 = md5Hex(body);
-  await requireOnlyWritten(ctx.store, ctx.runFolder, () => md5, BLOBS_PROGRESS_FILE);
+  const copies = await progressCopies(ctx.store, ctx.runFolder, ctx.runId, dataKey);
+  if (copies.some((copy) => copy.kind === "foreign")) throw new StaleTablePartError();
 }
 
 /**
- * What earlier ticks of this run settled (nothing when there is no record, it is damaged,
- * or it was written under another key or none), and whether a keyed tick must lock the
- * record: true when there is more than one copy, or one this key cannot open.
+ * One copy of the progress record: `ours` (opens under this tick's key, or is a plaintext
+ * record in an unkeyed tick), `foreign` (anything a keyed tick must lock), or `unread` (its
+ * download failed: says nothing about its bytes, so it is left alone when its label says
+ * this key locked it, or when the tick is unkeyed).
+ */
+type ProgressCopy = { entry: DriveEntry; kind: "ours" | "foreign" | "unread"; entries: BlobIndexEntry[] };
+
+async function progressCopies(store: DriveStore, runFolder: string, runId: string, dataKey: Buffer | null): Promise<ProgressCopy[]> {
+  const found = (await store.list(runFolder)).filter((e) => !e.isFolder && e.name === BLOBS_PROGRESS_FILE);
+  const id = dataKey ? dataKeyId(dataKey) : null;
+  const copies: ProgressCopy[] = [];
+  for (const entry of found) {
+    const foreign: ProgressCopy = { entry, kind: "foreign", entries: [] };
+    let raw: Buffer;
+    try {
+      raw = await store.download(entry.id);
+    } catch {
+      copies.push(!dataKey || entry.appProperties.dataKeyId === id ? { entry, kind: "unread", entries: [] } : foreign);
+      continue;
+    }
+    try {
+      const file = JSON.parse(raw.toString("utf8")) as ProgressFile;
+      if (file.dataKeyId !== id) {
+        copies.push(foreign);
+        continue;
+      }
+      const data = Buffer.from(file.entries, "base64");
+      const plain = dataKey ? decryptBuffer(dataKey, data, file.crypt as CryptInfo, aadBlobProgress(runId)) : data;
+      const entries = gunzipJson<BlobIndexEntry[]>(plain);
+      copies.push(Array.isArray(entries) ? { entry, kind: "ours", entries } : foreign);
+    } catch {
+      copies.push(foreign);
+    }
+  }
+  return copies;
+}
+
+/**
+ * What earlier ticks of this run settled, and whether a keyed tick must lock the record
+ * (some copy is one this key cannot open). Copies that all open under the current key are
+ * harmless duplicates: the newest one's entries are used. When nothing can be trusted (an
+ * unkeyed run with several copies, a record that must be locked) the entries are empty,
+ * which only means fewer files are kept after a listing failure.
  */
 async function readProgress(store: DriveStore, runFolder: string, runId: string, dataKey: Buffer | null): Promise<{ entries: BlobIndexEntry[]; mustLock: boolean }> {
-  const found = (await store.list(runFolder)).filter((e) => !e.isFolder && e.name === BLOBS_PROGRESS_FILE);
-  if (found.length === 0) return { entries: [], mustLock: false };
-  const foreign = { entries: [], mustLock: dataKey !== null };
-  if (found.length > 1) return foreign;
-  try {
-    const file = JSON.parse((await store.download(found[0].id)).toString("utf8")) as ProgressFile;
-    if (file.dataKeyId !== (dataKey ? dataKeyId(dataKey) : null)) return foreign;
-    const data = Buffer.from(file.entries, "base64");
-    const plain = dataKey ? decryptBuffer(dataKey, data, file.crypt as CryptInfo, aadBlobProgress(runId)) : data;
-    const entries = gunzipJson<BlobIndexEntry[]>(plain);
-    return { entries: Array.isArray(entries) ? entries : [], mustLock: false };
-  } catch {
-    return foreign; // a damaged record only means fewer files are kept; when keyed it is replaced all the same
-  }
+  const copies = await progressCopies(store, runFolder, runId, dataKey);
+  if (dataKey && copies.some((copy) => copy.kind === "foreign")) return { entries: [], mustLock: true };
+  if (!dataKey && copies.length > 1) return { entries: [], mustLock: false };
+  const newest = copies.filter((copy) => copy.kind === "ours").sort((a, b) => b.entry.modifiedTime.localeCompare(a.entry.modifiedTime))[0];
+  return { entries: newest?.entries ?? [], mustLock: false };
 }
 
 /** Writes pool-refs.json (plain), the blob index (locked when keyed), then manifest.json LAST. */
