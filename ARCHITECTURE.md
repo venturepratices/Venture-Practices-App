@@ -128,6 +128,28 @@ time); the agent API and MCP route use the same helper, and
 | `storage-check` | monthly | check Neon/Blob usage, Slack-alert if it's getting close to a plan limit |
 | `calendar-sync` | daily 6am | refresh everyone's connected Google Calendar free/busy cache |
 
+## Drive backup vault
+
+Every night the database and every Blob file are copied, locked on our side (AES-256-GCM, master
+key `BACKUP_ENCRYPTION_KEY`, never in Drive), into a Google Shared Drive, with an optional second
+vault in another Google account. The app must be rebuildable from the vault alone. Setup, the
+emergency restore and the drills: [`docs/backup-restore-runbook.md`](./docs/backup-restore-runbook.md).
+It lives in `src/lib/drive/`, the cron route `src/app/api/cron/backup-to-drive/` (03:30 and 09:30
+UTC), the Backups page `src/app/(app)/ops/backups/`, the CLI `scripts/restore-from-drive-backup.ts`,
+and `docs/backup-guardian.gs`, which runs in DJ's own Google account, outside the app, and does the
+deleting (to Drive's trash only) plus the "no backup for 2 days" email. It copies the retention
+rules, so change it and `planRetention` together (`tests/lib/drive/guardian-script.test.ts`).
+
+Rules that must not be broken:
+
+- The app's service account stays add-only (Contributor). No code may rely on deleting in the vault.
+- `manifest.json` is written LAST. A run folder without one is unfinished, never a backup.
+- Never trash a run folder that holds a `manifest.json` file, even an unreadable one.
+- Retention never runs before a finished tick, and always inside the tick lease.
+- No secret, key, Blob pathname, Drive file name or raw error text in an alert, the Backups page or an API answer. Fixed sentences and counts only.
+- Fail closed on key problems: once a vault has a `vault-key.json`, a missing or wrong key fails the run; nothing is written unlocked into a locked vault.
+- The restore CLI writes only to `RESTORE_DATABASE_URL` and refuses the live database, or a target with team members unless `--allow-wipe`.
+
 ## Multi-tenancy boundary: agency vs. client vs. guest
 
 Three distinct trust levels, each with its own entry point:
