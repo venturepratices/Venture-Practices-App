@@ -145,7 +145,7 @@ Rules that must not be broken:
 
 - The app's service account stays add-only (Contributor). No code may rely on deleting in the vault.
 - `manifest.json` is written LAST. A run folder without one is unfinished, never a backup.
-- Never trash a run folder that holds a `manifest.json` file as "unfinished", even an unreadable one (retention only trashes old complete runs and monthly copies, within the guard limits).
+- Never trash a run folder that holds a `manifest.json` file as "unfinished", even an unreadable one (retention trashes only old complete runs, old monthly copies, unfinished folders with no `manifest.json` older than 3 days, and unused pool files, within the guard limits).
 - Retention never runs before a finished tick, and always inside the tick lease.
 - No secret, key, Blob pathname, Drive file name or raw error text in an alert, the Backups page or an API answer. Fixed sentences and counts only.
 - Fail closed on key problems: once a vault has a `vault-key.json`, a missing or wrong key fails the run; nothing is written unlocked into a locked vault.
