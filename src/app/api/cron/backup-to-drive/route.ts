@@ -59,6 +59,7 @@ export async function GET(request: Request) {
 
     if (wantsNextLink(result, chain)) {
       scheduleNextLink({
+        // Safe to take from the request: checkBearer already proved the caller holds CRON_SECRET.
         origin: new URL(request.url).origin,
         secret: process.env.CRON_SECRET ?? "",
         chain: chain + 1,

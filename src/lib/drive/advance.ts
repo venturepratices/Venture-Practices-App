@@ -198,13 +198,19 @@ async function afterTick(run: Run, options: AdvanceOptions, tick: TickResult): P
 
   let retention: RetentionSummary | null = null;
   let runs: RunSummary[] | null = null;
+  let readBackDeferred = false;
   if (full) {
     retention = await tidy(run, run.primary, "main");
     runs = await readRuns(run);
-    if (runs && options.verify) await readBack(run, runs);
+    // The read-back can take most of a minute on its own (it opens sampled files), so it only starts
+    // with time to spare. Otherwise the tidy link that is asked for runs it with a fresh minute.
+    if (runs && options.verify) {
+      if (isTimeShort(run)) readBackDeferred = true;
+      else await readBack(run, runs);
+    }
   }
   const mirror = await mirrorStep(run);
-  let tidyDeferred = mirror.tidyDeferred;
+  let tidyDeferred = mirror.tidyDeferred || readBackDeferred;
 
   // A link that only carried the second vault on does the health check once that copy has just
   // finished: the first moment the check can judge it, and the last link of such a chain.

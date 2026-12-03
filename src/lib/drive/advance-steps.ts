@@ -178,37 +178,49 @@ export async function readRuns(run: Run): Promise<RunSummary[] | null> {
 export async function readBack(run: Run, runs: RunSummary[]): Promise<void> {
   const newest = runs.find((r) => r.kind === "daily" && r.complete && r.manifest !== null);
   if (!newest?.manifest) return;
+  let report: Awaited<ReturnType<typeof verifyRun>>;
   try {
     // By its id, not "latest", so verified.json always describes the run that was actually checked.
-    const report = await verifyRun(run.primary, newest.runId, { masterKey: run.masterKey, sampleBlobs: VERIFY_SAMPLE_BLOBS });
-    const files = problemFiles(newest.manifest, report.problems);
-    const record = {
-      verifiedAt: run.now().toISOString(),
-      ok: report.ok,
-      keyChecked: report.keyChecked,
-      checked: report.checked,
-      problemCount: report.problems.length,
-      files,
-    };
-    await run.primary.upload(newest.folderId, VERIFIED_FILE, Buffer.from(`${JSON.stringify(record, null, 2)}\n`, "utf8"), { mimeType: "application/json" });
-
-    if (!report.ok) {
-      const n = report.problems.length;
-      const lines = [`${n} problem${n === 1 ? "" : "s"} in the latest backup.`];
-      if (files.length > 0) lines.push(`Files affected: ${files.slice(0, MAX_FILES_IN_ALERT).join(", ")}.`);
-      lines.push("Run the check from the Backups page or the command line for details.");
-      await run.alert({ title: "The backup check found a problem", lines });
-    }
-    if (run.masterKey && !report.keyChecked) {
-      await run.alert({
-        title: "The backup check was only partial",
-        lines: ["The newest backup was checked by file size and checksum only, not opened with BACKUP_ENCRYPTION_KEY, so its contents were not tested."],
-      });
-    }
+    report = await verifyRun(run.primary, newest.runId, { masterKey: run.masterKey, sampleBlobs: VERIFY_SAMPLE_BLOBS });
   } catch {
     await run.alert({
       title: "The backup check could not run",
       lines: ["The newest backup could not be read back and tested. The Vercel function logs for /api/cron/backup-to-drive may say why."],
+    });
+    return;
+  }
+  const files = problemFiles(newest.manifest, report.problems);
+
+  // The findings go out BEFORE the record is written: a failing upload must never swallow them.
+  if (!report.ok) {
+    const n = report.problems.length;
+    const lines = [`${n} problem${n === 1 ? "" : "s"} in the latest backup.`];
+    if (files.length > 0) lines.push(`Files affected: ${files.slice(0, MAX_FILES_IN_ALERT).join(", ")}.`);
+    lines.push("Run the check from the Backups page or the command line for details.");
+    await run.alert({ title: "The backup check found a problem", lines });
+  }
+  if (run.masterKey && !report.keyChecked) {
+    await run.alert({
+      title: "The backup check was only partial",
+      lines: ["The newest backup was checked by file size and checksum only, not opened with BACKUP_ENCRYPTION_KEY, so its contents were not tested."],
+    });
+  }
+
+  const record = {
+    verifiedAt: run.now().toISOString(),
+    ok: report.ok,
+    keyChecked: report.keyChecked,
+    checked: report.checked,
+    problemCount: report.problems.length,
+    files,
+  };
+  try {
+    await run.primary.upload(newest.folderId, VERIFIED_FILE, Buffer.from(`${JSON.stringify(record, null, 2)}\n`, "utf8"), { mimeType: "application/json" });
+  } catch {
+    // The check ran; only its record is missing. Say so honestly, not "could not run".
+    await run.alert({
+      title: "The backup check result could not be saved",
+      lines: ["The newest backup was checked, but the result could not be written into its folder, so the Backups page will not show it."],
     });
   }
 }

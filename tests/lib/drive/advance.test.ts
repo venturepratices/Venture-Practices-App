@@ -928,6 +928,91 @@ describe("advanceBackup: the read-back check (the 09:30 pass)", () => {
   });
 });
 
+describe("advanceBackup: the read-back has a time gate (I4)", () => {
+  /** Makes the main vault's cleanup take `ms` of the minute (it runs just before the read-back). */
+  function slowCleanup(clock: { t: number }, ms: number): void {
+    m.applyRetention.mockImplementation(async (store: DriveStore) => {
+      m.calls.push(`retention:${nameOf.get(store)}`);
+      if (nameOf.get(store) === "first") clock.t += ms;
+      return quietRetention;
+    });
+  }
+
+  it("puts the read-back off to a tidy link when under 8 seconds are left, instead of running into the 60 second kill", async () => {
+    const { deps, first, clock } = rig();
+    await seedRun(first, RUN);
+    slowCleanup(clock, 48_000);
+    const result = asResult(await advanceBackup({ chain: 0, verify: true }, deps));
+    expect(m.verifyRun).not.toHaveBeenCalled();
+    expect(m.calls).not.toContain("upload:verified.json");
+    expect(result.tidyDeferred).toBe(true);
+  });
+
+  it("still asks for the tidy link when the second vault is mid-way, or the read-back would never happen that day", async () => {
+    // With the second vault unfinished, a deferred health check deliberately does NOT ask for a tidy
+    // link (a plain link follows anyway). The put-off read-back has no such plain link to ride on,
+    // since only a tidy link verifies, so it must ask for one by itself.
+    const { deps, first, clock } = rig({ mirror: true });
+    await seedRun(first, RUN);
+    slowCleanup(clock, 48_000);
+    const result = asResult(await advanceBackup({ chain: 0, verify: true }, deps));
+    expect(result.mirror?.status).toBe("in-progress");
+    expect(m.verifyRun).not.toHaveBeenCalled();
+    expect(result.tidyDeferred).toBe(true);
+  });
+
+  it("still reads back with exactly 8 seconds left", async () => {
+    const { deps, first, clock } = rig();
+    await seedRun(first, RUN);
+    slowCleanup(clock, 47_000);
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(m.verifyRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("across the two links the read-back runs exactly once: not on the slow link, on the tidy link", async () => {
+    const { deps, first, clock } = rig();
+    await seedRun(first, RUN);
+    slowCleanup(clock, 48_000);
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(m.verifyRun).not.toHaveBeenCalled();
+
+    m.applyRetention.mockImplementation(async () => quietRetention);
+    m.runBackupTick.mockResolvedValue(tickResult({ uploaded: 0 }));
+    const tidyLink = asResult(await advanceBackup({ chain: 1, verify: true, runId: RUN, tidy: true }, deps));
+    expect(m.verifyRun).toHaveBeenCalledTimes(1);
+    expect(tidyLink.tidyDeferred).toBe(false);
+  });
+
+  it("does not ask for a read-back on a link that was not asked to verify, however slow", async () => {
+    const { deps, first, clock } = rig();
+    await seedRun(first, RUN);
+    slowCleanup(clock, 30_000);
+    const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(m.verifyRun).not.toHaveBeenCalled();
+    expect(result.tidyDeferred).toBe(false);
+  });
+});
+
+describe("advanceBackup: a lost verified.json does not hide the check's findings", () => {
+  it("alerts about the problems first, and a failing upload of verified.json is its own alert, never 'could not run'", async () => {
+    const { deps, first, alerts } = rig();
+    await seedRun(first, RUN);
+    m.verifyRun.mockImplementation(async () => {
+      first.failNth("upload", 1, new Error("SECRET-UPLOAD-FAILURE")); // the next upload is verified.json
+      return { ok: false, keyChecked: true, checked: 9, problems: ["manifest.json is missing"] };
+    });
+    const result = asResult(await advanceBackup({ chain: 0, verify: true }, deps));
+    expect(result.status).toBe("complete");
+    const titles = alerts.map((a) => a.title);
+    expect(titles).toContain("The backup check found a problem");
+    expect(titles).not.toContain("The backup check could not run");
+    expect(titles).toContain("The backup check result could not be saved");
+    expect(titles.indexOf("The backup check found a problem")).toBeLessThan(titles.indexOf("The backup check result could not be saved"));
+    expect(JSON.stringify(alerts)).not.toContain("SECRET-UPLOAD-FAILURE");
+    expect(alerts.find((a) => a.title === "The backup check found a problem")!.lines.join(" ")).toContain("manifest.json");
+  });
+});
+
 describe("advanceBackup: failures", () => {
   it("alerts once with fixed text and rethrows the original error", async () => {
     const { deps, alerts } = rig();
