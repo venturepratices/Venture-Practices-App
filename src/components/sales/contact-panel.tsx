@@ -48,6 +48,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Sheet, SheetClose, SheetContent } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ContactActionsMenu } from "@/components/sales/contact-actions-menu";
 import { OrganizationDetails, PersonDetails } from "@/components/sales/contact-details";
 import { DealHistory, type HistoryState } from "@/components/sales/deal-history";
 import { PANEL_BODY } from "@/components/sales/deal-panel";
@@ -340,7 +341,15 @@ export function ContactPanelBody({
 
   return (
     <>
-      <ContactPanelHeader data={data} onClose={onClose} />
+      <ContactPanelHeader
+        data={data}
+        onClose={onClose}
+        // Archived: the contact is now unavailable, so the panel closes and the page behind refreshes.
+        onArchived={() => {
+          refreshAfterWrite(router);
+          onClose();
+        }}
+      />
       <div className={PANEL_BODY}>
         {data.redirectedFrom ? (
           <div role="status" className="flex items-start gap-2 rounded-[9px] bg-accent px-3 py-[9px] text-[13px] text-accent-foreground">
@@ -400,25 +409,38 @@ export function ContactPanelBody({
 
 // --- Header ---
 
-function ContactPanelHeader({ data, onClose }: { data: ContactPanelData; onClose: () => void }) {
+function ContactPanelHeader({
+  data,
+  onClose,
+  onArchived,
+}: {
+  data: ContactPanelData;
+  onClose: () => void;
+  onArchived: () => void;
+}) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const name = data.kind === "person" ? data.person.name : data.organization.name;
+  const contactId = data.kind === "person" ? data.person.id : data.organization.id;
 
   return (
     <header className="flex-none border-b px-4 pt-3 pb-3 sm:px-[18px] sm:pt-3.5">
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <p className="m-0 truncate">Contacts</p>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={onClose}
-          aria-label="Close (Esc)"
-          title="Close (Esc)"
-          className="-mr-1.5 ml-auto size-[30px] shrink-0 pointer-coarse:size-10"
-        >
-          <X aria-hidden="true" />
-        </Button>
+        <div className="-mr-1.5 ml-auto flex shrink-0 items-center gap-1.5">
+          {/* The owner or an admin (the server's `canEdit`) may archive. */}
+          {data.canEdit ? <ContactActionsMenu kind={data.kind} contactId={contactId} name={name} onArchived={onArchived} /> : null}
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onClose}
+            aria-label="Close (Esc)"
+            title="Close (Esc)"
+            className="size-[30px] shrink-0 pointer-coarse:size-10"
+          >
+            <X aria-hidden="true" />
+          </Button>
+        </div>
       </div>
 
       <p className="m-0 mt-1.5 truncate text-[19px] leading-snug font-semibold text-foreground">{name}</p>
