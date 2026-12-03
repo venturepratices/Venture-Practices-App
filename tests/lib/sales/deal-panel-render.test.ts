@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ComposerHandle } from "@/components/sales/activity-composer";
 import type { DealPanelData, PanelFile } from "@/lib/sales/deal-panel";
-import type { HistoryState } from "@/components/sales/deal-history";
 import { DEAL_PANEL_ATTRIBUTE, topModalSurface } from "@/lib/sales/shortcuts";
 
 // The deal panel's window carries DEAL_PANEL_ATTRIBUTE (F1): the shortcuts
@@ -170,7 +169,6 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
 }
 
 const NOW_T24 = new Date("2026-11-05T15:00:00.000Z");
-const readyHistory: HistoryState = { status: "ready", entries: [], hasOlder: false, loadingOlder: false };
 
 function renderContent(data: DealPanelData) {
   const ref = createRef<ComposerHandle>();
@@ -182,12 +180,9 @@ function renderContent(data: DealPanelData) {
       createElement(DealPanelContent, {
         data,
         now: NOW_T24,
-        history: readyHistory,
         titleId: "t",
         composerRef: ref,
         onChanged: vi.fn(),
-        onShowOlder: vi.fn(),
-        onRetryHistory: vi.fn(),
       }),
     ),
   );

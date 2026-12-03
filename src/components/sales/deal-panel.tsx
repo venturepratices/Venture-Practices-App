@@ -5,14 +5,12 @@ import { useEffect, useEffectEvent, useId, useRef, useState, useTransition } fro
 import { CircleX, Flag, Lock, SearchX, TriangleAlert, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { getDealPanel, getDealTimeline } from "@/lib/sales/api-client";
-import { appendPage } from "@/lib/sales/board-client";
+import { getDealPanel } from "@/lib/sales/api-client";
 import type { DealPanelData } from "@/lib/sales/deal-panel";
 import { shortName } from "@/lib/sales/format";
 import { DEAL_PANEL_SHEET_CLASS, dealPanelOpen, lostHeadline } from "@/lib/sales/panel-client";
 import { activePanel, changePanelUrl, refreshAfterWrite } from "@/lib/sales/panel-url";
 import { DEAL_PANEL_ATTRIBUTE } from "@/lib/sales/shortcuts";
-import type { TimelineCursor } from "@/lib/sales/timeline";
 import { cn, endOfDay, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -22,10 +20,10 @@ import { ActivityComposer, type ComposerHandle } from "@/components/sales/activi
 import { DealDetails } from "@/components/sales/deal-details";
 import { DealFiles } from "@/components/sales/deal-files";
 import { DealNotes } from "@/components/sales/deal-notes";
-import { DealHistory,type HistoryState } from "@/components/sales/deal-history";
 import { GmailThreadsSection } from "@/components/sales/gmail-threads-section";
 import { DealPanelHeader, PanelCloseButton } from "@/components/sales/deal-panel-header";
 import { NextSteps } from "@/components/sales/next-steps";
+import { PanelTimeline } from "@/components/sales/timeline/panel-timeline";
 import { useActivityDone } from "@/components/sales/use-activity-done";
 import { useDealMoves, type MovableDeal } from "@/components/sales/use-deal-moves";
 
@@ -107,9 +105,9 @@ function dealCard(dealId: string | null): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-deal-id="${CSS.escape(dealId)}"]`);
 }
 
-/** The deal and the first page of its history, asked for together. */
+/** The deal; its history loads inside PanelTimeline. */
 function fetchDeal(dealId: string) {
-  return Promise.all([getDealPanel(dealId), getDealTimeline(dealId, null)]);
+  return getDealPanel(dealId);
 }
 
 type Loaded = Awaited<ReturnType<typeof fetchDeal>>;
@@ -126,8 +124,6 @@ export const PANEL_BODY = "relative flex min-h-0 flex-1 flex-col gap-3.5 overflo
 function DealPanelBody({ dealId, titleId, startInComposer }: { dealId: string; titleId: string; startInComposer: boolean }) {
   const router = useRouter();
   const [load, setLoad] = useState<PanelLoad>({ kind: "loading" });
-  const [history, setHistory] = useState<HistoryState>({ status: "loading" });
-  const [cursor, setCursor] = useState<TimelineCursor | null>(null);
   // Each load takes a ticket; only the newest one's answer is shown.
   const latestLoad = useRef(0);
   const hasData = useRef(false);
@@ -137,11 +133,11 @@ function DealPanelBody({ dealId, titleId, startInComposer }: { dealId: string; t
 
   async function reload() {
     const ticket = ++latestLoad.current;
-    const [panel, timeline] = await fetchDeal(dealId);
-    showLoaded(ticket, panel, timeline);
+    const panel = await fetchDeal(dealId);
+    showLoaded(ticket, panel);
   }
 
-  function showLoaded(ticket: number, panel: Loaded[0], timeline: Loaded[1]) {
+  function showLoaded(ticket: number, panel: Loaded) {
     if (ticket !== latestLoad.current) return;
 
     if (panel.ok) {
@@ -159,15 +155,9 @@ function DealPanelBody({ dealId, titleId, startInComposer }: { dealId: string; t
       return;
     }
 
-    if (timeline.ok) {
-      setHistory({ status: "ready", entries: timeline.data.entries, hasOlder: timeline.data.nextCursor !== null, loadingOlder: false });
-      setCursor(timeline.data.nextCursor);
-    } else {
-      setHistory({ status: "error", message: timeline.error });
-    }
   }
 
-  const onLoaded = useEffectEvent((ticket: number, [panel, timeline]: Loaded) => showLoaded(ticket, panel, timeline));
+  const onLoaded = useEffectEvent((ticket: number, panel: Loaded) => showLoaded(ticket, panel));
   useEffect(() => {
     const ticket = ++latestLoad.current;
     void fetchDeal(dealId).then((loaded) => onLoaded(ticket, loaded));
@@ -187,34 +177,8 @@ function DealPanelBody({ dealId, titleId, startInComposer }: { dealId: string; t
     refreshAfterWrite(router);
   }
 
-  async function showOlder() {
-    if (history.status !== "ready" || !cursor || history.loadingOlder) return;
-    const ticket = latestLoad.current;
-    setHistory({ ...history, loadingOlder: true });
-    const result = await getDealTimeline(dealId, cursor);
-    // A reload since then started the history again from the top.
-    if (ticket !== latestLoad.current) return;
-    if (!result.ok) {
-      toast.error(result.error);
-      setHistory((current) => (current.status === "ready" ? { ...current, loadingOlder: false } : current));
-      return;
-    }
-    setHistory((current) =>
-      current.status === "ready"
-        ? {
-            status: "ready",
-            entries: appendPage(current.entries, result.data.entries),
-            hasOlder: result.data.nextCursor !== null,
-            loadingOlder: false,
-          }
-        : current,
-    );
-    setCursor(result.data.nextCursor);
-  }
-
   function retry() {
     setLoad({ kind: "loading" });
-    setHistory({ status: "loading" });
     void reload();
   }
 
@@ -261,15 +225,9 @@ function DealPanelBody({ dealId, titleId, startInComposer }: { dealId: string; t
     <DealPanelContent
       data={load.data}
       now={load.now}
-      history={history}
       titleId={titleId}
       composerRef={composerRef}
       onChanged={changed}
-      onShowOlder={() => void showOlder()}
-      onRetryHistory={() => {
-        setHistory({ status: "loading" });
-        void reload();
-      }}
     />
   );
 }
@@ -285,24 +243,16 @@ function DealPanelBody({ dealId, titleId, startInComposer }: { dealId: string; t
 export function DealPanelContent({
   data,
   now,
-  history,
   titleId,
   composerRef,
   onChanged,
-  onShowOlder,
-  onRetryHistory,
 }: {
   data: DealPanelData;
   now: Date;
-  history: HistoryState;
   titleId: string;
   composerRef: React.RefObject<ComposerHandle | null>;
   /** After a change is saved: reload the panel and refresh the page behind. */
   onChanged: () => void;
-  /** Loads the next older page of History. */
-  onShowOlder: () => void;
-  /** After a History load failed: try again. */
-  onRetryHistory: () => void;
 }) {
   const { deal, canEdit } = data;
   const stage = data.stages.find((option) => option.id === deal.stageId) ?? null;
@@ -387,13 +337,7 @@ export function DealPanelContent({
           personName={deal.person?.name ?? null}
         />
 
-        <DealHistory
-          history={history}
-          now={now}
-          onShowOlder={onShowOlder}
-          onRetry={onRetryHistory}
-          onSaved={onChanged}
-        />
+        <PanelTimeline target={{ kind: "deal", id: deal.id }} refreshKey={data} />
       </div>
 
       {/* Inside the panel, so these stack on top of it as nested dialogs. */}

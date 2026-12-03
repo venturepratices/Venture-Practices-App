@@ -6,16 +6,14 @@ import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, useTransit
 import { Archive, ArrowRightLeft, Building2, Check, Lock, SearchX, TriangleAlert, User, X } from "lucide-react";
 import { toast } from "sonner";
 
-import { getLeadPanel, getLeadTimeline, setLeadArchivedRequest, updateLeadRequest, type ApiResult } from "@/lib/sales/api-client";
-import { appendPage } from "@/lib/sales/board-client";
+import { getLeadPanel, setLeadArchivedRequest, updateLeadRequest, type ApiResult } from "@/lib/sales/api-client";
 import { TITLE_MAX } from "@/lib/sales/constants";
-import { leadCameIn, leadNotice, leadReadOnlyLine, lockNotes, type LeadNotice } from "@/lib/sales/convert-client";
+import { leadCameIn, leadNotice, leadReadOnlyLine, type LeadNotice } from "@/lib/sales/convert-client";
 import { endSentence, shortName } from "@/lib/sales/format";
 import type { LeadPanelData } from "@/lib/sales/lead-panel";
 import { bulkToast, isOldLead, leadAgeDays } from "@/lib/sales/leads-client";
 import { DEAL_PANEL_SHEET_CLASS } from "@/lib/sales/panel-client";
 import { activePanel, changePanelUrl, panelHref, refreshAfterWrite } from "@/lib/sales/panel-url";
-import type { TimelineCursor, TimelinePage } from "@/lib/sales/timeline";
 import { cn } from "@/lib/utils";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -24,13 +22,13 @@ import { Sheet, SheetClose, SheetContent } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ActivityComposer, type ComposerHandle } from "@/components/sales/activity-composer";
 import { ConvertDialog, type ConvertLead, type ConvertResult } from "@/components/sales/convert-dialog";
-import { DealHistory, type HistoryState } from "@/components/sales/deal-history";
 import { PanelCloseButton } from "@/components/sales/deal-panel-header";
 import { NoticeBar, PANEL_BODY } from "@/components/sales/deal-panel";
 import { GmailThreadsSection } from "@/components/sales/gmail-threads-section";
 import { LeadDetails } from "@/components/sales/lead-details";
 import { NextSteps } from "@/components/sales/next-steps";
 import { OwnerAvatar } from "@/components/sales/sales-pills";
+import { PanelTimeline } from "@/components/sales/timeline/panel-timeline";
 import { useActivityDone } from "@/components/sales/use-activity-done";
 
 // The slide-in lead panel (Mockup v2 `#s=lead-open`, Decision 9), mounted once
@@ -243,55 +241,6 @@ export function LeadPanelBody({
   const [restoring, setRestoring] = useState(false);
   const done = useActivityDone(onChanged);
 
-  const [history, setHistory] = useState<HistoryState>({ status: "loading" });
-  const [cursor, setCursor] = useState<TimelineCursor | null>(null);
-  const latestHistory = useRef(0);
-
-  function showHistory(ticket: number, result: ApiResult<TimelinePage>) {
-    if (ticket !== latestHistory.current) return;
-    if (result.ok) {
-      setHistory({ status: "ready", entries: result.data.entries, hasOlder: result.data.nextCursor !== null, loadingOlder: false });
-      setCursor(result.data.nextCursor);
-    } else {
-      setHistory({ status: "error", message: result.error });
-    }
-  }
-
-  function loadHistory() {
-    const ticket = ++latestHistory.current;
-    void getLeadTimeline(lead.id, null).then((result) => showHistory(ticket, result));
-  }
-
-  const onHistory = useEffectEvent((ticket: number, result: ApiResult<TimelinePage>) => showHistory(ticket, result));
-  // Each load of the lead (a new `data`) brings its history again from the top; what shows stays until it lands.
-  useEffect(() => {
-    const ticket = ++latestHistory.current;
-    void getLeadTimeline(data.lead.id, null).then((result) => onHistory(ticket, result));
-  }, [data]);
-
-  async function showOlder() {
-    if (history.status !== "ready" || !cursor || history.loadingOlder) return;
-    const ticket = latestHistory.current;
-    setHistory({ ...history, loadingOlder: true });
-    const result = await getLeadTimeline(lead.id, cursor);
-    if (ticket !== latestHistory.current) return;
-    if (!result.ok) {
-      toast.error(result.error);
-      setHistory((current) => (current.status === "ready" ? { ...current, loadingOlder: false } : current));
-      return;
-    }
-    setHistory((current) =>
-      current.status === "ready"
-        ? { status: "ready", entries: appendPage(current.entries, result.data.entries), hasOlder: result.data.nextCursor !== null, loadingOlder: false }
-        : current,
-    );
-    setCursor(result.data.nextCursor);
-  }
-
-  // A converted or archived lead's notes can no longer be edited (Task 6), so they offer no Edit.
-  const shownHistory: HistoryState =
-    history.status === "ready" ? { ...history, entries: lockNotes(history.entries, lead.status) } : history;
-
   async function restore() {
     if (restoring) return;
     setRestoring(true);
@@ -377,16 +326,7 @@ export function LeadPanelBody({
           personName={lead.person?.name ?? null}
         />
 
-        <DealHistory
-          history={shownHistory}
-          now={now}
-          onShowOlder={() => void showOlder()}
-          onRetry={() => {
-            setHistory({ status: "loading" });
-            loadHistory();
-          }}
-          onSaved={onChanged}
-        />
+        <PanelTimeline target={{ kind: "lead", id: lead.id }} refreshKey={data} />
       </div>
 
       {/* Inside the panel, so these stack on top of it as nested dialogs. */}
