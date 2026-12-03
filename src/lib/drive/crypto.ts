@@ -118,6 +118,11 @@ export function aadBlobProgress(runId: string): string {
   return `blobs-progress:${runId}`;
 }
 
+/** The AAD of a locked pool file's sealed plaintext sha256 (its `sha256Box` property), bound to that file's name. */
+export function aadPoolSha(store: "main" | "assets", driveFileName: string): string {
+  return `pool-sha:${store}/${driveFileName}`;
+}
+
 /** The AAD of one file in the shared blob pool (`blobs/<store>/<driveFileName>`). */
 export function aadPoolFile(store: "main" | "assets", driveFileName: string): string {
   return `pool:${store}/${driveFileName}`;

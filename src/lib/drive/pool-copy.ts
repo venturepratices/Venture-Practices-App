@@ -7,7 +7,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import { BlobListError } from "./blob-source";
-import { aadPoolFile, createEncryptStream } from "./crypto";
+import { aadPoolFile, aadPoolSha, createEncryptStream, decryptBuffer, encryptBuffer } from "./crypto";
 import { DriveAccessError, HINT_CONTRIBUTOR, HINT_SHARED_DRIVE } from "./errors";
 import { BLOBS_FOLDER, poolFileName, sha256Hex } from "./format";
 import type { BlobIndexEntry, BlobItem, BlobSource, DriveEntry, DriveStore } from "./types";
@@ -92,42 +92,88 @@ const NAME_TRIES = 4;
  * etag and a counter, in the same `.e<16 hex>` shape. Returns the current file to reuse,
  * a free name to copy to, or null when every name is taken.
  */
-function placeInPool(item: BlobItem, chosen: string, pool: Pool, keyed: boolean): { name: string; found?: DriveEntry } | null {
+function placeInPool(item: BlobItem, chosen: string, pool: Pool, dataKey: Buffer | null): { name: string; found?: DriveEntry; sha?: string } | null {
   for (let n = 1; n <= NAME_TRIES; n++) {
     const name = n === 1 ? chosen : `${chosen}.e${sha256Hex(n === 2 ? item.etag : `${item.etag}#${n}`).slice(0, 16)}`;
     const found = pool.files.get(`${item.store}/${name}`);
     if (!found) return { name };
-    if (isCurrent(found, item, keyed)) return { name, found };
+    const sha = currentSha(found, item, dataKey);
+    if (sha !== null) return { name, found, sha };
   }
   return null;
 }
 
 /**
- * Present: same size, same etag (or its hash), a plaintext hash on record, locked exactly
- * when this run is, and holding the bytes that were sent: the md5 recorded at copy time
- * equals the md5 Drive reports now (a store that reports none is judged by size alone).
- * A copy that failed its checksum check therefore never counts as present.
+ * The plaintext sha256 of a pool file that is present and can be reused, or null. Present:
+ * same size, the same etag on record, locked exactly when this run is, and holding the bytes
+ * that were sent (the md5 recorded at copy time equals the md5 Drive reports now; a store
+ * that reports none is judged by size alone), so a copy that failed its checksum never counts.
+ *
+ * Properties are readable by anyone who can open the vault, so a LOCKED pool file keeps no
+ * plaintext fingerprint there: its `etag` and `sha256` properties are keyed hashes (see
+ * keyedProp), and the plaintext sha256 is sealed with the data key in `sha256Box` (bound to
+ * the file's own name). Reuse opens the box and checks it against the keyed `sha256`.
  */
-function isCurrent(found: DriveEntry, item: BlobItem, keyed: boolean): boolean {
+function currentSha(found: DriveEntry, item: Pick<BlobItem, "store" | "size" | "etag">, dataKey: Buffer | null): string | null {
   const props = found.appProperties;
   const locked = Boolean(props.nonce && props.tag);
   const intact = /^[0-9a-f]{32}$/.test(props.md5 ?? "") && (found.md5 === null || found.md5 === props.md5);
-  return found.size === item.size && props.etag === etagProperty(item.etag) && /^[0-9a-f]{64}$/.test(props.sha256 ?? "") && locked === keyed && intact;
+  if (found.size !== item.size || !intact || locked !== (dataKey !== null)) return null;
+  if (!dataKey) return props.etag === etagProperty(item.etag) && /^[0-9a-f]{64}$/.test(props.sha256 ?? "") ? props.sha256 : null;
+  if (props.etag !== keyedProp(dataKey, "etag", item.etag)) return null;
+  const sha = openSha(dataKey, item.store, found.name, props.sha256Box);
+  return sha !== null && keyedProp(dataKey, "sha256", sha) === props.sha256 ? sha : null;
 }
 
-/** Drive limits an appProperty to 124 bytes with its key, so a long etag is stored as its sha256. */
+/** Drive limits an appProperty to 124 bytes with its key, so a long etag is stored as its sha256 (unkeyed runs). */
 function etagProperty(etag: string): string {
   return Buffer.byteLength(etag) > 100 ? sha256Hex(etag) : etag;
 }
 
-function indexEntry(item: BlobItem, driveFileName: string, driveFileId: string, props: Record<string, string>): BlobIndexEntry {
+/** A keyed fingerprint for a locked pool file's properties: 64 hex, the same for the same value and key, meaningless without the key. */
+function keyedProp(dataKey: Buffer, label: "etag" | "sha256", value: string): string {
+  return createHmac("sha256", nameKey(dataKey)).update(`pool-prop:${label}:v1\n${value}`, "utf8").digest("hex");
+}
+
+/** The plaintext sha256 sealed with the data key, bound to this pool file: `<nonce>.<ciphertext>.<tag>` (base64, 86 characters). */
+function sealSha(dataKey: Buffer, store: BlobItem["store"], name: string, sha: string): string {
+  const sealed = encryptBuffer(dataKey, Buffer.from(sha, "hex"), aadPoolSha(store, name));
+  return `${sealed.crypt.nonce}.${sealed.data.toString("base64")}.${sealed.crypt.tag}`;
+}
+
+/** The sha256 sealed by sealSha, or null when the box is missing, damaged, from another file or another key. */
+function openSha(dataKey: Buffer, store: BlobItem["store"], name: string, box: string | undefined): string | null {
+  const [nonce, data, tag] = (box ?? "").split(".");
+  if (!nonce || !data || !tag) return null;
+  try {
+    const sha = decryptBuffer(dataKey, Buffer.from(data, "base64"), { nonce, tag }, aadPoolSha(store, name));
+    return sha.length === 32 ? sha.toString("hex") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A pool file's appProperties: plain fingerprints for an unkeyed run; keyed ones, the sealed sha256, the nonce and the tag for a locked one. */
+function poolProperties(item: BlobItem, name: string, dataKey: Buffer | null, sha: string, md5: string, crypt: { nonce: string; tag: string } | undefined): Record<string, string> {
+  if (!dataKey || !crypt) return { sha256: sha, etag: etagProperty(item.etag), md5 };
+  return {
+    sha256: keyedProp(dataKey, "sha256", sha),
+    etag: keyedProp(dataKey, "etag", item.etag),
+    md5,
+    nonce: crypt.nonce,
+    tag: crypt.tag,
+    sha256Box: sealSha(dataKey, item.store, name, sha),
+  };
+}
+
+function indexEntry(item: BlobItem, driveFileName: string, driveFileId: string, props: Record<string, string>, sha: string): BlobIndexEntry {
   return {
     store: item.store,
     pathname: item.pathname,
     size: item.size,
     etag: item.etag,
     uploadedAt: item.uploadedAt,
-    sha256: props.sha256,
+    sha256: sha,
     driveFileId,
     driveFileName,
     ...(props.nonce && props.tag && { crypt: { nonce: props.nonce, tag: props.tag } }),
@@ -211,11 +257,11 @@ export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Tim
   const entries: BlobIndexEntry[] = [];
   const skipped: Skipped[] = [...listed.skipped];
   const missing: Candidate[] = [];
-  const keyed = ctx.dataKey !== null;
 
   for (const entry of earlier.filter((e) => listed.failedStores.includes(e.store))) {
     const found = pool.files.get(`${entry.store}/${entry.driveFileName}`);
-    if (found && isCurrent(found, entry, keyed)) entries.push(indexEntry(entry, entry.driveFileName, found.id, found.appProperties));
+    const sha = found ? currentSha(found, entry, ctx.dataKey) : null;
+    if (found && sha !== null) entries.push(indexEntry(entry, entry.driveFileName, found.id, found.appProperties, sha));
   }
 
   for (const item of listed.items) {
@@ -230,9 +276,9 @@ export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Tim
       skipped.push({ pathname: item.pathname, reason: `larger than the ${MAX_BLOB_BYTES / MB} MB limit (${Math.ceil(item.size / MB)} MB), not copied` });
       continue;
     }
-    const place = placeInPool(item, chosen, pool, keyed);
+    const place = placeInPool(item, chosen, pool, ctx.dataKey);
     if (!place) skipped.push({ pathname: item.pathname, reason: "every pool name it could use holds another or a damaged copy, which is never overwritten" });
-    else if (place.found) entries.push(indexEntry(item, place.name, place.found.id, place.found.appProperties));
+    else if (place.found && place.sha) entries.push(indexEntry(item, place.name, place.found.id, place.found.appProperties, place.sha));
     else {
       missing.push({ item, name: place.name });
       // Reserve the name: another blob of this tick whose name collides (a/b and a__b with the same etag start) must pick another.
@@ -413,7 +459,8 @@ async function copyOnce(ctx: PoolCtx, blobs: BlobSource, pool: Pool, { item, nam
     const crypt = encrypt?.crypt();
     const md5 = stored.digest();
     // md5 is of the stored bytes (ciphertext when locked), so a later tick can tell a good copy from a damaged one.
-    const appProperties = { sha256: plain.digest(), etag: etagProperty(item.etag), md5, ...(crypt && { nonce: crypt.nonce, tag: crypt.tag }) };
+    const sha = plain.digest();
+    const appProperties = poolProperties(item, name, ctx.dataKey, sha, md5, crypt);
     const body = createReadStream(file);
     body.on("error", () => undefined); // a stream nobody reads (a hung upload) must not crash on the destroy below; real readers still get the error
     signal.addEventListener("abort", () => body.destroy(new Error("The copy took too long")), { once: true });
@@ -431,7 +478,7 @@ async function copyOnce(ctx: PoolCtx, blobs: BlobSource, pool: Pool, { item, nam
     if (!storedIntact(entry, item.size, md5)) throw new CopyFailure("was not stored correctly in Google Drive", true);
 
     ctx.uploaded += 1;
-    return indexEntry(item, name, entry.id, appProperties);
+    return indexEntry(item, name, entry.id, appProperties, sha);
   } finally {
     // Best effort: a folder that will not go (Windows holding a handle) is swept by the next tick.
     await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);

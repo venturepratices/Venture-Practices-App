@@ -900,7 +900,7 @@ describe("runBackupTick: encryption", () => {
     }
   });
 
-  it("keeps the nonce, tag and plaintext hash in the pool file's properties, each short enough for Drive", async () => {
+  it("keeps the nonce, tag and keyed (not plaintext) fingerprints in a locked pool file's properties, each short enough for Drive", async () => {
     const masterKey = randomBytes(32);
     const blobs = new FakeBlobSource();
     const pdf = blobs.add("sales-files/a.pdf", "payload bytes");
@@ -911,11 +911,75 @@ describe("runBackupTick: encryption", () => {
     const dataKey = openVaultKey(masterKey, manifestOf(store, RUN1).encryption as EncryptionInfo);
     expect(file.name).toBe(poolStoredName(pdf, dataKey));
     expect(file.name.endsWith(".enc")).toBe(true);
-    expect(Object.keys(file.appProperties).sort()).toEqual(["etag", "md5", "nonce", "sha256", "tag"]);
+    expect(Object.keys(file.appProperties).sort()).toEqual(["etag", "md5", "nonce", "sha256", "sha256Box", "tag"]);
     expect(file.appProperties.md5).toBe(file.md5);
-    expect(file.appProperties.sha256).toBe(sha256Hex("payload bytes"));
-    expect(file.appProperties.etag).toBe(pdf.etag);
+    // No plaintext fingerprint: neither the plaintext sha256 nor the Vercel etag (nor its hash) appears in any property.
+    const plainSha = sha256Hex("payload bytes");
+    const rawEtag = pdf.etag.replace(/"/g, "");
+    for (const value of Object.values(file.appProperties)) {
+      expect(value).not.toContain(plainSha);
+      expect(value).not.toContain(rawEtag);
+      expect(value).not.toContain(sha256Hex(pdf.etag));
+    }
+    expect(file.appProperties.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(file.appProperties.etag).toMatch(/^[0-9a-f]{64}$/);
     for (const [key, value] of Object.entries(file.appProperties)) expect(Buffer.byteLength(key) + Buffer.byteLength(value)).toBeLessThan(124);
+    // The true plaintext sha256 lives in the locked blob index.
+    const manifest = manifestOf(store, RUN1);
+    const index = gunzipJson<BlobIndexEntry[]>(decryptBuffer(dataKey, read(store, `daily/${RUN1}/blobs-index.json.gz`), manifest.blobs.index!.crypt!, aadBlobIndex(RUN1)));
+    expect(index[0].sha256).toBe(plainSha);
+  });
+
+  it("gives the same file different property values in vaults with different keys (no cross-vault test)", async () => {
+    const values = [];
+    for (let i = 0; i < 2; i++) {
+      const blobs = new FakeBlobSource();
+      blobs.add("sales-files/a.pdf", "payload bytes");
+      const { store, deps } = setup({ blobs, masterKey: randomBytes(32) });
+      await runBackupTick(deps);
+      const [file] = await poolEntries(store, "main");
+      values.push([file.appProperties.sha256, file.appProperties.etag]);
+    }
+    expect(values[0][0]).not.toBe(values[1][0]);
+    expect(values[0][1]).not.toBe(values[1][1]);
+  });
+
+  it("reuses a locked pool file the next day by its keyed values, with the true sha256 in the new index", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "payload bytes");
+    const { store, deps, clock } = setup({ blobs, masterKey });
+    await runBackupTick(deps);
+    clock.now = DAY2;
+    await runBackupTick(deps);
+
+    expect(blobs.opened.get("sales-files/a.pdf")).toBe(1);
+    const manifest = manifestOf(store, RUN2);
+    const dataKey = openVaultKey(masterKey, manifest.encryption as EncryptionInfo);
+    const index = gunzipJson<BlobIndexEntry[]>(decryptBuffer(dataKey, read(store, `daily/${RUN2}/blobs-index.json.gz`), manifest.blobs.index!.crypt!, aadBlobIndex(RUN2)));
+    expect(index[0].sha256).toBe(sha256Hex("payload bytes"));
+    expect((await verifyRun(store, RUN2, { masterKey, sampleBlobs: 10 })).problems).toEqual([]);
+  });
+
+  it("does not reuse a locked pool file whose sealed sha256 was swapped in from another file", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "payload bytes");
+    blobs.add("sales-files/b.pdf", "other payload");
+    const { store, deps, clock } = setup({ blobs, masterKey });
+    await runBackupTick(deps);
+    const folder = await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main");
+    const [one, two] = await poolEntries(store, "main");
+    await store.upload(folder, one.name, read(store, `blobs/main/${one.name}`), { appProperties: { ...one.appProperties, sha256Box: two.appProperties.sha256Box } });
+
+    clock.now = DAY2;
+    await runBackupTick(deps);
+
+    const manifest = manifestOf(store, RUN2);
+    const dataKey = openVaultKey(masterKey, manifest.encryption as EncryptionInfo);
+    const index = gunzipJson<BlobIndexEntry[]>(decryptBuffer(dataKey, read(store, `daily/${RUN2}/blobs-index.json.gz`), manifest.blobs.index!.crypt!, aadBlobIndex(RUN2)));
+    expect(index.find((e) => e.driveFileName === one.name)).toBeUndefined();
+    expect((await verifyRun(store, RUN2, { masterKey, sampleBlobs: 10 })).problems).toEqual([]);
   });
 
   it("a pool file moved to another name no longer decrypts", async () => {
