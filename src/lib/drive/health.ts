@@ -1,5 +1,6 @@
 import { isRunId, runIdToDate } from "./format";
 import { KEEP_DAILY } from "./retention";
+import { isFutureRunId } from "./runs";
 import type { RunSummary } from "./types";
 
 /**
@@ -26,6 +27,9 @@ export type HealthExtra = {
   mirror?: { configured: boolean; latestCompleteRunId: string | null };
 };
 
+/** What the page and the alert say when a run folder is dated in the future. A fixed sentence: it names nothing. */
+const FUTURE_REASON = "A backup folder is dated in the future. Someone may be tampering with the backup vault; look at it in Drive.";
+
 /** The newest complete backup may be at most this many days old before the vault counts as failing. */
 const STALE_AT_DAYS = 3;
 /** A backup that has not been checked for longer than this many days is a warning. */
@@ -37,18 +41,24 @@ const TIDY_ABOVE = 40;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
+/**
+ * A run folder dated in the future (isFutureRunId) is never a backup: it cannot be the newest one, and it
+ * makes the vault `failing` (someone who can only add folders could plant one to hide a dead backup).
+ * Pass every run listRuns found, the future-dated ones included, so they can be seen.
+ */
 export function assessHealth(runs: RunSummary[], now: Date, extra: HealthExtra = {}): BackupHealth {
+  const failing: string[] = [];
+  const warnings: string[] = [];
+  if (runs.some((r) => isFutureRunId(r.runId, now))) failing.push(FUTURE_REASON);
+
   const complete = runs
-    .filter((r) => r.kind === "daily" && r.complete)
+    .filter((r) => r.kind === "daily" && r.complete && !isFutureRunId(r.runId, now))
     .sort((a, b) => (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0));
   const newest = complete[0];
 
   if (!newest) {
-    return { status: "failing", lastCompleteRunId: null, reasons: ["There is no complete backup yet."] };
+    return { status: "failing", lastCompleteRunId: null, reasons: [...failing, "There is no complete backup yet."] };
   }
-
-  const failing: string[] = [];
-  const warnings: string[] = [];
 
   if (newest.ageDays >= STALE_AT_DAYS) {
     failing.push(
@@ -84,7 +94,7 @@ export function assessHealth(runs: RunSummary[], now: Date, extra: HealthExtra =
 
   if (extra.mirror?.configured) {
     const mirrorRunId = extra.mirror.latestCompleteRunId;
-    if (mirrorRunId === null || !isRunId(mirrorRunId)) {
+    if (mirrorRunId === null || !isRunId(mirrorRunId) || isFutureRunId(mirrorRunId, now)) {
       warnings.push("The second copy of the backups has no complete backup yet.");
     } else {
       const behindDays = Math.round((runIdToDate(newest.runId).getTime() - runIdToDate(mirrorRunId).getTime()) / MS_PER_DAY);

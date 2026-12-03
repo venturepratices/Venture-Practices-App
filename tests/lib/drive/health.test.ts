@@ -227,3 +227,80 @@ describe("assessHealth", () => {
     expect(worst.reasons).toHaveLength(6);
   });
 });
+
+describe("assessHealth: a folder dated in the future", () => {
+  const FUTURE_REASON = "A backup folder is dated in the future. Someone may be tampering with the backup vault; look at it in Drive.";
+  /** A planted fake: a complete looking daily run dated far ahead, so its age clamps to 0. */
+  const fake = (runId = "2099-01-01", overrides: Partial<RunSummary> = {}): RunSummary => ({
+    runId,
+    folderId: `fake-${runId}`,
+    kind: "daily",
+    complete: true,
+    manifest: makeManifest({ runId, encryption: ENCRYPTED }),
+    ageDays: 0,
+    ...overrides,
+  });
+
+  it("is failing, with a fixed sentence that names nothing, even when a fresh real backup exists", () => {
+    const health = assessHealth([fake(), run(0)], NOW, checkedYesterday);
+    expect(health.status).toBe("failing");
+    expect(health.reasons).toEqual([FUTURE_REASON]);
+    expect(health.lastCompleteRunId).toBe(dayId(0));
+    expect(health.reasons.join(" ")).not.toContain("2099");
+  });
+
+  it("never lets a fake count as the newest backup: a dead real backup is still reported, with its own date", () => {
+    const health = assessHealth([fake(), run(5)], NOW, checkedYesterday);
+    expect(health.status).toBe("failing");
+    expect(health.lastCompleteRunId).toBe(dayId(5));
+    expect(health.reasons[0]).toBe(FUTURE_REASON);
+    expect(health.reasons[1]).toContain(`from ${dayId(5)}, 5 days ago`);
+  });
+
+  it("says there is no complete backup when only fakes are complete", () => {
+    const health = assessHealth([fake(), fake("2099-01-02")], NOW, checkedYesterday);
+    expect(health).toEqual({ status: "failing", lastCompleteRunId: null, reasons: [FUTURE_REASON, "There is no complete backup yet."] });
+  });
+
+  it("notices a future monthly copy and an unfinished or unreadable future folder too", () => {
+    const monthly = fake("2099-01", { kind: "monthly" });
+    const unfinishedFuture = fake("2099-03-03", { complete: false, manifest: null });
+    for (const planted of [monthly, unfinishedFuture]) {
+      const health = assessHealth([planted, run(0)], NOW, checkedYesterday);
+      expect(health.status).toBe("failing");
+      expect(health.reasons).toEqual([FUTURE_REASON]);
+    }
+  });
+
+  it("gives the sentence once, however many fakes there are", () => {
+    const health = assessHealth([fake(), fake("2099-01-02"), fake("2099-02", { kind: "monthly" }), run(0)], NOW, checkedYesterday);
+    expect(health.reasons.filter((r) => r === FUTURE_REASON)).toHaveLength(1);
+  });
+
+  it("tolerates a run dated tomorrow, and a month that is the current one", () => {
+    const tomorrow = fake(dayId(-1), { ageDays: 0 });
+    const thisMonth = fake("2026-12", { kind: "monthly" });
+    expect(assessHealth([tomorrow, thisMonth, run(0)], NOW, checkedYesterday)).toEqual({ status: "ok", lastCompleteRunId: dayId(-1), reasons: [] });
+  });
+
+  it("counts a run dated two days ahead and next month as the future", () => {
+    expect(assessHealth([fake(dayId(-2)), run(0)], NOW, checkedYesterday).reasons).toEqual([FUTURE_REASON]);
+    expect(assessHealth([fake("2027-01", { kind: "monthly" }), run(0)], NOW, checkedYesterday).reasons).toEqual([FUTURE_REASON]);
+  });
+
+  it("does not count fakes toward the 40 complete daily runs that mean old ones are not tidied", () => {
+    const real = Array.from({ length: 38 }, (_, i) => run(i));
+    const health = assessHealth([...real, fake("2099-01-01"), fake("2099-01-02"), fake("2099-01-03"), fake("2099-01-04")], NOW, checkedYesterday);
+    expect(health.reasons).toEqual([FUTURE_REASON]);
+  });
+
+  it("does not take a second copy that holds a future run as current", () => {
+    const health = assessHealth([run(0)], NOW, { lastVerifiedAt: checkedYesterday.lastVerifiedAt, mirror: { configured: true, latestCompleteRunId: "2099-01-01" } });
+    expect(health.status).toBe("warning");
+    expect(health.reasons).toEqual(["The second copy of the backups has no complete backup yet."]);
+  });
+
+  it("writes the sentence with no dashes", () => {
+    expect(FUTURE_REASON).not.toMatch(DASHES);
+  });
+});
