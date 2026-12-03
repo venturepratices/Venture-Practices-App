@@ -10,7 +10,7 @@ import {
   monthKey,
   runIdToDate,
 } from "./format";
-import { listRuns, readManifest } from "./runs";
+import { isFutureRunId, listRuns, manifestBelongsToRun, readManifest } from "./runs";
 import type { DriveStore } from "./types";
 
 /**
@@ -46,11 +46,18 @@ const CALLS_AT_ONCE = 6;
 export type RetentionPlanInput = {
   daily: { id: string; complete: boolean; ageDays: number }[];
   monthly: string[];
+  /** The current time in milliseconds. Needed to tell a folder dated in the future from a real one, and to age the monthly copies. */
+  nowMs: number;
   keepDaily?: number;
   keepMonthly?: number;
 };
 
-export type RetentionPlan = { deleteDaily: string[]; deleteMonthly: string[] };
+export type RetentionPlan = {
+  deleteDaily: string[];
+  deleteMonthly: string[];
+  /** Run ids and month ids, newest first, dated in the future (see isFutureRunId). Ignored by the plan: never kept, counted or deleted. */
+  futureRuns: string[];
+};
 
 /**
  * What to delete, newest first. Pure: no store, no clock.
@@ -65,14 +72,30 @@ export type RetentionPlan = { deleteDaily: string[]; deleteMonthly: string[] };
  * - The newest `keepMonthly` (12) monthly copies are kept.
  * - A run id listed twice (two same-name folders in Drive) is one run, complete
  *   if either copy is.
+ * - A run or month dated in the future (isFutureRunId) is ignored: someone who
+ *   can only add folders could plant fake "newest" runs to push the real ones
+ *   out of the keep window. It is never kept, counted, or deleted, and is
+ *   returned in `futureRuns` so the caller can report it.
+ * - Defense in depth: a complete daily run is deleted only when it is past the
+ *   keep count AND at least that many days old, and a monthly copy only when it
+ *   is past the keep count AND its month is at least that many months before the
+ *   current one. A fake that fills a gap in the dates can therefore only make
+ *   real runs live longer, never shorter.
  */
 export function planRetention(input: RetentionPlanInput): RetentionPlan {
+  if (typeof input.nowMs !== "number" || !Number.isFinite(input.nowMs)) throw new RangeError("planRetention needs the current time (nowMs)");
+  const now = new Date(input.nowMs);
   const keepDaily = Math.max(wholeCount(input.keepDaily, KEEP_DAILY), NEWEST_DAILY_FLOOR);
   const keepMonthly = wholeCount(input.keepMonthly, KEEP_MONTHLY);
 
+  const futureRuns = new Set<string>();
   const dailyById = new Map<string, { complete: boolean; ageDays: number }>();
   for (const run of input.daily) {
     if (!isRunId(run.id)) continue;
+    if (isFutureRunId(run.id, now)) {
+      futureRuns.add(run.id);
+      continue;
+    }
     const seen = dailyById.get(run.id);
     dailyById.set(run.id, {
       complete: (seen?.complete ?? false) || run.complete,
@@ -86,11 +109,29 @@ export function planRetention(input: RetentionPlanInput): RetentionPlan {
     if (run.complete) completeIds.push(id);
     else if (run.ageDays > UNFINISHED_GRACE_DAYS) deleteDaily.push(id);
   }
-  deleteDaily.push(...completeIds.sort(newestFirst).slice(keepDaily));
+  deleteDaily.push(
+    ...completeIds
+      .sort(newestFirst)
+      .slice(keepDaily)
+      .filter((id) => (dailyById.get(id)?.ageDays ?? 0) >= keepDaily)
+  );
 
-  const months = [...new Set(input.monthly.filter(isMonthId))].sort(newestFirst);
+  const months: string[] = [];
+  for (const id of new Set(input.monthly.filter(isMonthId))) {
+    if (isFutureRunId(id, now)) futureRuns.add(id);
+    else months.push(id);
+  }
+  const deleteMonthly = months
+    .sort(newestFirst)
+    .slice(keepMonthly)
+    .filter((id) => monthsBefore(id, now) >= keepMonthly);
 
-  return { deleteDaily: deleteDaily.sort(newestFirst), deleteMonthly: months.slice(keepMonthly) };
+  return { deleteDaily: deleteDaily.sort(newestFirst), deleteMonthly, futureRuns: [...futureRuns].sort(newestFirst) };
+}
+
+/** Whole months from the month id to the current UTC month (0 for this month). */
+function monthsBefore(monthId: string, now: Date): number {
+  return now.getUTCFullYear() * 12 + now.getUTCMonth() - (Number(monthId.slice(0, 4)) * 12 + Number(monthId.slice(5, 7)) - 1);
 }
 
 export type RetentionResult = {
@@ -107,6 +148,12 @@ export type RetentionResult = {
    * kept and reported, never trashed as "unfinished". Empty when there are none.
    */
   keptUnreadable: string[];
+  /**
+   * Run ids and month ids, newest first, of folders dated in the future (isFutureRunId): a real backup never is,
+   * so someone may be tampering with the vault. They are ignored (never kept as a backup, never trashed). Empty
+   * when there are none, and when the role cannot trash (that pass does not look at the folders).
+   */
+  futureRuns: string[];
   /**
    * Why part of the pass did not happen, or null when nothing was held back.
    * `no-permission`: the app's Drive role cannot trash (the guardian script does it).
@@ -138,10 +185,14 @@ export type RetentionResult = {
  */
 export async function applyRetention(store: DriveStore, now: Date): Promise<RetentionResult> {
   const { canTrash } = await store.capabilities();
-  if (!canTrash) return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission", keptUnreadable: [] };
+  if (!canTrash) return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission", keptUnreadable: [], futureRuns: [] };
 
-  const runs = await listRuns(store, now);
+  const listed = await listRuns(store, now);
+  // Folders dated in the future are set aside first: nothing below ever keeps, counts, reads or trashes them.
+  const futureRuns = [...new Set(listed.filter((r) => isFutureRunId(r.runId, now)).map((r) => r.runId))].sort(newestFirst);
+  const runs = listed.filter((r) => !isFutureRunId(r.runId, now));
   const plan = planRetention({
+    nowMs: now.getTime(),
     daily: runs.filter((r) => r.kind === "daily").map((r) => ({ id: r.runId, complete: r.complete, ageDays: r.ageDays })),
     monthly: runs.filter((r) => r.kind === "monthly" && r.complete).map((r) => r.runId),
   });
@@ -162,7 +213,7 @@ export async function applyRetention(store: DriveStore, now: Date): Promise<Rete
   const deleteMonthly = plan.deleteMonthly;
 
   if (deleteDaily.length > MAX_TRASH_DAILY || deleteMonthly.length > MAX_TRASH_MONTHLY) {
-    return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable };
+    return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable, futureRuns };
   }
 
   const dailyDoomed = new Set(deleteDaily);
@@ -173,7 +224,7 @@ export async function applyRetention(store: DriveStore, now: Date): Promise<Rete
   for (const run of runs) {
     if (isDoomed(run)) await store.trash(run.folderId);
   }
-  const done = { trashedDaily: deleteDaily, trashedMonthly: deleteMonthly, keptUnreadable };
+  const done = { trashedDaily: deleteDaily, trashedMonthly: deleteMonthly, keptUnreadable, futureRuns };
 
   // A run that is still being written has uploaded pool files that no complete
   // run lists yet. Leave the whole pool alone until it finishes or is given up on.
@@ -220,16 +271,24 @@ export async function promoteMonthly(store: DriveStore, runId: string): Promise<
   const monthlyFolders = root.filter((e) => e.isFolder && e.name === MONTHLY_FOLDER);
   for (const monthlyFolder of monthlyFolders) {
     for (const child of await store.list(monthlyFolder.id)) {
-      if (child.isFolder && child.name === month && (await hasValidManifest(store, child.id))) return false;
+      if (child.isFolder && child.name === month && (await hasValidManifest(store, child.id, "monthly", month))) return false;
     }
   }
 
-  let source: string | undefined;
+  // Two same-name folders can exist (two ticks racing): copy the complete one, not simply the first.
+  const sources: string[] = [];
   for (const dailyFolder of root.filter((e) => e.isFolder && e.name === DAILY_FOLDER)) {
-    source ??= (await store.list(dailyFolder.id)).find((e) => e.isFolder && e.name === runId)?.id;
+    for (const entry of await store.list(dailyFolder.id)) if (entry.isFolder && entry.name === runId) sources.push(entry.id);
   }
-  if (!source) throw new Error(`There is no daily backup ${runId} to copy into monthly/${month}.`);
-  if (!(await hasValidManifest(store, source))) {
+  if (sources.length === 0) throw new Error(`There is no daily backup ${runId} to copy into monthly/${month}.`);
+  let source: string | undefined;
+  for (const candidate of sources) {
+    if (await hasValidManifest(store, candidate, "daily", runId)) {
+      source = candidate;
+      break;
+    }
+  }
+  if (source === undefined) {
     throw new Error(`The daily backup ${runId} is not complete (it has no readable manifest.json), so it cannot be copied into monthly/${month}.`);
   }
 
@@ -252,9 +311,11 @@ async function copyContents(store: DriveStore, sourceId: string, targetId: strin
   }
 }
 
-async function hasValidManifest(store: DriveStore, folderId: string): Promise<boolean> {
+/** True when the folder holds a valid manifest.json that names this very run (a foreign manifest does not count). */
+async function hasValidManifest(store: DriveStore, folderId: string, kind: "daily" | "monthly", name: string): Promise<boolean> {
   try {
-    return (await readManifest(store, folderId)) !== null;
+    const manifest = await readManifest(store, folderId);
+    return manifest !== null && manifestBelongsToRun(kind, name, manifest.runId);
   } catch (error) {
     if (error instanceof ManifestError) return false;
     throw error;

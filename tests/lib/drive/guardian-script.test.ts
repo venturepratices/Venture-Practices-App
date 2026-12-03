@@ -29,6 +29,7 @@ import {
   planRetention as tsPlanRetention,
 } from "@/lib/drive/retention";
 import type { RetentionPlanInput, RetentionResult } from "@/lib/drive/retention";
+import { isFutureRunId, manifestBelongsToRun } from "@/lib/drive/runs";
 import type { RunSummary } from "@/lib/drive/types";
 
 import { makeManifest } from "./fixtures";
@@ -103,6 +104,9 @@ class FakeDrive {
   afterTrashJumpMs = 0;
   /** How many Drive.Files.list calls the script made. */
   listCalls = 0;
+  /** The ids of the folders the script listed, and of the files it read, in order. */
+  readonly listed: string[] = [];
+  readonly fetched: string[] = [];
   private nextId = 1;
   private readonly failures: { op: Op; left: number; id?: string; message: string }[] = [];
   /** Folders whose listing Drive reports as incomplete (incompleteSearch: true). */
@@ -188,6 +192,7 @@ class FakeDrive {
     if (args.supportsAllDrives !== true || args.includeItemsFromAllDrives !== true) this.refuse("Drive.Files.list without the Shared Drive flags");
     if (typeof args.fields !== "string" || !args.fields.includes("files(") || !args.fields.includes("nextPageToken") || !args.fields.includes("incompleteSearch")) this.refuse("Drive.Files.list with odd fields (it must ask for incompleteSearch)");
     const folderId = match[1];
+    this.listed.push(folderId);
     this.maybeFail("list", folderId);
     const folder = this.nodes.get(folderId);
     if (!folder || !folder.isFolder) throw new Error(`File not found: ${folderId}`);
@@ -248,6 +253,7 @@ class FakeDrive {
     const match = /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([A-Za-z0-9_-]+)\?alt=media&supportsAllDrives=true$/.exec(url);
     if (!match) this.refuse(`UrlFetchApp.fetch of ${url}`);
     if (opts?.headers?.Authorization !== `Bearer ${OAUTH_TOKEN}`) this.refuse("UrlFetchApp.fetch without the script's own OAuth token");
+    this.fetched.push(match[1]);
     this.maybeFail("fetch", match[1]);
     const node = this.nodes.get(match[1]);
     if (!node || node.trashed || node.isFolder) return { getResponseCode: () => 404, getContentText: () => "not found" };
@@ -416,6 +422,8 @@ type Report = {
   watchdog: { kind: "none" | "stale"; newestCompleteRunId: string | null; ageDays: number | null; message: string } | null;
   retention: { trashedDaily: string[]; trashedMonthly: string[]; trashedPool: number; skipped: string | null; keptUnreadable: string[] };
   wanted: { daily: string[]; monthly: string[]; pool: number };
+  /** Folders dated in the future, as "daily/<id>" or "monthly/<id>", newest first. */
+  futureRuns: string[];
   runs: { kind: string; runId: string; complete: boolean; hasManifestFile: boolean }[];
   parentCheck: { sample: boolean; checked: number; problems: string[] } | null;
   timedOut: boolean;
@@ -559,6 +567,11 @@ describe("docs/backup-guardian.gs: the file", () => {
 
 describe("planRetention: the script gives the same answer as src/lib/drive/retention.ts", () => {
   type Daily = RetentionPlanInput["daily"][number];
+  /** The input without the clock: every fixture is judged at NOW. */
+  type PlanInput = Omit<RetentionPlanInput, "nowMs">;
+  const withNow = (input: PlanInput): RetentionPlanInput => ({ nowMs: NOW.getTime(), ...input });
+  /** A planted fake: complete, dated far ahead (so its age clamps to 0). */
+  const fake = (id: string): Daily => ({ id, complete: true, ageDays: 0 });
   const complete = (n: number): Daily => ({ id: dayId(n), complete: true, ageDays: n });
   const unfinished = (n: number): Daily => ({ id: dayId(n), complete: false, ageDays: n });
   const completeRuns = (count: number) => Array.from({ length: count }, (_, i) => complete(i));
@@ -566,7 +579,7 @@ describe("planRetention: the script gives the same answer as src/lib/drive/reten
   const junk = ["tmp", "latest", "2026-12-3", "2026-02-30", "2026-12-03-copy", "2026-12", ""];
   const shuffled = completeRuns(33).sort((a, b) => ((a.ageDays * 7) % 11) - ((b.ageDays * 7) % 11) || a.ageDays - b.ageDays);
 
-  const fixtures: { name: string; input: RetentionPlanInput; expected?: { deleteDaily: string[]; deleteMonthly: string[] } }[] = [
+  const fixtures: { name: string; input: PlanInput; expected?: { deleteDaily: string[]; deleteMonthly: string[]; futureRuns?: string[] } }[] = [
     { name: "31 complete dailies", input: { daily: completeRuns(31), monthly: [] }, expected: { deleteDaily: [dayId(30)], deleteMonthly: [] } },
     { name: "30 complete dailies and nothing at all", input: { daily: completeRuns(30), monthly: [] }, expected: { deleteDaily: [], deleteMonthly: [] } },
     { name: "empty input", input: { daily: [], monthly: [] }, expected: { deleteDaily: [], deleteMonthly: [] } },
@@ -609,17 +622,80 @@ describe("planRetention: the script gives the same answer as src/lib/drive/reten
     { name: "a duplicate with different ages uses the younger", input: { daily: [{ id: dayId(5), complete: false, ageDays: 5 }, { id: dayId(5), complete: false, ageDays: 2 }], monthly: [] }, expected: { deleteDaily: [], deleteMonthly: [] } },
     { name: "a monthly id listed twice", input: { daily: [], monthly: [...months(13), ...months(13)] }, expected: { deleteDaily: [], deleteMonthly: [monthId(12)] } },
     { name: "mixed: old unfinished plus surplus complete plus surplus months", input: { daily: [...completeRuns(33), unfinished(60), unfinished(2)], monthly: months(15), keepMonthly: 10 } },
+    // Folders dated in the future, and the age floors (defense in depth against planted folders).
+    {
+      name: "future dailies are ignored: never counted, kept or deleted, and reported",
+      input: { daily: [...completeRuns(31), fake("2099-01-01"), fake("2026-12-05"), fake("2027-03-09")], monthly: [] },
+      expected: { deleteDaily: [dayId(30)], deleteMonthly: [], futureRuns: ["2099-01-01", "2027-03-09", "2026-12-05"] },
+    },
+    {
+      name: "forty fakes planted beside 30 real runs push nothing out",
+      input: { daily: [...completeRuns(30), ...Array.from({ length: 40 }, (_, i) => fake(`2099-02-${String((i % 28) + 1).padStart(2, "0")}`))], monthly: [] },
+      expected: { deleteDaily: [], deleteMonthly: [] },
+    },
+    {
+      name: "tomorrow is tolerated, but earns no extra place (the oldest real run is only 29 days old and stays)",
+      input: { daily: [...completeRuns(30), fake("2026-12-04")], monthly: [] },
+      expected: { deleteDaily: [], deleteMonthly: [], futureRuns: [] },
+    },
+    { name: "tomorrow plus 31 real runs: only the 31st goes", input: { daily: [fake("2026-12-04"), ...completeRuns(31)], monthly: [] }, expected: { deleteDaily: [dayId(30)], deleteMonthly: [] } },
+    { name: "ranked beyond the keep count but only 5 days old: kept", input: { daily: [...completeRuns(30), { id: dayId(31), complete: true, ageDays: 5 }], monthly: [] }, expected: { deleteDaily: [], deleteMonthly: [] } },
+    {
+      name: "the age floor follows keepDaily",
+      input: { daily: [...completeRuns(10), { id: dayId(30), complete: true, ageDays: 9 }, { id: dayId(31), complete: true, ageDays: 10 }], monthly: [], keepDaily: 10 },
+      expected: { deleteDaily: [dayId(31)], deleteMonthly: [] },
+    },
+    {
+      name: "future months are ignored and reported",
+      input: { daily: [], monthly: [...months(12), "2027-01", "2099-12"] },
+      expected: { deleteDaily: [], deleteMonthly: [], futureRuns: ["2099-12", "2027-01"] },
+    },
+    { name: "13 real months beside a future one", input: { daily: [], monthly: [...months(13), "2027-01"] }, expected: { deleteDaily: [], deleteMonthly: [monthId(12)], futureRuns: ["2027-01"] } },
+    {
+      name: "a future run is reported once, and a name that is not a run id never",
+      input: { daily: [fake("2099-01-01"), fake("2099-01-01"), fake("latest")], monthly: ["2099-01", "2099-01", "2099-13"] },
+      expected: { deleteDaily: [], deleteMonthly: [], futureRuns: ["2099-01-01", "2099-01"] },
+    },
+    {
+      name: "an unfinished future run is reported and never planned for deletion",
+      input: { daily: [{ id: "2099-01-01", complete: false, ageDays: 400 }, complete(0)], monthly: [] },
+      expected: { deleteDaily: [], deleteMonthly: [], futureRuns: ["2099-01-01"] },
+    },
+    { name: "tomorrow and the current month are not the future", input: { daily: [fake("2026-12-04")], monthly: ["2026-12"] }, expected: { deleteDaily: [], deleteMonthly: [], futureRuns: [] } },
   ];
 
   it.each(fixtures)("$name", ({ input, expected }) => {
-    const ts = tsPlanRetention(input);
-    const gs = loadGuardian().call("planRetention", input);
+    const ts = tsPlanRetention(withNow(input));
+    const gs = loadGuardian().call("planRetention", withNow(input));
     expect(gs).toEqual(ts);
-    if (expected) expect(ts).toEqual(expected);
+    if (expected) expect(ts).toMatchObject(expected);
   });
 
-  it("the script returns exactly the fields deleteDaily and deleteMonthly", () => {
-    expect(Object.keys(loadGuardian().call<object>("planRetention", { daily: [], monthly: [] })).sort()).toEqual(["deleteDaily", "deleteMonthly"]);
+  it("gives the same futures and age floors at other times of day, month ends and year ends", () => {
+    const gs = loadGuardian();
+    const instants = ["2026-12-31T23:59:59Z", "2027-01-01T00:00:00Z", "2027-01-31T12:00:00Z", "2028-02-29T01:00:00Z", "2026-12-03T00:00:00Z"];
+    for (const iso of instants) {
+      const nowMs = Date.parse(iso);
+      const idAt = (n: number) => dateKey(new Date(nowMs - n * DAY_MS));
+      const daily: Daily[] = [
+        ...Array.from({ length: 34 }, (_, i) => ({ id: idAt(i), complete: true, ageDays: i })),
+        ...[-1, -2, -3, -400].map((n) => ({ id: idAt(n), complete: true, ageDays: 0 })),
+      ];
+      const monthly = [0, 1, 2, 11, 12, 13, -1, -2, -13].map((n) => new Date(Date.UTC(new Date(nowMs).getUTCFullYear(), new Date(nowMs).getUTCMonth() - n, 1)).toISOString().slice(0, 7));
+      const input: RetentionPlanInput = { nowMs, daily, monthly };
+      expect(gs.call("planRetention", input), iso).toEqual(tsPlanRetention(input));
+    }
+  });
+
+  it("refuses to plan without the current time, as the TypeScript does", () => {
+    const gs = loadGuardian();
+    expect(() => gs.call("planRetention", { daily: [], monthly: [] })).toThrow(/nowMs/);
+    expect(() => gs.call("planRetention", { daily: [], monthly: [], nowMs: Number.NaN })).toThrow(/nowMs/);
+    expect(() => gs.call("planRetention", { daily: [], monthly: [], nowMs: "2026-12-03" })).toThrow(/nowMs/);
+  });
+
+  it("the script returns exactly the fields deleteDaily, deleteMonthly and futureRuns", () => {
+    expect(Object.keys(loadGuardian().call<object>("planRetention", withNow({ daily: [], monthly: [] }))).sort()).toEqual(["deleteDaily", "deleteMonthly", "futureRuns"]);
   });
 
   it("agrees on 600 random inputs (junk names, duplicates, odd settings, any order)", () => {
@@ -639,12 +715,12 @@ describe("planRetention: the script gives the same answer as src/lib/drive/reten
       const daily: Daily[] = [];
       for (let i = 0, count = Math.floor(random() * 50); i < count; i += 1) {
         const age = Math.floor(random() * 46);
-        const id = random() < 0.12 ? pick(junk) : dayId(age);
+        const id = random() < 0.12 ? pick(junk) : random() < 0.08 ? dayId(-Math.floor(random() * 5)) : dayId(age);
         daily.push({ id, complete: random() < 0.7, ageDays: random() < 0.15 ? Math.floor(random() * 46) : age });
       }
       const monthly: string[] = [];
-      for (let i = 0, count = Math.floor(random() * 18); i < count; i += 1) monthly.push(random() < 0.1 ? pick(["latest", "2026-13", "2026-1", ""]) : monthId(Math.floor(random() * 16)));
-      const input: RetentionPlanInput = { daily, monthly, keepDaily: pick(settings), keepMonthly: pick(settings) };
+      for (let i = 0, count = Math.floor(random() * 18); i < count; i += 1) monthly.push(random() < 0.1 ? pick(["latest", "2026-13", "2026-1", ""]) : monthId(Math.floor(random() * 18) - 2));
+      const input: RetentionPlanInput = { nowMs: NOW.getTime(), daily, monthly, keepDaily: pick(settings), keepMonthly: pick(settings) };
 
       const ts = tsPlanRetention(input);
       expect(gs.call("planRetention", input), `round ${round}`).toEqual(ts);
@@ -677,8 +753,8 @@ describe("planFolderPass: the folder decisions do not depend on the order the ru
 
   it("reports the unreadable runs newest first, daily and monthly mixed, however the runs are ordered", () => {
     const gs = loadGuardian();
-    const forward = gs.call<{ keptUnreadable: string[]; trashedDaily: string[]; skipped: string | null }>("planFolderPass", runs);
-    const backward = gs.call<{ keptUnreadable: string[] }>("planFolderPass", [...runs].reverse());
+    const forward = gs.call<{ keptUnreadable: string[]; trashedDaily: string[]; skipped: string | null }>("planFolderPass", runs, NOW.getTime());
+    const backward = gs.call<{ keptUnreadable: string[] }>("planFolderPass", [...runs].reverse(), NOW.getTime());
 
     expect(forward.keptUnreadable).toEqual([dayId(4), dayId(6), dayId(9), "2026-12", "2020-01"].sort().reverse());
     expect(backward.keptUnreadable).toEqual(forward.keptUnreadable);
@@ -1264,13 +1340,112 @@ const scenarios: Scenario[] = [
     expectTs: { trashedDaily: [dayId(30)], trashedPool: 0, skipped: "pool-unreadable" },
   },
   {
+    name: "forged future folders beside 30 real runs and 12 real months: nothing is trashed, the fakes are reported",
+    build: async (v) => {
+      for (let i = 0; i < 30; i += 1) await v.addRun("daily", dayId(i), { refs: ["main/a.png__aaaa0000"] });
+      for (let i = 0; i < 12; i += 1) await v.addRun("monthly", monthId(i), { refs: ["main/a.png__aaaa0000"] });
+      await v.addPool("main", "a.png__aaaa0000", 40);
+      for (const id of ["2099-01-01", "2099-01-02", "2099-01-03"]) await v.addRun("daily", id, { refs: [] });
+      for (const id of ["2099-01", "2099-02"]) await v.addRun("monthly", id, { refs: [] });
+    },
+    expectTs: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: ["2099-02", "2099-01-03", "2099-01-02", "2099-01-01", "2099-01"] },
+  },
+  {
+    name: "forged future folders beside real surplus: only the real old runs go",
+    build: async (v) => {
+      await seed(v, 32);
+      for (let i = 0; i < 13; i += 1) await v.addRun("monthly", monthId(i));
+      await v.addRun("daily", "2099-01-01", { refs: [] });
+      await v.addRun("monthly", "2099-01", { refs: [] });
+    },
+    expectTs: { trashedDaily: [dayId(30), dayId(31)], trashedMonthly: [monthId(12)], skipped: null, futureRuns: ["2099-01-01", "2099-01"] },
+  },
+  {
+    name: "tomorrow's date beside 30 real runs: nothing goes",
+    build: async (v) => {
+      await seed(v, 30);
+      await v.addRun("daily", "2026-12-04");
+    },
+    expectTs: { trashedDaily: [], skipped: null, futureRuns: [] },
+  },
+  {
+    name: "an empty future folder does not hold the pool sweep back",
+    build: async (v) => {
+      await v.addRun("daily", dayId(0), { refs: [] });
+      await v.addRun("daily", "2099-01-01", { complete: false });
+      await v.addPool("main", "unused.png__aaaa0000", 30);
+    },
+    expectTs: { trashedPool: 1, skipped: null, futureRuns: ["2099-01-01"] },
+  },
+  {
+    name: "a future folder without a pool list does not stop the pool sweep",
+    build: async (v) => {
+      await v.addRun("daily", dayId(0), { refs: [] });
+      await v.addRun("daily", "2099-01-01", { refs: "missing" });
+      await v.addPool("main", "unused.png__aaaa0000", 30);
+    },
+    expectTs: { trashedPool: 1, skipped: null, futureRuns: ["2099-01-01"] },
+  },
+  {
+    name: "a pool file only a future folder lists is still trashed",
+    build: async (v) => {
+      await v.addRun("daily", dayId(0), { refs: ["main/real.png__aaaa0000"] });
+      await v.addRun("daily", "2099-01-01", { refs: ["main/only-the-fake-lists-me.png__bbbb1111"] });
+      await v.addPool("main", "real.png__aaaa0000", 30);
+      await v.addPool("main", "only-the-fake-lists-me.png__bbbb1111", 30);
+    },
+    expectTs: { trashedPool: 1, skipped: null, futureRuns: ["2099-01-01"] },
+  },
+  {
+    name: "an incomplete future monthly is not reported as an unreadable manifest",
+    build: async (v) => {
+      await v.addRun("daily", dayId(0));
+      await v.addRun("monthly", "2099-01", { rawManifest: "garbage" });
+    },
+    expectTs: { keptUnreadable: [], futureRuns: ["2099-01"], skipped: null },
+  },
+  {
+    name: "the guard still trips on 3 real surplus runs, and still reports the future folders",
+    build: async (v) => {
+      await seed(v, 33);
+      await v.addRun("daily", "2099-01-01", { refs: [] });
+    },
+    expectTs: { trashedDaily: [], skipped: "guard-tripped", futureRuns: ["2099-01-01"] },
+  },
+  {
+    name: "a daily folder whose manifest names another day is kept and reported, and its pool files stay",
+    build: async (v) => {
+      await v.addRun("daily", dayId(0), { refs: [] });
+      await v.addRun("daily", dayId(5), { rawManifest: JSON.stringify(makeManifest({ runId: dayId(6) })), refs: ["main/forged-run-lists-me.png__aaaa0000"] });
+      await v.addPool("main", "forged-run-lists-me.png__aaaa0000", 30);
+      await v.addPool("main", "unused.png__bbbb1111", 30);
+    },
+    expectTs: { trashedDaily: [], skipped: null, keptUnreadable: [dayId(5)], trashedPool: 1 },
+  },
+  {
+    name: "a monthly folder whose manifest names a day of another month is kept and reported",
+    build: async (v) => {
+      await v.addRun("daily", dayId(0));
+      await v.addRun("monthly", "2026-01", { rawManifest: JSON.stringify(makeManifest({ runId: "2026-02-01" })) });
+    },
+    expectTs: { trashedMonthly: [], skipped: null, keptUnreadable: ["2026-01"] },
+  },
+  {
+    name: "a mismatched run does not count toward the 30",
+    build: async (v) => {
+      await seed(v, 30);
+      await v.addRun("daily", dayId(31), { rawManifest: JSON.stringify(makeManifest({ runId: dayId(0) })) });
+    },
+    expectTs: { trashedDaily: [], skipped: null, keptUnreadable: [dayId(31)] },
+  },
+  {
     name: "a Drive role that cannot trash: nothing is touched, and it says why",
     canTrash: false,
     build: async (v) => {
       await seed(v, 40);
       await v.addPool("main", "old.png__aaaa1111", 30);
     },
-    expectTs: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission", keptUnreadable: [] },
+    expectTs: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission", keptUnreadable: [], futureRuns: [] },
   },
 ];
 
@@ -1306,7 +1481,9 @@ describe("the whole retention pass: the script does what applyRetention does on 
 
     const guardian = loadGuardian(drive);
     const result = runGuardian(guardian, { nowMs: NOW.getTime() });
-    return { ts, tsTrashed, gs: result.reports[0].retention, gsTrashed: [...drive.trashCalls].sort(), result, drive };
+    // The role that cannot trash does not look at the folders in the TypeScript pass; the script reports what it sees anyway.
+    const futureIds = scenario.canTrash === false ? [] : result.reports[0].futureRuns.map((name) => name.slice(name.indexOf("/") + 1));
+    return { ts, tsTrashed, gs: { ...result.reports[0].retention, futureRuns: futureIds }, gsTrashed: [...drive.trashCalls].sort(), result, drive };
   }
 
   it.each(scenarios)("$name", async (scenario) => {
@@ -2619,5 +2796,292 @@ describe("installTrigger", () => {
     g.call("installTrigger");
     g.call("installTrigger");
     expect(g.triggers.filter((t) => t.handler === "dailyGuardian")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// folders dated in the future
+// ---------------------------------------------------------------------------
+
+describe("folders dated in the future (planted fakes)", () => {
+  /** Complete looking runs dated far ahead, with an empty pool list: what a Contributor holding a stolen key could add. */
+  function plantFakes(drive: FakeDrive): { daily: string[]; monthly: string[] } {
+    return {
+      daily: [drive.addRun("daily", "2099-01-01", { refs: [] }), drive.addRun("daily", "2099-01-02", { refs: [] })],
+      monthly: [drive.addRun("monthly", "2099-01", { refs: [] })],
+    };
+  }
+
+  /** 30 real dailies and 12 real monthlies that list one pool file, plus that file. */
+  function realVault(drive: FakeDrive): void {
+    for (let i = 0; i < 30; i += 1) drive.addRun("daily", dayId(i), { refs: ["main/a.png__aaaa0000"] });
+    for (let i = 0; i < 12; i += 1) drive.addRun("monthly", monthId(i), { refs: ["main/a.png__aaaa0000"] });
+    drive.addPool("main", "a.png__aaaa0000", 40);
+  }
+
+  describe("assessWatchdog", () => {
+    const daily = (runId: string, complete = true) => ({ kind: "daily", runId, complete });
+    const watch = (runs: unknown[]) => loadGuardian().call<Report["watchdog"]>("assessWatchdog", runs, NOW.getTime());
+
+    it("does not count a future run as the newest backup: a stale vault is still stale", () => {
+      expect(watch([daily("2099-01-01"), daily(dayId(5))])).toMatchObject({ kind: "stale", newestCompleteRunId: dayId(5), ageDays: 5 });
+      expect(watch([daily(dayId(-2)), daily(dayId(9))])).toMatchObject({ kind: "stale", newestCompleteRunId: dayId(9) });
+    });
+
+    it("says there is no complete backup when only fakes are complete", () => {
+      expect(watch([daily("2099-01-01"), daily("2099-01-02")])).toMatchObject({ kind: "none", newestCompleteRunId: null });
+    });
+
+    it("tolerates tomorrow's date, as the app does", () => {
+      expect(watch([daily(dayId(-1))])).toBeNull();
+    });
+
+    it("agrees with assessHealth about the newest real backup and about being stale (300 random vaults with fakes)", () => {
+      let seed = 777;
+      const random = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
+      };
+      const gs = loadGuardian();
+      let stale = 0;
+      let withFakes = 0;
+      for (let round = 0; round < 300; round += 1) {
+        const runs: RunSummary[] = [];
+        for (let i = 0, count = Math.floor(random() * 6); i < count; i += 1) {
+          const age = Math.floor(random() * 8);
+          const future = random() < 0.3;
+          const runId = future ? dayId(-(2 + Math.floor(random() * 9))) : dayId(age);
+          const completeRun = random() < 0.6;
+          runs.push({ runId, folderId: `f${round}-${i}`, kind: random() < 0.85 ? "daily" : "monthly", complete: completeRun, manifest: completeRun ? makeManifest({ runId }) : null, ageDays: future ? 0 : age });
+        }
+        if (random() < 0.2) runs.push({ runId: "2027-03", folderId: `m${round}`, kind: "monthly", complete: true, manifest: makeManifest({ runId: "2027-03-01" }), ageDays: 0 });
+        const health = assessHealth(runs, NOW);
+        const verdict = gs.call<Report["watchdog"]>("assessWatchdog", runs.map((r) => ({ kind: r.kind, runId: r.runId, complete: r.complete })), NOW.getTime());
+        const healthSaysStale = health.reasons.some((r) => r.startsWith("There is no complete backup yet.") || r.startsWith("No complete backup in the last 2 days"));
+        expect(verdict !== null, `round ${round}`).toBe(healthSaysStale);
+        if (verdict) {
+          expect(verdict.newestCompleteRunId, `round ${round}`).toBe(health.lastCompleteRunId);
+          stale += 1;
+        }
+        if (runs.some((r) => r.runId >= dayId(-2) || r.runId.startsWith("2027"))) withFakes += 1;
+      }
+      expect(stale).toBeGreaterThan(40);
+      expect(withFakes).toBeGreaterThan(100);
+    });
+  });
+
+  describe("planFolderPass", () => {
+    type FolderRun = { kind: "daily" | "monthly"; runId: string; folderId: string; complete: boolean; hasManifestFile: boolean; ageDays: number; refsFileId: string | null; parentId: string };
+    const run = (kind: "daily" | "monthly", runId: string, complete: boolean, ageDays: number, hasManifestFile = complete): FolderRun => ({
+      kind,
+      runId,
+      folderId: `f-${kind}-${runId}`,
+      complete,
+      hasManifestFile,
+      ageDays,
+      refsFileId: `r-${kind}-${runId}`,
+      parentId: `p-${kind}`,
+    });
+
+    it("ignores future runs given to it: never trashed, retained, counted, or a reason to wait for the pool", () => {
+      const gs = loadGuardian();
+      const runs = [
+        run("daily", "2099-01-01", true, 0),
+        run("daily", "2099-01-02", false, 0),
+        run("monthly", "2099-01", false, 0, true),
+        run("daily", dayId(0), true, 0),
+      ];
+      const pass = gs.call<{ trashFolders: unknown[]; retained: { runId: string }[]; poolSweep: string; keptUnreadable: string[]; trashedDaily: string[] }>("planFolderPass", runs, NOW.getTime());
+      expect(pass.trashFolders).toEqual([]);
+      expect(pass.retained.map((r) => r.runId)).toEqual([dayId(0)]);
+      expect(pass.poolSweep).toBe("go");
+      expect(pass.keptUnreadable).toEqual([]);
+    });
+  });
+
+  describe("a real run of the guardian", () => {
+    it("keeps every real run through many days with the fakes sitting there, and trashes nothing", () => {
+      const drive = new FakeDrive();
+      realVault(drive);
+      plantFakes(drive);
+      const g = loadGuardian(drive);
+
+      for (let day = 0; day < 6; day += 1) {
+        const result = runGuardian(g);
+        expect(result.reports[0].retention, `day ${day}`).toMatchObject({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+      }
+
+      expect(drive.trashCalls).toEqual([]);
+      expectNoForbiddenCalls(drive);
+    });
+
+    it("never reads or lists a planted folder", () => {
+      const drive = new FakeDrive();
+      realVault(drive);
+      const fakes = plantFakes(drive);
+      const g = loadGuardian(drive);
+
+      runGuardian(g);
+
+      const fakeFolders = [...fakes.daily, ...fakes.monthly];
+      for (const id of fakeFolders) expect(drive.listed).not.toContain(id);
+      const fakeFiles = [...drive.nodes.values()].filter((n) => !n.isFolder && n.parentId !== null && fakeFolders.includes(n.parentId)).map((n) => n.id);
+      expect(fakeFiles.length).toBeGreaterThan(0);
+      for (const id of fakeFiles) expect(drive.fetched).not.toContain(id);
+    });
+
+    it("emails a critical alert naming the folders, every day, and trashes none of them", () => {
+      const drive = new FakeDrive();
+      realVault(drive);
+      plantFakes(drive);
+      drive.addPool("main", "secret-looking-pool-name.png__cccc3333", 1);
+      const g = loadGuardian(drive);
+
+      const first = runGuardian(g);
+      const second = runGuardian(g, { nowMs: NOW.getTime() + DAY_MS });
+
+      expect(first.reports[0].futureRuns).toEqual(["daily/2099-01-02", "daily/2099-01-01", "monthly/2099-01"]);
+      expect(first.reports[0].alerts.filter((a) => a.level === "critical" && /dated in the future/.test(a.title))).toHaveLength(1);
+      expect(g.mails).toHaveLength(2);
+      for (const mail of g.mails) {
+        expect(mail.subject).toMatch(/dated in the future/);
+        expect(mail.body).toContain("daily/2099-01-01");
+        expect(mail.body).toContain("daily/2099-01-02");
+        expect(mail.body).toContain("monthly/2099-01");
+        expect(mail.body).toMatch(/tampering/);
+        expect(mail.body).not.toContain("secret-looking-pool-name");
+      }
+      expect(second.mail).not.toBeNull();
+      expect(drive.trashCalls).toEqual([]);
+    });
+
+    it("is not throttled to once a week, even when a soft alert was sent the day before", () => {
+      const drive = new FakeDrive();
+      realVault(drive);
+      plantFakes(drive);
+      const g = loadGuardian(drive, { VAULT_FOLDER_ID: "root", SOFT_ALERT_LAST_SENT_MS: String(NOW.getTime()) });
+      runGuardian(g);
+      runGuardian(g, { nowMs: NOW.getTime() + DAY_MS });
+      expect(g.mails).toHaveLength(2);
+    });
+
+    it("does not let a fake hide a dead real backup: both problems are in the mail", () => {
+      const drive = new FakeDrive();
+      for (let i = 5; i < 12; i += 1) drive.addRun("daily", dayId(i));
+      plantFakes(drive);
+      const g = loadGuardian(drive);
+
+      const result = runGuardian(g);
+
+      expect(result.reports[0].watchdog).toMatchObject({ kind: "stale", newestCompleteRunId: dayId(5) });
+      expect(g.mails).toHaveLength(1);
+      expect(g.mails[0].subject).toMatch(/no complete backup in the last 2 days/);
+      expect(g.mails[0].subject).toMatch(/dated in the future/);
+    });
+
+    it("says there is no complete backup when only fakes are complete", () => {
+      const drive = new FakeDrive();
+      plantFakes(drive);
+      const g = loadGuardian(drive);
+      const result = runGuardian(g);
+      expect(result.reports[0].watchdog).toMatchObject({ kind: "none" });
+      expect(g.mails[0].subject).toMatch(/no complete backup yet/);
+    });
+
+    it("still reports the fakes when the account cannot trash", () => {
+      const drive = new FakeDrive();
+      drive.canTrashChildren = false;
+      realVault(drive);
+      plantFakes(drive);
+      const g = loadGuardian(drive);
+
+      const result = runGuardian(g);
+
+      expect(result.reports[0].retention.skipped).toBe("no-permission");
+      expect(result.reports[0].futureRuns).toHaveLength(3);
+      expect(g.mails[0].subject).toMatch(/dated in the future/);
+    });
+
+    it("still reports the fakes when it runs out of time while reading the real runs", () => {
+      const drive = new FakeDrive();
+      for (let i = 5; i < 45; i += 1) drive.addRun("daily", dayId(i));
+      plantFakes(drive);
+      drive.msPerCall = 10;
+      const g = loadGuardian(drive);
+
+      const result = runGuardian(g, { budgetMs: 100 });
+
+      expect(result.reports[0].timedOut).toBe(true);
+      expect(result.reports[0].futureRuns).toHaveLength(3);
+      expect(g.mails[0].subject).toMatch(/dated in the future/);
+    });
+
+    it("says nothing about the future on a vault without fakes, and tomorrow's date is not one", () => {
+      const drive = new FakeDrive();
+      healthyVault(drive);
+      drive.addRun("daily", dateKey(new Date(NOW.getTime() + DAY_MS)), { refs: ["main/logo.png__aaaa1111"] });
+      const g = loadGuardian(drive);
+
+      const result = runGuardian(g);
+
+      expect(result.reports[0].futureRuns).toEqual([]);
+      expect(g.mails).toEqual([]);
+    });
+
+    it("lists the fakes in the dry run log as a problem, and emails nothing", () => {
+      const drive = new FakeDrive();
+      realVault(drive);
+      plantFakes(drive);
+      const g = loadGuardian(drive);
+
+      const result = runGuardian(g, { dryRun: true });
+
+      expect(g.mails).toEqual([]);
+      expect(result.mail).not.toBeNull();
+      const log = g.logs.join("\n");
+      expect(log).toMatch(/PROBLEM: 3 folder\(s\) dated in the future/);
+      expect(log).toContain("daily/2099-01-01");
+      expect(log).toContain("monthly/2099-01");
+    });
+
+    it("keeps a duplicate future folder in the list once", () => {
+      const drive = new FakeDrive();
+      healthyVault(drive);
+      drive.addRun("daily", "2099-01-01", { refs: [] });
+      drive.addRun("daily", "2099-01-01", { refs: [] });
+      const g = loadGuardian(drive);
+      expect(runGuardian(g).reports[0].futureRuns).toEqual(["daily/2099-01-01"]);
+    });
+  });
+});
+
+describe("the small rules the script shares with runs.ts", () => {
+  it("isFutureRunId_ answers like isFutureRunId for days, months and odd names at many instants", () => {
+    const gs = loadGuardian();
+    const instants = ["2026-12-03T00:00:00Z", "2026-12-03T23:59:59Z", "2026-12-31T23:59:59Z", "2027-01-01T00:00:00Z", "2028-02-28T12:00:00Z", "2028-02-29T12:00:00Z"];
+    const names = ["2026-12-03", "2026-12-04", "2026-12-05", "2027-01-01", "2027-01-02", "2028-03-01", "2099-01-01", "2026-12", "2027-01", "2026-11", "2099-12", "2028-02", "latest", "", "2026-02-30", "2026-13", "2099-01-01-copy"];
+    for (const iso of instants) {
+      for (const name of names) {
+        expect(gs.call("isFutureRunId_", name, Date.parse(iso)), `${name} at ${iso}`).toBe(isFutureRunId(name, new Date(iso)));
+      }
+    }
+  });
+
+  it("manifestBelongsToRun_ answers like manifestBelongsToRun", () => {
+    const gs = loadGuardian();
+    const cases: ["daily" | "monthly", string, string][] = [
+      ["daily", "2026-12-03", "2026-12-03"],
+      ["daily", "2026-12-03", "2026-12-02"],
+      ["daily", "2026-12-03", "2026-12"],
+      ["monthly", "2026-12", "2026-12-01"],
+      ["monthly", "2026-12", "2026-12-31"],
+      ["monthly", "2026-12", "2026-11-30"],
+      ["monthly", "2026-12", "2027-12-01"],
+      ["monthly", "2026-12", "2026-12"],
+      ["monthly", "2026-12", "2026-12-xx"],
+    ];
+    for (const [kind, folder, manifestRunId] of cases) {
+      expect(gs.call("manifestBelongsToRun_", kind, folder, manifestRunId), `${kind} ${folder} ${manifestRunId}`).toBe(manifestBelongsToRun(kind, folder, manifestRunId));
+    }
   });
 });

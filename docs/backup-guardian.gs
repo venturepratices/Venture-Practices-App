@@ -96,7 +96,7 @@ const PROP_SOFT_SENT = 'SOFT_ALERT_LAST_SENT_MS';
 /** The daily trigger fires in this hour of the script's time zone (after the app's 03:30 and 09:30 UTC backups for most zones). */
 const TRIGGER_HOUR = 11;
 /** Bump this whenever the script changes. It is logged by dryRunGuardian and printed in the footer of every email. */
-const GUARDIAN_VERSION = '2026-12-03-2';
+const GUARDIAN_VERSION = '2026-12-03-3';
 /**
  * Apps Script stops a run after 6 minutes; stop cleanly after 5. The 5 minutes are shared by the
  * vaults in slices: with two, the first may use up to half, the second gets everything that remains.
@@ -189,19 +189,52 @@ function ageDaysOf(runId, nowMs) {
 }
 
 /**
+ * True when a run folder's name is dated in the future, which a real backup never is: someone who can only
+ * add folders (a Contributor, or a stolen key) could plant a fake "newest" run named 2099-01-01 to hide the
+ * real ones. The same rule as isFutureRunId in src/lib/drive/runs.ts:
+ *   a daily id is in the future when its date is more than ONE UTC day after today (tomorrow is tolerated);
+ *   a month id is in the future when it is after the current UTC month;
+ *   a name that is neither is not "future" (such names are ignored everywhere already).
+ */
+function isFutureRunId_(id, nowMs) {
+  if (isRunId(id)) return runIdToMs(id) > startOfUtcDay_(nowMs) + MS_PER_DAY;
+  if (isMonthId(id)) return id > new Date(nowMs).toISOString().slice(0, 7);
+  return false;
+}
+
+/** Whole months from the month id to the current UTC month (0 for this month). */
+function monthsBefore_(monthId, nowMs) {
+  const now = new Date(nowMs);
+  return now.getUTCFullYear() * 12 + now.getUTCMonth() - (Number(monthId.slice(0, 4)) * 12 + Number(monthId.slice(5, 7)) - 1);
+}
+
+/**
  * Which backups to delete, newest first. The same function as planRetention in
  * src/lib/drive/retention.ts, and it must stay the same: input and output have the same
  * shape (plain objects, no dates).
- *   input:  { daily: [{ id, complete, ageDays }], monthly: [monthId], keepDaily?, keepMonthly? }
- *   output: { deleteDaily: [runId], deleteMonthly: [monthId] }
+ *   input:  { nowMs, daily: [{ id, complete, ageDays }], monthly: [monthId], keepDaily?, keepMonthly? }
+ *   output: { deleteDaily: [runId], deleteMonthly: [monthId], futureRuns: [runId or monthId] }
+ *
+ * A run or month dated in the future (isFutureRunId_) is ignored: it is never kept, counted or deleted, and it
+ * is returned in futureRuns so it can be reported. A complete daily run is deleted only when it is past the keep
+ * count AND at least that many days old; a monthly copy only when it is past the keep count AND its month is at
+ * least that many months before the current one. A fake that fills a gap in the dates can therefore only make
+ * real runs live longer, never shorter.
  */
 function planRetention(input) {
+  if (typeof input.nowMs !== 'number' || !Number.isFinite(input.nowMs)) throw new RangeError('planRetention needs the current time (nowMs)');
+  const nowMs = input.nowMs;
   const keepDaily = Math.max(wholeCount_(input.keepDaily, KEEP_DAILY), NEWEST_DAILY_FLOOR);
   const keepMonthly = wholeCount_(input.keepMonthly, KEEP_MONTHLY);
 
+  const futureRuns = new Set();
   const dailyById = new Map();
   input.daily.forEach(function (run) {
     if (!isRunId(run.id)) return;
+    if (isFutureRunId_(run.id, nowMs)) {
+      futureRuns.add(run.id);
+      return;
+    }
     const seen = dailyById.get(run.id);
     dailyById.set(run.id, {
       complete: (seen ? seen.complete : false) || run.complete,
@@ -218,13 +251,26 @@ function planRetention(input) {
   completeIds
     .sort(newestFirst_)
     .slice(keepDaily)
+    .filter(function (id) {
+      return dailyById.get(id).ageDays >= keepDaily;
+    })
     .forEach(function (id) {
       deleteDaily.push(id);
     });
 
-  const months = Array.from(new Set(input.monthly.filter(isMonthId))).sort(newestFirst_);
+  const months = [];
+  Array.from(new Set(input.monthly.filter(isMonthId))).forEach(function (id) {
+    if (isFutureRunId_(id, nowMs)) futureRuns.add(id);
+    else months.push(id);
+  });
+  const deleteMonthly = months
+    .sort(newestFirst_)
+    .slice(keepMonthly)
+    .filter(function (id) {
+      return monthsBefore_(id, nowMs) >= keepMonthly;
+    });
 
-  return { deleteDaily: deleteDaily.sort(newestFirst_), deleteMonthly: months.slice(keepMonthly) };
+  return { deleteDaily: deleteDaily.sort(newestFirst_), deleteMonthly: deleteMonthly, futureRuns: Array.from(futureRuns).sort(newestFirst_) };
 }
 
 /**
@@ -239,13 +285,19 @@ function planRetention(input) {
  * at all. A run whose manifest.json is there but unreadable (a newer format, a damaged file)
  * is kept, reported in keptUnreadable, and its pool files stay protected. Only complete
  * monthly copies enter the plan. The mass-deletion guard counts only what would really be trashed.
+ * Folders dated in the future (isFutureRunId_) are not part of the pass at all: never trashed, never retained,
+ * never a reason to wait for the pool sweep.
  *
  * Returns { trashFolders: [{ id, kind, runId, parentId }], trashedDaily, trashedMonthly, keptUnreadable,
  *           skipped: null | 'guard-tripped', wantedDaily, wantedMonthly,
  *           poolSweep: 'go' | 'blocked' | 'waiting' | 'no-retained-run', retained: [run] }
  */
-function planFolderPass(runs) {
+function planFolderPass(allRuns, nowMs) {
+  const runs = allRuns.filter(function (r) {
+    return !isFutureRunId_(r.runId, nowMs);
+  });
   const plan = planRetention({
+    nowMs: nowMs,
     daily: runs
       .filter(function (r) {
         return r.kind === 'daily';
@@ -383,7 +435,8 @@ function assessWatchdog(runs, nowMs) {
   let newest = null;
   runs.forEach(function (r) {
     const isDaily = r.kind === undefined || r.kind === 'daily';
-    if (isDaily && r.complete === true && isRunId(r.runId) && (newest === null || r.runId > newest)) newest = r.runId;
+    // A run dated in the future is never a backup: it cannot be the newest one.
+    if (isDaily && r.complete === true && isRunId(r.runId) && !isFutureRunId_(r.runId, nowMs) && (newest === null || r.runId > newest)) newest = r.runId;
   });
   if (newest === null) {
     return { kind: 'none', newestCompleteRunId: null, ageDays: null, message: 'There is no complete backup in the vault.' };
@@ -469,16 +522,16 @@ function isBlobs_(v) {
   );
 }
 
-/** True when `text` is a valid manifest.json, the way parseManifest in src/lib/drive/format.ts judges it. The text is never copied into a message. */
-function isReadableManifest(text) {
+/** The parsed manifest when `text` is a valid manifest.json, the way parseManifest in src/lib/drive/format.ts judges it, otherwise null. The text is never copied into a message. */
+function parseReadableManifest_(text) {
   let m;
   try {
     m = JSON.parse(text);
   } catch (e) {
-    return false;
+    return null;
   }
-  if (!isObject_(m)) return false;
-  return (
+  if (!isObject_(m)) return null;
+  const valid =
     m.formatVersion === 1 &&
     typeof m.snapshotVersion === 'number' &&
     Number.isSafeInteger(m.snapshotVersion) &&
@@ -501,8 +554,22 @@ function isReadableManifest(text) {
       return isTableEntry_(m.tables[name]);
     }) &&
     isBlobs_(m.blobs) &&
-    isNonNegativeInt_(m.totalBytes)
-  );
+    isNonNegativeInt_(m.totalBytes);
+  return valid ? m : null;
+}
+
+/** True when `text` is a valid manifest.json (see parseReadableManifest_). */
+function isReadableManifest(text) {
+  return parseReadableManifest_(text) !== null;
+}
+
+/**
+ * True when a manifest belongs in the run folder it was found in: a daily folder's manifest names that same day, a
+ * monthly copy's manifest names a day of that month. The same rule as manifestBelongsToRun in src/lib/drive/runs.ts.
+ * Someone who can only add files could otherwise copy a good manifest.json into any folder.
+ */
+function manifestBelongsToRun_(kind, folderName, manifestRunId) {
+  return kind === 'daily' ? manifestRunId === folderName : isRunId(manifestRunId) && manifestRunId.slice(0, 7) === folderName;
 }
 
 /** The list a pool-refs.json holds, or null when it is not a JSON list of strings. */
@@ -551,6 +618,19 @@ function alertsForReport(report) {
       level: 'critical',
       title: (report.watchdog.kind === 'none' ? 'no complete backup yet' : 'no complete backup in the last ' + (STALE_AT_DAYS - 1) + ' days') + ' (' + label + ')',
       text: label + ': ' + report.watchdog.message,
+    });
+  }
+  if (report.futureRuns.length > 0) {
+    alerts.push({
+      level: 'critical',
+      title: 'backup folders dated in the future (' + label + ')',
+      text:
+        label +
+        ': ' +
+        report.futureRuns.length +
+        ' backup folder(s) are dated in the future: ' +
+        names(report.futureRuns) +
+        '. A real backup is never dated in the future, so someone may be tampering with the vault. These folders are ignored (never counted as a backup, never trashed). Open the vault in Google Drive and look at them.',
     });
   }
   const retention = report.retention;
@@ -827,6 +907,7 @@ function classifyRun_(item, run) {
   };
   const manifest = fileNamed(MANIFEST_FILE);
   const refs = fileNamed(POOL_REFS_FILE);
+  const parsed = manifest !== null ? parseReadableManifest_(readText_(manifest.id, run)) : null;
   return {
     kind: item.kind,
     runId: item.runId,
@@ -834,7 +915,8 @@ function classifyRun_(item, run) {
     parentId: item.parentId,
     ageDays: ageDaysOf(item.runId, run.nowMs),
     hasManifestFile: manifest !== null,
-    complete: manifest !== null && isReadableManifest(readText_(manifest.id, run)),
+    // Complete means a valid manifest.json that names this very run; a foreign one is treated like an unreadable one.
+    complete: parsed !== null && manifestBelongsToRun_(item.kind, item.runId, parsed.runId),
     refsFileId: refs ? refs.id : null,
   };
 }
@@ -861,6 +943,17 @@ function listPoolEntries_(rootEntries, run) {
       });
     });
   return out;
+}
+
+/** The names ("daily/<id>", "monthly/<id>") of run folders, each once, newest first by id. */
+function folderNames_(folders) {
+  const idByName = new Map();
+  folders.forEach(function (f) {
+    idByName.set(f.kind + '/' + f.runId, f.runId);
+  });
+  return Array.from(idByName.keys()).sort(function (a, b) {
+    return newestFirst_(idByName.get(a), idByName.get(b));
+  });
 }
 
 /** The run ids of `kind` for which every planned folder was really trashed, newest first. */
@@ -902,6 +995,7 @@ function guardVault(vault, run) {
     label: vault.label,
     watchdog: null,
     watchdogAssessed: false,
+    futureRuns: [],
     runs: [],
     parentCheck: null,
     retention: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] },
@@ -956,13 +1050,21 @@ function guardVaultSteps_(vault, run, report, ctx) {
   const canTrash = canTrashChildren_(vault.folderId); // also proves the folder can be read at all
   const listing = gatherRunFolders_(vault.folderId, run);
 
+  // Folders dated in the future are only reported: never read, kept, counted or trashed.
+  const isFuture = function (item) {
+    return isFutureRunId_(item.runId, run.nowMs);
+  };
+  report.futureRuns = folderNames_(listing.found.filter(isFuture));
+
   // Newest first, so if time runs out the newest runs, the ones the watchdog needs, are known.
   const runs = [];
   ctx.rootEntries = listing.rootEntries;
   ctx.runs = runs;
   let classified = true;
   try {
-    listing.found.forEach(function (item) {
+    listing.found.filter(function (item) {
+      return !isFuture(item);
+    }).forEach(function (item) {
       const classifiedRun = classifyRun_(item, run);
       runs.push(classifiedRun);
       // Logged as it goes, so an error halfway through still shows the runs read before it.
@@ -990,7 +1092,7 @@ function guardVaultSteps_(vault, run, report, ctx) {
     report.retention.skipped = 'no-permission';
     return;
   }
-  const pass = planFolderPass(runs);
+  const pass = planFolderPass(runs, run.nowMs);
   report.retention.keptUnreadable = pass.keptUnreadable;
   report.wanted.daily = pass.wantedDaily;
   report.wanted.monthly = pass.wantedMonthly;
@@ -1062,6 +1164,7 @@ function configReport_(label, message) {
     label: label,
     watchdog: null,
     watchdogAssessed: false,
+    futureRuns: [],
     runs: [],
     parentCheck: null,
     retention: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] },
@@ -1109,6 +1212,15 @@ function logReport_(report, dryRun) {
     report.runs.forEach(function (x) {
       Logger.log(report.label + ':   ' + x.kind + '/' + x.runId + (x.complete ? ' complete' : x.hasManifestFile ? ' manifest unreadable' : ' unfinished'));
     });
+  }
+  if (dryRun && report.futureRuns.length > 0) {
+    Logger.log(
+      report.label +
+        ': PROBLEM: ' +
+        report.futureRuns.length +
+        ' folder(s) dated in the future (ignored, never trashed): ' +
+        report.futureRuns.slice(0, MAX_NAMES_IN_EMAIL).join(', ')
+    );
   }
   r.trashedDaily.forEach(function (id) {
     Logger.log(report.label + ': ' + verb + ' daily/' + id);

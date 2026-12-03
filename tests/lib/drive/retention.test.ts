@@ -64,32 +64,32 @@ describe("planRetention", () => {
     });
 
   it("keeps the newest 30 complete daily runs and deletes the one beyond them", () => {
-    const plan = planRetention({ daily: completeRuns(31), monthly: [] });
+    const plan = planRetention({ nowMs: NOW.getTime(), daily: completeRuns(31), monthly: [] });
     expect(plan.deleteDaily).toEqual([dayId(30)]);
     expect(plan.deleteMonthly).toEqual([]);
   });
 
   it("deletes nothing when there are 30 or fewer complete daily runs", () => {
-    expect(planRetention({ daily: completeRuns(30), monthly: [] }).deleteDaily).toEqual([]);
-    expect(planRetention({ daily: [], monthly: [] })).toEqual({ deleteDaily: [], deleteMonthly: [] });
+    expect(planRetention({ nowMs: NOW.getTime(), daily: completeRuns(30), monthly: [] }).deleteDaily).toEqual([]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: [], monthly: [] })).toEqual({ deleteDaily: [], deleteMonthly: [], futureRuns: [] });
   });
 
   it("deletes the oldest first, however the input is ordered", () => {
     const shuffled = completeRuns(33).sort((a, b) => ((a.ageDays * 7) % 11) - ((b.ageDays * 7) % 11) || a.ageDays - b.ageDays);
     expect(shuffled.map((r) => r.ageDays)).not.toEqual(completeRuns(33).map((r) => r.ageDays));
-    const plan = planRetention({ daily: shuffled, monthly: [] });
+    const plan = planRetention({ nowMs: NOW.getTime(), daily: shuffled, monthly: [] });
     expect(plan.deleteDaily).toEqual([dayId(30), dayId(31), dayId(32)]);
   });
 
   it("keeps the newest 12 monthly copies and deletes the one beyond them", () => {
-    const plan = planRetention({ daily: [], monthly: months(13) });
+    const plan = planRetention({ nowMs: NOW.getTime(), daily: [], monthly: months(13) });
     expect(plan.deleteMonthly).toEqual([months(13)[12]]);
-    expect(planRetention({ daily: [], monthly: months(12) }).deleteMonthly).toEqual([]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: [], monthly: months(12) }).deleteMonthly).toEqual([]);
   });
 
   it("honours a smaller keepMonthly and a larger keepDaily", () => {
-    expect(planRetention({ daily: [], monthly: months(5), keepMonthly: 3 }).deleteMonthly).toEqual([months(5)[3], months(5)[4]]);
-    expect(planRetention({ daily: completeRuns(40), monthly: [], keepDaily: 35 }).deleteDaily).toEqual([
+    expect(planRetention({ nowMs: NOW.getTime(), daily: [], monthly: months(5), keepMonthly: 3 }).deleteMonthly).toEqual([months(5)[3], months(5)[4]]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: completeRuns(40), monthly: [], keepDaily: 35 }).deleteDaily).toEqual([
       dayId(35),
       dayId(36),
       dayId(37),
@@ -102,59 +102,59 @@ describe("planRetention", () => {
     const junk = ["tmp", "latest", "2026-12-3", "2026-02-30", "2026-12-03-copy", "2026-12", ""];
     const daily = [...completeRuns(30), ...junk.map((id) => ({ id, complete: true, ageDays: 99 })), ...junk.map((id) => ({ id: `x${id}`, complete: false, ageDays: 99 }))];
     const monthlyJunk = ["latest", "2026-13", "2026-00", "2026-12-03", "2026-1", ""];
-    const plan = planRetention({ daily, monthly: [...months(12), ...monthlyJunk] });
+    const plan = planRetention({ nowMs: NOW.getTime(), daily, monthly: [...months(12), ...monthlyJunk] });
     // 30 real runs and 12 real months: if junk counted, something real would be deleted.
-    expect(plan).toEqual({ deleteDaily: [], deleteMonthly: [] });
+    expect(plan).toEqual({ deleteDaily: [], deleteMonthly: [], futureRuns: [] });
 
-    const withExtra = planRetention({ daily: [...completeRuns(31), ...daily.slice(30)], monthly: [...months(13), ...monthlyJunk] });
+    const withExtra = planRetention({ nowMs: NOW.getTime(), daily: [...completeRuns(31), ...daily.slice(30)], monthly: [...months(13), ...monthlyJunk] });
     expect(withExtra.deleteDaily).toEqual([dayId(30)]);
     expect(withExtra.deleteMonthly).toEqual([months(13)[12]]);
   });
 
   it("keeps an unfinished run up to 3 days old and does not count it toward the 30", () => {
     // Today's unfinished run is the newest id. If it counted, the oldest complete run would go.
-    const plan = planRetention({ daily: [unfinished(0), ...Array.from({ length: 30 }, (_, i) => complete(i + 1))], monthly: [] });
+    const plan = planRetention({ nowMs: NOW.getTime(), daily: [unfinished(0), ...Array.from({ length: 30 }, (_, i) => complete(i + 1))], monthly: [] });
     expect(plan.deleteDaily).toEqual([]);
 
-    expect(planRetention({ daily: [unfinished(UNFINISHED_GRACE_DAYS)], monthly: [] }).deleteDaily).toEqual([]);
-    expect(planRetention({ daily: [unfinished(1), unfinished(2)], monthly: [] }).deleteDaily).toEqual([]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: [unfinished(UNFINISHED_GRACE_DAYS)], monthly: [] }).deleteDaily).toEqual([]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: [unfinished(1), unfinished(2)], monthly: [] }).deleteDaily).toEqual([]);
   });
 
   it("deletes an unfinished run older than 3 days", () => {
-    const plan = planRetention({ daily: [unfinished(UNFINISHED_GRACE_DAYS + 1), unfinished(40), complete(0)], monthly: [] });
+    const plan = planRetention({ nowMs: NOW.getTime(), daily: [unfinished(UNFINISHED_GRACE_DAYS + 1), unfinished(40), complete(0)], monthly: [] });
     expect(plan.deleteDaily.sort()).toEqual([dayId(4), dayId(40)].sort());
   });
 
   it("never deletes the newest complete run, even with keepDaily 0", () => {
-    const plan = planRetention({ daily: [complete(1)], monthly: [], keepDaily: 0 });
+    const plan = planRetention({ nowMs: NOW.getTime(), daily: [complete(1)], monthly: [], keepDaily: 0 });
     expect(plan.deleteDaily).toEqual([]);
     // Even when it is the only complete run and old.
-    expect(planRetention({ daily: [complete(400), unfinished(0)], monthly: [], keepDaily: 0 }).deleteDaily).toEqual([]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: [complete(400), unfinished(0)], monthly: [], keepDaily: 0 }).deleteDaily).toEqual([]);
   });
 
   it("never deletes the newest 7 complete daily runs, whatever keepDaily says", () => {
-    const plan0 = planRetention({ daily: completeRuns(10), monthly: [], keepDaily: 0 });
+    const plan0 = planRetention({ nowMs: NOW.getTime(), daily: completeRuns(10), monthly: [], keepDaily: 0 });
     expect(plan0.deleteDaily).toEqual([dayId(7), dayId(8), dayId(9)]);
 
-    expect(planRetention({ daily: completeRuns(10), monthly: [], keepDaily: 3 }).deleteDaily).toEqual([dayId(7), dayId(8), dayId(9)]);
-    expect(planRetention({ daily: completeRuns(7), monthly: [], keepDaily: 0 }).deleteDaily).toEqual([]);
-    expect(planRetention({ daily: completeRuns(10), monthly: [], keepDaily: 8 }).deleteDaily).toEqual([dayId(8), dayId(9)]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: completeRuns(10), monthly: [], keepDaily: 3 }).deleteDaily).toEqual([dayId(7), dayId(8), dayId(9)]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: completeRuns(7), monthly: [], keepDaily: 0 }).deleteDaily).toEqual([]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: completeRuns(10), monthly: [], keepDaily: 8 }).deleteDaily).toEqual([dayId(8), dayId(9)]);
   });
 
   it("falls back to the default instead of deleting everything when keepDaily or keepMonthly is not a number", () => {
-    expect(planRetention({ daily: completeRuns(31), monthly: [], keepDaily: Number.NaN }).deleteDaily).toEqual([dayId(30)]);
-    expect(planRetention({ daily: [], monthly: months(13), keepMonthly: Number.NaN }).deleteMonthly).toEqual([months(13)[12]]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: completeRuns(31), monthly: [], keepDaily: Number.NaN }).deleteDaily).toEqual([dayId(30)]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: [], monthly: months(13), keepMonthly: Number.NaN }).deleteMonthly).toEqual([months(13)[12]]);
   });
 
   it("keeps both sides of a month boundary", () => {
-    const plan = planRetention({ daily: [{ id: "2026-01-31", complete: true, ageDays: 1 }, { id: "2026-02-01", complete: true, ageDays: 0 }], monthly: ["2026-01", "2026-02"] });
-    expect(plan).toEqual({ deleteDaily: [], deleteMonthly: [] });
+    const plan = planRetention({ nowMs: NOW.getTime(), daily: [{ id: "2026-01-31", complete: true, ageDays: 1 }, { id: "2026-02-01", complete: true, ageDays: 0 }], monthly: ["2026-01", "2026-02"] });
+    expect(plan).toEqual({ deleteDaily: [], deleteMonthly: [], futureRuns: [] });
   });
 
   it("treats a run id listed twice as complete if either copy is complete, and lists it once", () => {
     const daily = [...completeRuns(1).slice(0, 1), { id: dayId(10), complete: false, ageDays: 10 }, { id: dayId(10), complete: true, ageDays: 10 }];
-    expect(planRetention({ daily, monthly: [] }).deleteDaily).toEqual([]);
-    expect(planRetention({ daily: [{ id: dayId(50), complete: false, ageDays: 50 }, { id: dayId(50), complete: false, ageDays: 50 }], monthly: [] }).deleteDaily).toEqual([dayId(50)]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily, monthly: [] }).deleteDaily).toEqual([]);
+    expect(planRetention({ nowMs: NOW.getTime(), daily: [{ id: dayId(50), complete: false, ageDays: 50 }, { id: dayId(50), complete: false, ageDays: 50 }], monthly: [] }).deleteDaily).toEqual([dayId(50)]);
   });
 });
 
@@ -235,7 +235,7 @@ describe("applyRetention: permission", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission", keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission", keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
     expect(livePaths(store)).toEqual(before);
   });
@@ -260,7 +260,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: [] });
     expect(trash.mock.calls).toEqual([[folders[30]]]);
     const left = (await listRuns(store, NOW)).map((r) => r.runId);
     expect(left).toHaveLength(30);
@@ -291,7 +291,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -315,7 +315,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
     expect(livePaths(store)).toEqual(before);
   });
@@ -327,7 +327,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -340,7 +340,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -412,7 +412,7 @@ describe("applyRetention: daily and monthly folders", () => {
     const result = await applyRetention(store, NOW);
 
     // The unfinished duplicate is old, but the run is complete in its other folder: nothing may go.
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
     expect(complete).not.toBe(duplicate);
   });
@@ -459,7 +459,7 @@ describe("applyRetention: a manifest.json that is there but unreadable", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [dayId(4)] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [dayId(4)], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
     expect(livePaths(store)).toContain(`daily/${dayId(4)}/manifest.json`);
   });
@@ -473,7 +473,7 @@ describe("applyRetention: a manifest.json that is there but unreadable", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(4)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [dayId(4)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: [] });
     expect(trash.mock.calls).toEqual([[folder]]);
   });
 
@@ -487,7 +487,7 @@ describe("applyRetention: a manifest.json that is there but unreadable", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(4), dayId(5)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [dayId(6)] });
+    expect(result).toEqual({ trashedDaily: [dayId(4), dayId(5)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [dayId(6)], futureRuns: [] });
     expect(trash.mock.calls).toEqual([[first], [second]]);
   });
 
@@ -505,6 +505,7 @@ describe("applyRetention: a manifest.json that is there but unreadable", () => {
       trashedPool: 0,
       skipped: null,
       keptUnreadable: [dayId(4), dayId(5), dayId(6), dayId(9)],
+      futureRuns: [],
     });
     expect(trash).not.toHaveBeenCalled();
   });
@@ -518,7 +519,7 @@ describe("applyRetention: a manifest.json that is there but unreadable", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [dayId(7)] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [dayId(7)], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -551,7 +552,7 @@ describe("applyRetention: a manifest.json that is there but unreadable", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: ["2026-12", "2020-01"] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: ["2026-12", "2020-01"], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -566,7 +567,7 @@ describe("applyRetention: a manifest.json that is there but unreadable", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [dayId(5), "2026-01"] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [dayId(5), "2026-01"], futureRuns: [] });
     expect(livePaths(store)).toContain("blobs/main/only-here.png__aaaa0000");
     expect(livePaths(store)).toContain("blobs/assets/old-brand.pdf__bbbb1111");
     expect(livePaths(store)).not.toContain("blobs/main/unused.png__cccc2222");
@@ -580,7 +581,7 @@ describe("applyRetention: a manifest.json that is there but unreadable", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [dayId(5)] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [dayId(5)], futureRuns: [] });
   });
 });
 
@@ -594,7 +595,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [], futureRuns: [] });
     expect(trash.mock.calls).toEqual([[orphan]]);
     expect(livePaths(store)).toContain("blobs/main/logo.png__aaaa1111");
     expect(livePaths(store)).not.toContain("blobs/main/gone.png__bbbb2222");
@@ -680,7 +681,7 @@ describe("applyRetention: the shared pool", () => {
   it("does nothing to the pool when the vault has no pool yet", async () => {
     const { store, addRun } = makeVault();
     await addRun("daily", dayId(0));
-    expect(await applyRetention(store, NOW)).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
+    expect(await applyRetention(store, NOW)).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: [] });
   });
 
   it("mass-deletion guard: 201 trashable pool files trash none of them", async () => {
@@ -691,7 +692,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -702,7 +703,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 200, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 200, skipped: null, keptUnreadable: [], futureRuns: [] });
   });
 
   it("when the pool guard trips, a daily deletion made earlier in the same pass still stands and is reported", async () => {
@@ -712,7 +713,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [], futureRuns: [] });
   });
 
   it("does not touch the pool while there is no complete run to say what is in use", async () => {
@@ -724,7 +725,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(5)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [dayId(5)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: [] });
     expect(trash.mock.calls).toEqual([[abandoned]]);
     expect(livePaths(store)).toContain("blobs/main/unused.png__aaaa0000");
   });
@@ -738,7 +739,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -750,7 +751,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(4)], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [dayId(4)], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [], futureRuns: [] });
   });
 });
 
@@ -771,7 +772,7 @@ describe("applyRetention: unreadable pool lists", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [], futureRuns: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -804,7 +805,7 @@ describe("applyRetention: unreadable pool lists", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [] });
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [], futureRuns: [] });
   });
 
   it("never reads blobs-index.json.gz, which is encrypted and needs a key", async () => {
@@ -971,10 +972,250 @@ describe("promoteMonthly", () => {
     const store = new MemoryDriveStore();
     await seedDaily(store, "2026-02-03", { manifest: false });
 
-    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow(/2026-02-01/);
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow(/There is no daily backup 2026-02-01/);
     await expect(promoteMonthly(store, "2026-02-03")).rejects.toThrow(/not complete/);
     await expect(promoteMonthly(store, "2026-02")).rejects.toThrow(/not a run id/);
     await expect(promoteMonthly(store, "tmp")).rejects.toThrow(/not a run id/);
     expect(livePaths(store).some((p) => p.startsWith("monthly/"))).toBe(false);
+  });
+});
+
+describe("planRetention: folders dated in the future", () => {
+  const complete = (n: number) => ({ id: dayId(n), complete: true, ageDays: n });
+  const completeRuns = (count: number) => Array.from({ length: count }, (_, i) => complete(i));
+  const months = (count: number) => Array.from({ length: count }, (_, i) => new Date(Date.UTC(2026, 11 - i, 1)).toISOString().slice(0, 7));
+  const plan = (input: Omit<Parameters<typeof planRetention>[0], "nowMs">) => planRetention({ nowMs: NOW.getTime(), ...input });
+  /** A planted fake: complete, dated far ahead, so its age clamps to 0. */
+  const fake = (id: string) => ({ id, complete: true, ageDays: 0 });
+
+  it("never counts, keeps or deletes a daily run dated more than a day ahead, and reports it", () => {
+    const result = plan({ daily: [...completeRuns(31), fake("2099-01-01"), fake("2026-12-05"), fake("2027-03-09")], monthly: [] });
+    expect(result.deleteDaily).toEqual([dayId(30)]);
+    expect(result.futureRuns).toEqual(["2099-01-01", "2027-03-09", "2026-12-05"]);
+  });
+
+  it("leaves the real runs alone however many fakes are planted (the fakes take no place in the 30)", () => {
+    const fakes = Array.from({ length: 40 }, (_, i) => fake(`2099-02-${String((i % 28) + 1).padStart(2, "0")}`));
+    const result = plan({ daily: [...completeRuns(30), ...fakes], monthly: [] });
+    expect(result.deleteDaily).toEqual([]);
+    expect(result.futureRuns).toHaveLength(28);
+  });
+
+  it("tolerates tomorrow's date (clock skew) but it earns no extra place: the oldest real run stays", () => {
+    const result = plan({ daily: [...completeRuns(30), fake("2026-12-04")], monthly: [] });
+    expect(result.futureRuns).toEqual([]);
+    // 31 complete runs now, but the oldest real one is only 29 days old: it stays (age floor).
+    expect(result.deleteDaily).toEqual([]);
+  });
+
+  it("deletes a complete daily run only when it is past the keep count AND at least 30 days old", () => {
+    const tomorrow = fake("2026-12-04");
+    expect(plan({ daily: [tomorrow, ...completeRuns(31)], monthly: [] }).deleteDaily).toEqual([dayId(30)]);
+    // Ranked 31st but only 5 days old (an age that does not match its place): it stays.
+    expect(plan({ daily: [...completeRuns(30), { id: dayId(31), complete: true, ageDays: 5 }], monthly: [] }).deleteDaily).toEqual([]);
+    // The age floor follows the setting: with keepDaily 10 a run ranked 11th and 9 days old stays, 10 days old goes.
+    const ten = Array.from({ length: 10 }, (_, i) => complete(i));
+    expect(plan({ daily: [...ten, { id: dayId(30), complete: true, ageDays: 9 }], monthly: [], keepDaily: 10 }).deleteDaily).toEqual([]);
+    expect(plan({ daily: [...ten, { id: dayId(30), complete: true, ageDays: 10 }], monthly: [], keepDaily: 10 }).deleteDaily).toEqual([dayId(30)]);
+  });
+
+  it("never counts, keeps or deletes a month after the current month, and reports it", () => {
+    const result = plan({ daily: [], monthly: [...months(12), "2027-01", "2099-12"] });
+    expect(result.deleteMonthly).toEqual([]);
+    expect(result.futureRuns).toEqual(["2099-12", "2027-01"]);
+    expect(plan({ daily: [], monthly: [...months(13), "2027-01"] }).deleteMonthly).toEqual([months(13)[12]]);
+  });
+
+  it("does not report the same future run twice, or a name that is not a run id", () => {
+    const result = plan({ daily: [fake("2099-01-01"), fake("2099-01-01"), fake("latest")], monthly: ["2099-01", "2099-01", "2099-13"] });
+    expect(result.futureRuns).toEqual(["2099-01-01", "2099-01"]);
+  });
+
+  it("reports an unfinished future run too, and never plans to delete it", () => {
+    const result = plan({ daily: [{ id: "2099-01-01", complete: false, ageDays: 400 }, complete(0)], monthly: [] });
+    expect(result.deleteDaily).toEqual([]);
+    expect(result.futureRuns).toEqual(["2099-01-01"]);
+  });
+
+  it("refuses to plan without the current time", () => {
+    expect(() => planRetention({ daily: [], monthly: [] } as unknown as Parameters<typeof planRetention>[0])).toThrow(/nowMs/);
+    expect(() => planRetention({ daily: [], monthly: [], nowMs: Number.NaN })).toThrow(/nowMs/);
+  });
+});
+
+describe("applyRetention: a vault with forged future folders", () => {
+  /** What someone who can only add files could plant: complete looking runs dated far ahead, with an empty pool list. */
+  async function plant(v: Vault, ids: { daily?: string[]; monthly?: string[] }) {
+    for (const id of ids.daily ?? []) await v.addRun("daily", id, { refs: [] });
+    for (const id of ids.monthly ?? []) await v.addRun("monthly", id, { refs: [] });
+  }
+
+  it("keeps every real run through many passes, and trashes nothing, while the fakes sit there", async () => {
+    const v = makeVault();
+    for (let i = 0; i < 30; i += 1) await v.addRun("daily", dayId(i), { refs: ["main/a.png__aaaa0000"] });
+    for (let i = 0; i < 12; i += 1) await v.addRun("monthly", new Date(Date.UTC(2026, 11 - i, 1)).toISOString().slice(0, 7), { refs: ["main/a.png__aaaa0000"] });
+    await v.addPool("main", "a.png__aaaa0000", 40);
+    await plant(v, { daily: ["2099-01-01", "2099-01-02", "2099-01-03", "2099-01-04"], monthly: ["2099-01", "2099-02"] });
+    const before = livePaths(v.store);
+    const trash = vi.spyOn(v.store, "trash");
+
+    for (let pass = 0; pass < 6; pass += 1) {
+      const result = await applyRetention(v.store, NOW);
+      expect(result, `pass ${pass}`).toEqual({
+        trashedDaily: [],
+        trashedMonthly: [],
+        trashedPool: 0,
+        skipped: null,
+        keptUnreadable: [],
+        futureRuns: ["2099-02", "2099-01-04", "2099-01-03", "2099-01-02", "2099-01-01", "2099-01"],
+      });
+    }
+
+    expect(trash).not.toHaveBeenCalled();
+    expect(livePaths(v.store)).toEqual(before);
+  });
+
+  it("trashes the old real runs normally, and never a fake, when the vault really has too many", async () => {
+    const v = makeVault();
+    for (let i = 0; i < 32; i += 1) await v.addRun("daily", dayId(i));
+    await plant(v, { daily: ["2099-01-01"] });
+    const trash = vi.spyOn(v.store, "trash");
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result.trashedDaily).toEqual([dayId(30), dayId(31)]);
+    expect(result.futureRuns).toEqual(["2099-01-01"]);
+    expect(trash).toHaveBeenCalledTimes(2);
+    expect(livePaths(v.store).some((p) => p.startsWith("daily/2099-01-01/"))).toBe(true);
+  });
+
+  it("does not let an empty future folder hold the pool sweep back", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0), { refs: [] });
+    await v.addRun("daily", "2099-01-01", { complete: false });
+    await v.addPool("main", "unused.png__aaaa0000", 30);
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toMatchObject({ trashedPool: 1, skipped: null, futureRuns: ["2099-01-01"] });
+  });
+
+  it("does not let a future folder without a pool list stop the pool sweep", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0), { refs: [] });
+    await v.addRun("daily", "2099-01-01", { refs: "missing" });
+    await v.addPool("main", "unused.png__aaaa0000", 30);
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toMatchObject({ trashedPool: 1, skipped: null });
+  });
+
+  it("protects no pool file because a future folder lists it", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0), { refs: ["main/real.png__aaaa0000"] });
+    await v.addRun("daily", "2099-01-01", { refs: ["main/only-the-fake-lists-me.png__bbbb1111"] });
+    await v.addPool("main", "real.png__aaaa0000", 30);
+    await v.addPool("main", "only-the-fake-lists-me.png__bbbb1111", 30);
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result.trashedPool).toBe(1);
+    expect(livePaths(v.store)).toContain("blobs/main/real.png__aaaa0000");
+    expect(livePaths(v.store)).not.toContain("blobs/main/only-the-fake-lists-me.png__bbbb1111");
+  });
+
+  it("does not report an incomplete future monthly as an unreadable manifest", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0));
+    await v.addRun("monthly", "2099-01", { rawManifest: "garbage" });
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result.keptUnreadable).toEqual([]);
+    expect(result.futureRuns).toEqual(["2099-01"]);
+  });
+
+  it("reports nothing about the future when the role cannot trash (the pass does not look)", async () => {
+    const v = makeVault({ canTrash: false });
+    await v.addRun("daily", "2099-01-01");
+    expect((await applyRetention(v.store, NOW)).futureRuns).toEqual([]);
+  });
+
+  it("reports the future folders even when the guard trips", async () => {
+    const v = makeVault();
+    for (let i = 0; i < 33; i += 1) await v.addRun("daily", dayId(i));
+    await plant(v, { daily: ["2099-01-01"] });
+    const result = await applyRetention(v.store, NOW);
+    expect(result).toMatchObject({ skipped: "guard-tripped", trashedDaily: [], futureRuns: ["2099-01-01"] });
+  });
+});
+
+describe("applyRetention: a manifest that names another run", () => {
+  const foreign = (runId: string) => JSON.stringify(makeManifest({ runId }));
+
+  it("keeps and reports a daily folder whose manifest names another day, and protects its pool files", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0), { refs: [] });
+    await v.addRun("daily", dayId(5), { rawManifest: foreign(dayId(6)), refs: ["main/forged-run-lists-me.png__aaaa0000"] });
+    await v.addPool("main", "forged-run-lists-me.png__aaaa0000", 30);
+    await v.addPool("main", "unused.png__bbbb1111", 30);
+    const trash = vi.spyOn(v.store, "trash");
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toMatchObject({ trashedDaily: [], skipped: null, keptUnreadable: [dayId(5)], trashedPool: 1 });
+    expect(trash).toHaveBeenCalledTimes(1);
+    expect(livePaths(v.store)).toContain("blobs/main/forged-run-lists-me.png__aaaa0000");
+  });
+
+  it("keeps and reports a monthly folder whose manifest names a day of another month", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0));
+    await v.addRun("monthly", "2026-01", { rawManifest: foreign("2026-02-01") });
+    const result = await applyRetention(v.store, NOW);
+    expect(result.keptUnreadable).toEqual(["2026-01"]);
+    expect(result.trashedMonthly).toEqual([]);
+  });
+
+  it("does not count a mismatched run toward the 30 either", async () => {
+    const v = makeVault();
+    for (let i = 0; i < 30; i += 1) await v.addRun("daily", dayId(i));
+    await v.addRun("daily", dayId(31), { rawManifest: foreign(dayId(0)) });
+    const result = await applyRetention(v.store, NOW);
+    expect(result).toMatchObject({ trashedDaily: [], keptUnreadable: [dayId(31)] });
+  });
+});
+
+describe("promoteMonthly: two folders of the same day", () => {
+  it("copies the complete one when the unfinished one is listed first, instead of refusing", async () => {
+    const store = new MemoryDriveStore();
+    const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const unfinished = await store.ensureFolder(daily, "2026-02-01");
+    await store.upload(unfinished, "db-index.json", Buffer.from("{}"));
+    const holder = await store.ensureFolder(store.rootId, "second-folder-holder");
+    await store.upload(holder, "db-index.json", Buffer.from('{"index":true}'));
+    await store.upload(holder, POOL_REFS_FILE, Buffer.from("[]"));
+    await store.upload(holder, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
+    const realList = store.list.bind(store);
+    vi.spyOn(store, "list").mockImplementation(async (folderId) => {
+      const entries = await realList(folderId);
+      if (folderId !== daily) return entries;
+      const original = entries.find((e) => e.name === "2026-02-01");
+      return original ? [original, { ...original, id: holder }] : entries;
+    });
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+
+    expect(livePaths(store)).toContain("monthly/2026-02/manifest.json");
+    expect(livePaths(store)).toContain("monthly/2026-02/db-index.json");
+  });
+
+  it("still refuses when no folder of that day is complete, or when its manifest names another day", async () => {
+    const store = new MemoryDriveStore();
+    const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const folder = await store.ensureFolder(daily, "2026-02-01");
+    await store.upload(folder, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-02" }))));
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow(/not complete/);
   });
 });
