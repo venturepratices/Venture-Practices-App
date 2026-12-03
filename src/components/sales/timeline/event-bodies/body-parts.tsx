@@ -21,11 +21,15 @@ export function KV({ rows }: { rows: Array<{ k: string; v: ReactNode }> }) {
       {rows.map((r) => (
         <div key={r.k} className="contents">
           <dt className="font-medium text-muted-foreground">{r.k}</dt>
-          <dd className="min-w-0 break-words">{r.v}</dd>
+          <dd className="min-w-0 [overflow-wrap:anywhere]">{r.v}</dd>
         </div>
       ))}
     </dl>
   );
+}
+
+export function LongText({ children }: { children: ReactNode }) {
+  return <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-[13.5px] leading-[1.55]">{children}</div>;
 }
 
 export function Panel({ title, children }: { title?: string; children: ReactNode }) {

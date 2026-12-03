@@ -17,7 +17,7 @@ export function TaskBody({ event, onJump }: BodyProps) {
           { k: "Related lead", v: na(str(r, "lead")) },
         ]}
       />
-      <Panel title="Notes"><div className="whitespace-pre-wrap">{na(str(r, "notes"))}</div></Panel>
+      <Panel title="Notes"><div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{na(str(r, "notes"))}</div></Panel>
       <Related raw={r} onJump={onJump} />
     </div>
   );

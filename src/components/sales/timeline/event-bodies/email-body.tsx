@@ -28,7 +28,7 @@ export function EmailBody({ event, onJump }: BodyProps) {
           { k: "In reply to", v: "Linked in a later PR" },
         ]}
       />
-      <Panel title="Body preview"><div className="whitespace-pre-wrap">{na(str(r, "body"))}</div></Panel>
+      <Panel title="Body preview"><div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{na(str(r, "body"))}</div></Panel>
       {event.direction === "out" && attachments.length > 0 && (
         <Panel title="Attachments">
           <ul className="space-y-1">{attachments.map((a) => <li key={a}>{a}</li>)}</ul>

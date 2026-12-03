@@ -26,14 +26,14 @@ import type { TimelineV2Page } from "@/lib/sales/timeline-v2";
 type KindKey = TimelineEventKind | "all";
 const pinKey = (kind: string, sourceId: string) => `${kind}:${sourceId}`;
 
-export function TimelineV2({ target, initial }: { target: { kind: "lead" | "deal"; id: string }; initial: TimelineV2Page }) {
+export function TimelineV2({ target, initial, initialEventId = null }: { target: { kind: "lead" | "deal"; id: string }; initial: TimelineV2Page; initialEventId?: string | null }) {
   const [now] = useState(() => new Date());
   const [page, setPage] = useState<TimelineV2Page>(initial);
   const [query, setQuery] = useState("");
   const [kinds, setKinds] = useState<Set<KindKey>>(new Set(["all"]));
   const [actors, setActors] = useState<Set<string>>(new Set());
   const [showingEarlier, setShowingEarlier] = useState(false);
-  const [openEventId, setOpenEventId] = useState<string | null>(null);
+  const [openEventId, setOpenEventId] = useState<string | null>(initialEventId);
   const [loadingMore, setLoadingMore] = useState(false);
   const [activeMonth, setActiveMonth] = useState<string | null>(null);
   const pendingJumpRef = useRef<{ kind: "month" | "event"; key: string } | null>(null);
