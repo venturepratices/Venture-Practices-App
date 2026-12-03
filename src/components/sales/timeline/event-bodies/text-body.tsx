@@ -1,19 +1,14 @@
 import { TimelineLink } from "../timeline-link";
-import { Badge, KV, Related, na, str, type BodyProps } from "./body-parts";
+import { KV, Related, na, str, type BodyProps } from "./body-parts";
 
 export function TextBody({ event, onJump }: BodyProps) {
   const r = event.raw;
   const inbound = event.direction === "in";
-  const workflow = str(r, "workflow");
-  const sentBy = str(r, "sentBy");
+  // Workflow/segments fields are future HighLevel data
   const rows = [
     { k: "Channel", v: na(str(r, "channel") ?? "SMS") },
-    { k: "From", v: na(str(r, "from")) },
-    { k: "To", v: na(str(r, "to")) },
-    { k: "Status", v: <Badge>{na(str(r, "status"))}</Badge> },
-    { k: "Segments", v: na(str(r, "segments")) },
-    ...(workflow ? [{ k: "Workflow", v: workflow }] : []),
-    ...(sentBy ? [{ k: "Sent by", v: sentBy }] : []),
+    { k: "Direction", v: inbound ? "Inbound" : event.direction === "out" ? "Outbound" : "Not available" },
+    { k: "Sender", v: event.direction === "out" ? event.actor.name : "Lead" },
     { k: "HL message ID", v: na(str(r, "messageId")) },
     { k: "Full thread", v: <TimelineLink dest="Conversation thread" ext>Open thread</TimelineLink> },
   ];

@@ -48,3 +48,16 @@ test("text and email bodies render HL body as text (XSS pin)", () => {
     expect(html).toMatch(/&lt;img/);
   }
 });
+
+test("text body reflects direction from event.direction", () => {
+  const out = render({ ...fakeEvent("text"), direction: "out" });
+  const inn = render({ ...fakeEvent("text"), direction: "in" });
+  expect(out).toContain("Outbound");
+  expect(inn).toContain("Inbound");
+  expect(inn).toContain("Lead");
+});
+
+test("call body shows event.actor.name as Rep", () => {
+  const html = render({ ...fakeEvent("call"), actor: { id: "u2", name: "Robert Rep", role: "team" } });
+  expect(html).toContain("Robert Rep");
+});

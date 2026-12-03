@@ -1,3 +1,4 @@
+// Fields in this body read from `event.raw` keys that only appear once a Meta Ads / Form webhook / Calendar webhook / Pipeline event enricher is wired up. Until then most fields show "Not available"; the layout is the final target.
 import { ArrowRight } from "lucide-react";
 import { Badge, KV, Related, na, str, when, type BodyProps } from "./body-parts";
 

@@ -2,6 +2,7 @@ import { Badge, KV, Panel, Related, na, str, type BodyProps } from "./body-parts
 
 export function EmailBody({ event, onJump }: BodyProps) {
   const r = event.raw;
+  // Opens, clicks, attachments, thread and reply links are future-source stubs (the sources do not carry them yet).
   const opened = str(r, "opens");
   const clicks = str(r, "clicks");
   const attachments = Array.isArray(r.attachments) ? r.attachments.filter((a): a is string => typeof a === "string") : [];
@@ -10,8 +11,8 @@ export function EmailBody({ event, onJump }: BodyProps) {
       <KV
         rows={[
           { k: "Subject", v: na(str(r, "subject") ?? event.title) },
-          { k: "From", v: na(str(r, "from")) },
-          { k: "To", v: na(str(r, "to")) },
+          { k: "From", v: str(r, "fromName") ?? str(r, "fromEmail") ?? event.actor.name },
+          { k: "To", v: na(str(r, "to")) }, // placeholder: sources do not carry `to` yet
           {
             k: "Status",
             v: (
@@ -22,9 +23,9 @@ export function EmailBody({ event, onJump }: BodyProps) {
               </span>
             ),
           },
-          { k: "Thread", v: na(str(r, "thread")) },
+          { k: "Thread", v: "Linked in a later PR" },
           { k: "Gmail message ID", v: na(str(r, "messageId")) },
-          { k: "In reply to", v: na(str(r, "inReplyTo")) },
+          { k: "In reply to", v: "Linked in a later PR" },
         ]}
       />
       <Panel title="Body preview"><div className="whitespace-pre-wrap">{na(str(r, "body"))}</div></Panel>
