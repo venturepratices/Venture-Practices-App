@@ -992,6 +992,36 @@ describe("several files with one name (a lost Drive answer can leave a copy behi
   });
 });
 
+describe("what a pooled file's Drive properties say", () => {
+  /** Sets the Drive properties of a pooled file without changing its bytes. */
+  async function setProperties(f: Fixture, driveFileName: string, appProperties: Record<string, string>): Promise<void> {
+    const blobs = (await f.store.list(f.store.rootId)).find((e) => e.isFolder && e.name === "blobs");
+    const main = (await f.store.list((blobs as { id: string }).id)).find((e) => e.isFolder && e.name === "main");
+    const folderId = (main as { id: string }).id;
+    const file = (await f.store.list(folderId)).find((e) => e.name === driveFileName);
+    await f.store.upload(folderId, driveFileName, await f.store.download((file as { id: string }).id), { appProperties });
+  }
+
+  it("are never trusted: wrong or keyed-looking ones do not stop a good file, and right-looking ones do not save a bad one", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    const [first] = f.blobEntries;
+
+    // A keyed run's properties are keyed hashes and a sealed box, not the plaintext sha256 the old ones held.
+    await setProperties(f, first.driveFileName, { sha256: "f".repeat(64), etag: "0".repeat(64), sha256Box: "bm90IHRoZSByZWFsIGJveA==" });
+    const good = fakeTarget();
+    expect(await restoreBlobs(f.store, await run(f), { main: good.target, assets: good.target }, { masterKey: f.masterKey })).toMatchObject({ put: 2, problems: [] });
+    expect(await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10 })).toMatchObject({ ok: true, problems: [] });
+
+    // Properties that claim the index's own sha256 do not make a damaged file pass: only the locked index and the tag decide.
+    await changeFile(f.store, `blobs/main/${first.driveFileName}`, (bytes) => flipByte(bytes, 1));
+    await setProperties(f, first.driveFileName, { sha256: first.sha256, etag: first.etag });
+    const bad = fakeTarget();
+    const outcome = await restoreBlobs(f.store, await run(f), { main: bad.target, assets: bad.target }, { masterKey: f.masterKey });
+    expect(outcome.problems).toHaveLength(1);
+    expect(bad.stored.map((s) => s.pathname)).toEqual(["assets/c1/logo.png"]);
+  });
+});
+
 describe("restoreBlobs", () => {
   it("puts each file into its own store under its original path, with the decrypted bytes", async () => {
     const f = await buildRun({ blobs: BLOBS });
