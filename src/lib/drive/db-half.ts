@@ -12,6 +12,19 @@ import type { DbIndex, DriveEntry, DriveStore, PartEntry, TableEntry } from "./t
 export const DB_INDEX_FILE = "db-index.json";
 
 /**
+ * The database half did not finish inside its time box, so the tick stopped on purpose
+ * (rather than be killed by the platform mid-write) and wrote no manifest.
+ */
+export class DatabaseHalfTooSlowError extends Error {
+  constructor() {
+    super(
+      "The database copy did not finish inside its time box, so this backup tick stopped before the function would have been cut off. Nothing was marked finished; the next tick starts the database copy again."
+    );
+    this.name = "DatabaseHalfTooSlowError";
+  }
+}
+
+/**
  * A locked tick found a file in today's run folder (a database table part, or the list of
  * uploaded files saved by an earlier tick) that is not locked with the current key and that
  * it could not replace or prove harmless (the backup account cannot delete it). The run

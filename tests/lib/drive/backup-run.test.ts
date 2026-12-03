@@ -17,6 +17,7 @@ vi.mock("@vercel/blob", () => ({ put: vi.fn(), list: vi.fn(), del: vi.fn() }));
 import {
   EncryptionKeyMissingError,
   MAX_BLOB_BYTES,
+  DatabaseHalfTooSlowError,
   README_FILE,
   StaleTablePartError,
   VaultKeyMissingError,
@@ -2042,5 +2043,24 @@ describe("runBackupTick: a keyed vault shows no uploaded file name", () => {
     const { store, deps } = setup({ tables: ONLY_MEMBERS, blobs, masterKey: randomBytes(32) });
     await runBackupTick(deps);
     expect(manifestOf(store, RUN1).blobs.skipped.map((s) => s.pathname)).toEqual(["store:main", "store:assets"]);
+  });
+});
+
+describe("runBackupTick: options for the chain (startedAt, finish)", () => {
+  it("counts the time budget from opts.startedAt, so time spent before the tick is not given again", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "alpha");
+    const { deps } = setup({ blobs });
+
+    const result = await runBackupTick(deps, { budgetMs: 10_000, startedAt: Date.now() - 20_000 });
+
+    expect(result.status).toBe("in-progress");
+    expect(blobs.opened.get("sales-files/a.pdf")).toBeUndefined();
+  });
+
+  it("exports DatabaseHalfTooSlowError with a fixed plain-English message", () => {
+    const error = new DatabaseHalfTooSlowError();
+    expect(error.name).toBe("DatabaseHalfTooSlowError");
+    expect(error.message).toMatch(/database copy did not finish/i);
   });
 });

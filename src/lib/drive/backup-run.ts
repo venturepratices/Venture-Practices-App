@@ -21,7 +21,7 @@ import type { BlobIndexEntry, BlobSource, DbIndex, DriveEntry, DriveStore, Encry
 export { WrongKeyError } from "./crypto";
 export { README_FILE } from "./backup-readme";
 export { BLOBS_PROGRESS_FILE } from "./blob-progress";
-export { DB_INDEX_FILE, StaleTablePartError } from "./db-half";
+export { DB_INDEX_FILE, DatabaseHalfTooSlowError, StaleTablePartError } from "./db-half";
 export { MAX_BLOB_BYTES, dataKeyId, poolStoredName } from "./pool-copy";
 export type { Skipped } from "./pool-copy";
 
@@ -87,8 +87,22 @@ type Vault = { dataKey: Buffer; encryption: EncryptionInfo; isNew: boolean } | n
  * lack of space or permission. One unreadable, oversize or never-answering blob, or a
  * Blob store that cannot be listed, never throws: it is listed under `skipped`.
  */
-export async function runBackupTick(deps: BackupTickDeps, opts: { budgetMs?: number; graceMs?: number; runId?: string } = {}): Promise<TickResult> {
-  const timing = { start: Date.now(), budgetMs: opts.budgetMs ?? DEFAULT_BUDGET_MS, graceMs: opts.graceMs ?? DEFAULT_GRACE_MS };
+export type BackupTickOptions = {
+  budgetMs?: number;
+  graceMs?: number;
+  runId?: string;
+  /** Epoch ms the function started (before the lease and the writable check). Every budget and hard limit counts from it. Default: now. */
+  startedAt?: number;
+  /**
+   * The last tick the chain will run today: once the database half is done, files this tick
+   * cannot copy are listed as skipped ("not copied yet") and the run is finalized as partial,
+   * so the database is restorable even when the Blob store holds more than a day can copy.
+   */
+  finish?: boolean;
+};
+
+export async function runBackupTick(deps: BackupTickDeps, opts: BackupTickOptions = {}): Promise<TickResult> {
+  const timing = { start: opts.startedAt ?? Date.now(), budgetMs: opts.budgetMs ?? DEFAULT_BUDGET_MS, graceMs: opts.graceMs ?? DEFAULT_GRACE_MS };
   const { store } = deps;
   const runId = opts.runId ?? dateKey(deps.now());
   if (!isRunId(runId)) throw new RangeError(`runId must be a real date written like 2026-12-03, not "${runId}"`);
