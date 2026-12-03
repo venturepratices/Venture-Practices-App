@@ -1194,6 +1194,22 @@ describe("runBackupTick: a database half that cannot be trusted is written again
     expect(report.problems).toEqual([]);
   });
 
+  it("when an unkeyed tick finds locked parts (key file and key both gone), so a plaintext manifest never lists locked parts", async () => {
+    const masterKey = randomBytes(32);
+    const { store, deps, clock } = setup({ blobs: withOneBlob(), masterKey });
+    await runBackupTick(deps, { budgetMs: 0 });
+    await store.trash((await store.list(store.rootId)).find((e) => e.name === "vault-key.json")!.id);
+
+    clock.now = new Date("2026-12-03T10:30:00.000Z");
+    const second = await runBackupTick({ ...deps, masterKey: null });
+
+    expect(second).toMatchObject({ status: "complete", encrypted: false });
+    const manifest = manifestOf(store, RUN1);
+    expect(manifest.encryption).toBe("none");
+    for (const entry of Object.values(manifest.tables)) for (const part of entry.parts) expect(part.crypt).toBeUndefined();
+    expect((await verifyRun(store, RUN1, { masterKey: null, sampleBlobs: 10 })).problems).toEqual([]);
+  });
+
   it("when a key was added after a plaintext tick, leaving no readable table value anywhere in tables/", async () => {
     const masterKey = randomBytes(32);
     const needle = "secret-needle-4c1f";
