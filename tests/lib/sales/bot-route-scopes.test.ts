@@ -23,6 +23,7 @@ const OPEN_TO_BOTS: Record<string, string> = {
   "POST leads": "create",
   "GET leads/[leadId]": "read",
   "GET leads/[leadId]/timeline": "read",
+  "GET leads/[leadId]/timeline-v2": "read",
   "POST leads/[leadId]/notes": "notes",
   "POST leads/[leadId]/activities": "activities",
 };

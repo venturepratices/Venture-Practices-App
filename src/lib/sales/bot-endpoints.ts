@@ -16,6 +16,7 @@ export const BOT_SCOPE_ENDPOINTS: readonly { scope: BotScope; endpoints: BotEndp
       { method: "GET", path: "/api/sales/leads", what: "List leads" },
       { method: "GET", path: "/api/sales/leads/{leadId}", what: "Open one lead" },
       { method: "GET", path: "/api/sales/leads/{leadId}/timeline", what: "A lead's history" },
+      { method: "GET", path: "/api/sales/leads/{leadId}/timeline-v2", what: "One page of a lead's rich timeline (v2): events, snapshot, journey, next-up, pins, team" },
     ],
   },
   {
