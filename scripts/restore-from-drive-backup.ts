@@ -27,7 +27,7 @@ import {
 } from "../src/lib/drive/restore";
 import type { DriveStore, Manifest } from "../src/lib/drive/types";
 import { isPrismaError } from "../src/lib/prisma-errors";
-import { RestoreCountError, restoreSnapshot } from "../src/lib/restore-snapshot";
+import { DEFAULT_RESTORE_TIMEOUT_MS, MAX_RESTORE_TIMEOUT_MS, RestoreCountError, RestoreTimeoutSettingError, parseRestoreTimeout, restoreSnapshot } from "../src/lib/restore-snapshot";
 import { safeEqualSecret } from "../src/lib/secret-compare";
 
 /**
@@ -71,6 +71,8 @@ import { safeEqualSecret } from "../src/lib/secret-compare";
  *                                      from any other database. Read the "Restoring into database ... on
  *                                      ..." line the command prints before it erases anything.
  *   BACKUP_ENCRYPTION_KEY              the master key (or --key-file)
+ *   RESTORE_TRANSACTION_TIMEOUT_MS     optional: how long the restore may run, in milliseconds (default 120000, the most 3600000).
+ *                                      Raise it when the restore stops with "took longer than the time allowed".
  *   GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON, GOOGLE_DRIVE_BACKUP_FOLDER_ID   the vault (or --from-folder)
  *   RESTORE_BLOB_READ_WRITE_TOKEN, RESTORE_ASSETS_READ_WRITE_TOKEN     for --blobs: the NEW stores
  *
@@ -377,6 +379,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
 
     // Everything that can be refused without touching the vault or a database comes first.
     const restoreUrl = (env.RESTORE_DATABASE_URL ?? "").trim();
+    let timeoutMs = DEFAULT_RESTORE_TIMEOUT_MS;
     if (!args.verifyOnly) {
       if (!restoreUrl) {
         throw new CliError(
@@ -385,6 +388,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
         );
       }
       secrets.push(...secretsIn(restoreUrl));
+      timeoutMs = readTimeout(env);
       // Same database as the live one: refused here, before any connection is opened.
       refuseUnsafeTarget(restoreUrl, env.DATABASE_URL, 0, true);
       refuseWrongConfirmHost(args, restoreUrl);
@@ -463,7 +467,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
       );
       let result: Awaited<ReturnType<typeof restoreSnapshot>>;
       try {
-        result = await restoreSnapshot(prisma, snapshot, { onWarning: err });
+        result = await restoreSnapshot(prisma, snapshot, { onWarning: err, transactionTimeoutMs: timeoutMs });
       } catch (error) {
         if (error instanceof RestoreCountError) {
           // The transaction committed: the target was wiped and refilled.
@@ -471,9 +475,10 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
         } else if (isTransactionTimeout(error)) {
           // Rolled back too, but not a data problem: fixed text only, none of Prisma's message (it can hold the address).
           err(
-            `${label} FAILED: the database stopped the restore before it finished: one pass took longer than the time allowed ` +
+            `${label} FAILED: the database stopped the restore before it finished: one pass took longer than the time allowed (${timeoutMs / 1000} seconds) ` +
               "(the database was too slow, or the backup is too big for one pass). Nothing was changed: the transaction was rolled back. " +
-              "Try again from a machine with a faster connection to the database, or on a bigger database tier."
+              "Try again from a machine with a faster connection to the database, or on a bigger database tier. " +
+              `You can also allow more time: set RESTORE_TRANSACTION_TIMEOUT_MS to a number of milliseconds (it is ${timeoutMs} now; the most allowed is ${MAX_RESTORE_TIMEOUT_MS}) and run again.`
           );
         } else {
           // The transaction failed and rolled back.
@@ -512,6 +517,16 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
     }
   } catch (error) {
     return report(error, err, secrets);
+  }
+}
+
+/** The restore's time limit from RESTORE_TRANSACTION_TIMEOUT_MS, or a refusal (printed as it is) before anything is touched. */
+function readTimeout(env: Env): number {
+  try {
+    return parseRestoreTimeout(env.RESTORE_TRANSACTION_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof RestoreTimeoutSettingError) throw new CliError(error.message);
+    throw error;
   }
 }
 

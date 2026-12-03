@@ -178,6 +178,7 @@ describe("createRestoreClient", () => {
 // A stand-in for the target database: records every call and counts rows from `before` until the restore ran, then from `after`.
 function stubDb(counts: { before?: Record<string, number>; after?: Record<string, number>; failCountAfterRestore?: Error } = {}) {
   const calls: string[] = [];
+  const transactionOptions: unknown[] = [];
   let restored = false;
   const delegate = (model: string) =>
     new Proxy(
@@ -193,8 +194,9 @@ function stubDb(counts: { before?: Record<string, number>; after?: Record<string
     );
   const tx = new Proxy({}, { get: (_target, prop) => delegate(String(prop)) });
   const own: Record<string, unknown> = {
-    $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+    $transaction: async (fn: (tx: unknown) => Promise<unknown>, options?: unknown) => {
       calls.push("$transaction");
+      transactionOptions.push(options);
       await fn(tx);
       restored = true;
     },
@@ -203,7 +205,7 @@ function stubDb(counts: { before?: Record<string, number>; after?: Record<string
     },
   };
   const client = new Proxy(own, { get: (target, prop) => (prop in target ? target[prop as string] : delegate(String(prop))) });
-  return { client, calls };
+  return { client, calls, transactionOptions };
 }
 
 function harness(f: Fixture, db: ReturnType<typeof stubDb> = stubDb(), deps: Pick<NonNullable<Parameters<typeof runCli>[2]>, "ask"> = {}) {
@@ -961,14 +963,15 @@ describe("restore command: the code version of the backup", () => {
 
 describe("restore command: a restore that fails inside the transaction", () => {
   /** A database whose restore transaction fails with `error` (what Prisma throws is a plain Error with a code). */
-  async function failingRestore(error: Error) {
+  async function failingRestore(error: Error, extraEnv: Record<string, string> = {}) {
     const f = await buildRun();
     const db = stubDb();
     const failing = new Proxy(db.client as object, {
       get: (target, prop) => (prop === "$transaction" ? async () => Promise.reject(error) : Reflect.get(target, prop)),
     });
     const out: string[] = [];
-    const code = await runCli(["--dry-run"], { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...ENV }, {
+    const code = await runCli(["--dry-run"], { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...ENV, ...extraEnv }, {
+      ask: null,
       createStore: async () => f.store,
       createClient: () => failing as never,
       out: (l) => out.push(l),
@@ -1012,6 +1015,21 @@ describe("restore command: a restore that fails inside the transaction", () => {
     expect(text).toMatch(/too slow, or the backup is too big for one pass/);
   });
 
+  it("names the setting and the time that ran out when the transaction times out", async () => {
+    const reason = new Error("Transaction API error: A createMany cannot be executed on an expired transaction.");
+    for (const [setting, seconds] of [[undefined, "120"], ["300000", "300"], ["1500", "1.5"]] as const) {
+      const { code, text } = await failingRestore(Object.assign(reason, { code: "P2028" }), setting === undefined ? {} : { RESTORE_TRANSACTION_TIMEOUT_MS: setting });
+      expect(code).toBe(1);
+      expect(text, String(setting)).toContain(`longer than the time allowed (${seconds} seconds)`);
+      expect(text).toContain("RESTORE_TRANSACTION_TIMEOUT_MS");
+      expect(text).toContain("3600000");
+      // The old advice and its meaning stay.
+      expect(text).toMatch(/too slow, or the backup is too big for one pass/);
+      expect(text).toMatch(/Nothing was changed.*rolled back/);
+      expect(text).toMatch(/faster connection.*bigger database tier/);
+    }
+  });
+
   it("keeps the database refused the data message for a real constraint or layout error", async () => {
     for (const code of ["P2003", "P2002", "P2022", "P2021"]) {
       const { text } = await failingRestore(Object.assign(new Error(`Invalid createMany() invocation:\nconstraint violated (${RESTORE_URL})`), { code }));
@@ -1019,6 +1037,40 @@ describe("restore command: a restore that fails inside the transaction", () => {
       expect(text, code).not.toMatch(/too slow/);
       expect(text, code).not.toContain("restore-pw-123");
     }
+  });
+});
+
+describe("restore command: the time allowed for the restore transaction", () => {
+  it("allows two minutes unless RESTORE_TRANSACTION_TIMEOUT_MS says otherwise", async () => {
+    const f = await buildRun();
+    for (const [setting, expected] of [[undefined, 120_000], ["", 120_000], ["600000", 600_000], ["3600000", 3_600_000]] as const) {
+      const db = stubDb({ after: MATCHING_COUNTS });
+      const h = harness(f, db);
+      const env: Record<string, string | undefined> = { ...ENV };
+      if (setting !== undefined) env.RESTORE_TRANSACTION_TIMEOUT_MS = setting;
+      expect(await h.run(["--dry-run"], env), String(setting)).toBe(0);
+      expect(db.transactionOptions, String(setting)).toEqual([{ timeout: expected }]);
+    }
+  });
+
+  it("refuses a setting that is not a whole number of milliseconds up to an hour, before the vault is read, and never echoes it", async () => {
+    const f = await buildRun();
+    for (const bad of ["abc", "0", "-5", "1.5", "1e6", "3600001", "ten-minutes", "600000ms"]) {
+      const h = harness(f, stubDb({ after: MATCHING_COUNTS }));
+      expect(await h.run(["--dry-run"], { ...ENV, RESTORE_TRANSACTION_TIMEOUT_MS: bad }), bad).toBe(1);
+      expect(h.text()).toContain("RESTORE_TRANSACTION_TIMEOUT_MS must be a whole number of milliseconds");
+      expect(h.text()).not.toContain("The restore stopped");
+      expect(h.text()).toContain("Nothing was changed.");
+      expect(h.createStore).not.toHaveBeenCalled();
+      expect(h.createClient).not.toHaveBeenCalled();
+      if (bad.length > 3) expect(h.text()).not.toContain(bad);
+    }
+  });
+
+  it("does not look at the setting for --verify-only, which restores nothing", async () => {
+    const f = await buildRun();
+    const h = harness(f);
+    expect(await h.run(["--verify-only"], { RESTORE_TRANSACTION_TIMEOUT_MS: "nonsense" })).toBe(0);
   });
 });
 

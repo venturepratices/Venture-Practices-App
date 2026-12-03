@@ -32,8 +32,46 @@ export type RestoreResult = {
   warnings: string[];
 };
 
-/** `onWarning` is called the moment each warning is known (the wipe warnings before the transaction starts); `warnings` in the result holds them all. */
-export type RestoreOptions = { onWarning?: (message: string) => void };
+/**
+ * `onWarning` is called the moment each warning is known (the wipe warnings before the transaction starts); `warnings` in the result holds them all.
+ * `transactionTimeoutMs` is how long the one restore transaction may run (default DEFAULT_RESTORE_TIMEOUT_MS): a big database
+ * on a slow connection may need longer. A value that is not a whole number from 1 to MAX_RESTORE_TIMEOUT_MS throws before anything is touched.
+ */
+export type RestoreOptions = { onWarning?: (message: string) => void; transactionTimeoutMs?: number };
+
+/** How long the restore transaction may run unless asked otherwise: two minutes. */
+export const DEFAULT_RESTORE_TIMEOUT_MS = 120_000;
+
+/** The longest the restore transaction may be given: one hour. */
+export const MAX_RESTORE_TIMEOUT_MS = 3_600_000;
+
+/** The time asked for is not a whole number of milliseconds from 1 to MAX_RESTORE_TIMEOUT_MS. Fixed text: the value is never repeated. */
+export class RestoreTimeoutSettingError extends Error {
+  constructor() {
+    super(
+      `RESTORE_TRANSACTION_TIMEOUT_MS must be a whole number of milliseconds from 1 to ${MAX_RESTORE_TIMEOUT_MS} (one hour), for example 600000 for ten minutes. ` +
+        "The value given was not used. Nothing was changed."
+    );
+    this.name = "RestoreTimeoutSettingError";
+  }
+}
+
+function isValidRestoreTimeout(ms: number): boolean {
+  return Number.isInteger(ms) && ms >= 1 && ms <= MAX_RESTORE_TIMEOUT_MS;
+}
+
+/**
+ * The restore transaction's time limit from the RESTORE_TRANSACTION_TIMEOUT_MS setting: the default when it is not
+ * set (or only blanks), otherwise digits only (no sign, point, exponent or unit) from 1 to MAX_RESTORE_TIMEOUT_MS,
+ * or RestoreTimeoutSettingError.
+ */
+export function parseRestoreTimeout(raw: string | undefined): number {
+  const text = (raw ?? "").trim();
+  if (text === "") return DEFAULT_RESTORE_TIMEOUT_MS;
+  const ms = /^[0-9]+$/.test(text) ? Number(text) : Number.NaN;
+  if (!isValidRestoreTimeout(ms)) throw new RestoreTimeoutSettingError();
+  return ms;
+}
 
 /**
  * Something failed AFTER the transaction committed (the final count check, or
@@ -119,6 +157,7 @@ export async function restoreSnapshot(
   snapshot: RestorableSnapshot,
   opts: RestoreOptions = {}
 ): Promise<RestoreResult> {
+  if (opts.transactionTimeoutMs !== undefined && !isValidRestoreTimeout(opts.transactionTimeoutMs)) throw new RestoreTimeoutSettingError();
   const warnings: string[] = [];
   const warn = (message: string) => {
     warnings.push(message);
@@ -345,7 +384,8 @@ export async function restoreSnapshot(
       if (t.ghlSyncOutboxes?.length) await tx.ghlSyncOutbox.createMany({ data: t.ghlSyncOutboxes as never });
       if (t.ghlSyncConfigs?.length) await tx.ghlSyncConfig.createMany({ data: t.ghlSyncConfigs as never });
     },
-    { timeout: 120_000 }
+    // Two minutes (DEFAULT_RESTORE_TIMEOUT_MS) unless the caller asked for another time.
+    opts.transactionTimeoutMs === undefined ? { timeout: 120_000 } : { timeout: opts.transactionTimeoutMs }
   );
 
   // The transaction has committed. From here a failure no longer means "nothing was changed".

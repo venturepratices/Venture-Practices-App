@@ -7,7 +7,18 @@ vi.mock("@vercel/blob", () => ({ put: vi.fn(), list: vi.fn(), del: vi.fn() }));
 
 const { BACKUP_MODEL_KEYS } = await import("@/lib/backup");
 const { V3_SNAPSHOT_TABLES } = await import("@/lib/restore-helpers");
-const { CURRENT_SNAPSHOT_VERSION, RestoreCountError, SNAPSHOT_TABLE_KEYS, countTables, restoreSnapshot, snapshotWarnings } = await import("@/lib/restore-snapshot");
+const {
+  CURRENT_SNAPSHOT_VERSION,
+  DEFAULT_RESTORE_TIMEOUT_MS,
+  MAX_RESTORE_TIMEOUT_MS,
+  RestoreCountError,
+  RestoreTimeoutSettingError,
+  SNAPSHOT_TABLE_KEYS,
+  countTables,
+  parseRestoreTimeout,
+  restoreSnapshot,
+  snapshotWarnings,
+} = await import("@/lib/restore-snapshot");
 const { BACKUP_VERSION } = await import("@/lib/backup");
 
 import type { RestorableSnapshot } from "@/lib/restore-snapshot";
@@ -166,6 +177,31 @@ describe("restoreSnapshot", () => {
     expect(transactionOptions).toEqual([{ timeout: 120_000 }]);
   });
 
+  it("gives the one transaction the time it was asked for, and the default when it was not asked", async () => {
+    const asked = stubPrisma();
+    await restoreSnapshot(asked.prisma, snapshot({ teamMembers: [{ id: "a" }] }), { transactionTimeoutMs: 600_000 });
+    expect(asked.transactionOptions).toEqual([{ timeout: 600_000 }]);
+
+    const edge = stubPrisma();
+    await restoreSnapshot(edge.prisma, snapshot({}), { transactionTimeoutMs: MAX_RESTORE_TIMEOUT_MS });
+    expect(edge.transactionOptions).toEqual([{ timeout: MAX_RESTORE_TIMEOUT_MS }]);
+
+    const plain = stubPrisma();
+    await restoreSnapshot(plain.prisma, snapshot({}), {});
+    expect(plain.transactionOptions).toEqual([{ timeout: DEFAULT_RESTORE_TIMEOUT_MS }]);
+    expect(DEFAULT_RESTORE_TIMEOUT_MS).toBe(120_000);
+    expect(MAX_RESTORE_TIMEOUT_MS).toBe(3_600_000);
+  });
+
+  it("refuses a time that is not a whole number from 1 to the cap, before any transaction starts", async () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, MAX_RESTORE_TIMEOUT_MS + 1]) {
+      const { prisma, events } = stubPrisma();
+      const error = await restoreSnapshot(prisma, snapshot({}), { transactionTimeoutMs: bad }).catch((e: unknown) => e);
+      expect(error, String(bad)).toBeInstanceOf(RestoreTimeoutSettingError);
+      expect(events, String(bad)).toEqual([]);
+    }
+  });
+
   it("reports each warning as it happens: the wipe warnings before the transaction, the bot key note after it", async () => {
     const { prisma, events } = stubPrisma();
     const seen: string[] = [];
@@ -240,6 +276,38 @@ describe("restoreSnapshot failure phases", () => {
       },
     }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(RestoreCountError);
+  });
+});
+
+describe("parseRestoreTimeout", () => {
+  it("uses the default when nothing is set, or only blanks", () => {
+    for (const raw of [undefined, "", "   "]) expect(parseRestoreTimeout(raw), String(raw)).toBe(DEFAULT_RESTORE_TIMEOUT_MS);
+  });
+
+  it("reads a whole number of milliseconds from 1 up to the cap", () => {
+    expect(parseRestoreTimeout("600000")).toBe(600_000);
+    expect(parseRestoreTimeout(" 600000 ")).toBe(600_000);
+    expect(parseRestoreTimeout("1")).toBe(1);
+    expect(parseRestoreTimeout("0600")).toBe(600);
+    expect(parseRestoreTimeout(String(MAX_RESTORE_TIMEOUT_MS))).toBe(MAX_RESTORE_TIMEOUT_MS);
+  });
+
+  it("refuses anything else with one fixed message that never repeats the value", () => {
+    for (const raw of ["abc", "0", "-5", "+5", "1.5", "1e6", "0x10", "12 34", "600000ms", "3600001", "99999999999999999999", "NaN", "Infinity"]) {
+      const error = (() => {
+        try {
+          return parseRestoreTimeout(raw);
+        } catch (e) {
+          return e as Error;
+        }
+      })();
+      expect(error, raw).toBeInstanceOf(RestoreTimeoutSettingError);
+      const message = (error as Error).message;
+      expect(message).toContain("RESTORE_TRANSACTION_TIMEOUT_MS");
+      expect(message).toContain("3600000");
+      expect(message).toContain("Nothing was changed.");
+      if (raw.length > 3) expect(message).not.toContain(raw);
+    }
   });
 });
 
