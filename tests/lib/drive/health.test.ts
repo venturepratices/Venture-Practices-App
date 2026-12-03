@@ -1,0 +1,213 @@
+import { describe, expect, it } from "vitest";
+
+import { dateKey } from "@/lib/drive/format";
+import { assessHealth } from "@/lib/drive/health";
+import type { EncryptionInfo, Manifest, RunSummary } from "@/lib/drive/types";
+
+import { makeManifest } from "./fixtures";
+
+const NOW = new Date("2026-12-03T15:30:00Z");
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const ENCRYPTED: EncryptionInfo = {
+  alg: "aes-256-gcm",
+  keyId: "abcd1234",
+  wrappedDataKey: "d3JhcHBlZA==",
+  wrapNonce: "bm9uY2U=",
+  wrapTag: "dGFn",
+};
+
+function dayId(n: number): string {
+  return dateKey(new Date(NOW.getTime() - n * DAY_MS));
+}
+
+/** A complete daily run `ageDays` old, locked (encrypted) unless the manifest says otherwise. */
+function run(ageDays: number, manifest: Partial<Manifest> = {}, overrides: Partial<RunSummary> = {}): RunSummary {
+  const runId = dayId(ageDays);
+  return {
+    runId,
+    folderId: `folder-${runId}`,
+    kind: "daily",
+    complete: true,
+    manifest: makeManifest({ runId, encryption: ENCRYPTED, ...manifest }),
+    ageDays,
+    ...overrides,
+  };
+}
+
+function unfinished(ageDays: number): RunSummary {
+  const runId = dayId(ageDays);
+  return { runId, folderId: `folder-${runId}`, kind: "daily", complete: false, manifest: null, ageDays };
+}
+
+/** An en dash or an em dash, built from char codes so this file holds neither. */
+const DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
+
+const checkedYesterday ={ lastVerifiedAt: new Date(NOW.getTime() - DAY_MS).toISOString() };
+
+describe("assessHealth", () => {
+  it("is ok for a fresh, complete, locked, recently checked backup", () => {
+    const health = assessHealth([run(0)], NOW, checkedYesterday);
+    expect(health).toEqual({ status: "ok", lastCompleteRunId: dayId(0), reasons: [] });
+  });
+
+  it("is ok with no extra information at all (nothing to check against)", () => {
+    expect(assessHealth([run(1)], NOW).status).toBe("ok");
+  });
+
+  it("is failing when there is no run at all", () => {
+    expect(assessHealth([], NOW, checkedYesterday)).toEqual({
+      status: "failing",
+      lastCompleteRunId: null,
+      reasons: ["There is no complete backup yet."],
+    });
+  });
+
+  it("is failing when there are runs but none is complete, or only monthly copies exist", () => {
+    expect(assessHealth([unfinished(0), unfinished(1)], NOW).reasons).toEqual(["There is no complete backup yet."]);
+    const monthly = run(40, {}, { kind: "monthly", runId: "2026-10" });
+    expect(assessHealth([monthly], NOW)).toMatchObject({ status: "failing", lastCompleteRunId: null });
+  });
+
+  it("ignores an unfinished run when picking the newest complete one", () => {
+    const health = assessHealth([unfinished(0), run(1), run(2)], NOW, checkedYesterday);
+    expect(health).toEqual({ status: "ok", lastCompleteRunId: dayId(1), reasons: [] });
+  });
+
+  it("picks the newest complete run however the list is ordered", () => {
+    expect(assessHealth([run(2), run(0), run(1)], NOW, checkedYesterday).lastCompleteRunId).toBe(dayId(0));
+  });
+
+  it("is failing, and says 2 days, when the newest complete run is 3 days old", () => {
+    const health = assessHealth([run(3), run(4)], NOW, checkedYesterday);
+    expect(health.status).toBe("failing");
+    expect(health.lastCompleteRunId).toBe(dayId(3));
+    expect(health.reasons).toHaveLength(1);
+    expect(health.reasons[0]).toContain("No complete backup in the last 2 days");
+    expect(health.reasons[0]).toContain(dayId(3));
+  });
+
+  it("is still ok when the newest complete run is 2 days old", () => {
+    expect(assessHealth([run(2)], NOW, checkedYesterday).status).toBe("ok");
+  });
+
+  it("is a warning when the newest complete run is partial", () => {
+    const health = assessHealth([run(0, { status: "partial" })], NOW, checkedYesterday);
+    expect(health.status).toBe("warning");
+    expect(health.reasons).toHaveLength(1);
+    expect(health.reasons[0]).toContain("could not be copied");
+  });
+
+  it("is a warning, saying not locked, when the newest manifest is not encrypted", () => {
+    const health = assessHealth([run(0, { encryption: "none" })], NOW, checkedYesterday);
+    expect(health.status).toBe("warning");
+    expect(health.reasons).toHaveLength(1);
+    expect(health.reasons[0]).toContain("not locked");
+  });
+
+  it("looks only at the newest complete run for partial and not-locked", () => {
+    const older = [run(1, { status: "partial", encryption: "none" })];
+    expect(assessHealth([run(0), ...older], NOW, checkedYesterday)).toMatchObject({ status: "ok", reasons: [] });
+  });
+
+  it("is a warning when the backup has never been checked, or not within 8 days", () => {
+    for (const lastVerifiedAt of [null, new Date(NOW.getTime() - 9 * DAY_MS).toISOString(), "not a date"]) {
+      const health = assessHealth([run(0)], NOW, { lastVerifiedAt });
+      expect(health.status, String(lastVerifiedAt)).toBe("warning");
+      expect(health.reasons[0], String(lastVerifiedAt)).toContain("not been checked");
+    }
+  });
+
+  it("accepts a check that is 8 days old or newer, and a clock that runs slightly ahead", () => {
+    for (const ageMs of [0, 7 * DAY_MS, 8 * DAY_MS, -60 * 1000]) {
+      const lastVerifiedAt = new Date(NOW.getTime() - ageMs).toISOString();
+      expect(assessHealth([run(0)], NOW, { lastVerifiedAt }).status, String(ageMs)).toBe("ok");
+    }
+  });
+
+  it("does not ask for a check when there is no complete run (that is already failing)", () => {
+    const health = assessHealth([], NOW, { lastVerifiedAt: null });
+    expect(health.reasons).toEqual(["There is no complete backup yet."]);
+  });
+
+  it("is a warning when the second copy is configured but has no complete run", () => {
+    const health = assessHealth([run(0)], NOW, { ...checkedYesterday, mirror: { configured: true, latestCompleteRunId: null } });
+    expect(health.status).toBe("warning");
+    expect(health.reasons).toHaveLength(1);
+    expect(health.reasons[0]).toContain("second copy");
+  });
+
+  it("is a warning when the second copy is 2 or more days behind, and fine at 1 day or level", () => {
+    const behind = (days: number) =>
+      assessHealth([run(0)], NOW, { ...checkedYesterday, mirror: { configured: true, latestCompleteRunId: dayId(days) } });
+
+    expect(behind(2).status).toBe("warning");
+    expect(behind(2).reasons[0]).toContain("second copy");
+    expect(behind(9).status).toBe("warning");
+    expect(behind(1).status).toBe("ok");
+    expect(behind(0).status).toBe("ok");
+  });
+
+  it("measures the second copy against the newest complete run, not against today", () => {
+    // The main copy is itself 2 days old; the second copy matching it is not behind.
+    const health = assessHealth([run(2)], NOW, { ...checkedYesterday, mirror: { configured: true, latestCompleteRunId: dayId(2) } });
+    expect(health.status).toBe("ok");
+  });
+
+  it("calls a second copy whose newest run id is not a date behind", () => {
+    const health = assessHealth([run(0)], NOW, { ...checkedYesterday, mirror: { configured: true, latestCompleteRunId: "garbage" } });
+    expect(health.status).toBe("warning");
+  });
+
+  it("ignores the second copy when none is configured", () => {
+    const health = assessHealth([run(0)], NOW, { ...checkedYesterday, mirror: { configured: false, latestCompleteRunId: null } });
+    expect(health).toMatchObject({ status: "ok", reasons: [] });
+  });
+
+  it("warns that old backups are not being tidied when more than 40 complete daily runs exist", () => {
+    const many = (count: number) => Array.from({ length: count }, (_, i) => run(i));
+
+    const health = assessHealth(many(41), NOW, checkedYesterday);
+
+    expect(health.status).toBe("warning");
+    expect(health.reasons).toHaveLength(1);
+    expect(health.reasons[0]).toContain("not being tidied");
+    expect(health.reasons[0]).toContain("guardian script is not cleaning up");
+    expect(assessHealth(many(40), NOW, checkedYesterday)).toMatchObject({ status: "ok", reasons: [] });
+  });
+
+  it("does not count unfinished runs or monthly copies toward the 40", () => {
+    const runs = [...Array.from({ length: 40 }, (_, i) => run(i)), unfinished(41), run(60, {}, { kind: "monthly", runId: "2026-10" })];
+    expect(assessHealth(runs, NOW, checkedYesterday).status).toBe("ok");
+  });
+
+  it("reports failing over warning, and lists every reason", () => {
+    const health = assessHealth([run(5, { status: "partial", encryption: "none" })], NOW, {
+      lastVerifiedAt: null,
+      mirror: { configured: true, latestCompleteRunId: null },
+    });
+
+    expect(health.status).toBe("failing");
+    expect(health.lastCompleteRunId).toBe(dayId(5));
+    expect(health.reasons).toHaveLength(5);
+    const text = health.reasons.join("\n");
+    for (const part of ["No complete backup in the last 2 days", "could not be copied", "not locked", "not been checked", "second copy"]) {
+      expect(text).toContain(part);
+    }
+  });
+
+  it("writes every reason as a plain sentence with no dashes", () => {
+    const worst = assessHealth([...Array.from({ length: 45 }, (_, i) => run(i + 3, { status: "partial", encryption: "none" }))], NOW, {
+      lastVerifiedAt: null,
+      mirror: { configured: true, latestCompleteRunId: null },
+    });
+    const clean = assessHealth([], NOW);
+
+    for (const reason of [...worst.reasons, ...clean.reasons]) {
+      expect(reason).not.toMatch(DASHES);
+      expect(reason).toMatch(/^[A-Z]/);
+      expect(reason).toMatch(/[.]$/);
+    }
+    expect(worst.reasons).toHaveLength(6);
+  });
+});

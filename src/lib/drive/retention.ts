@@ -1,0 +1,280 @@
+import {
+  BLOBS_FOLDER,
+  DAILY_FOLDER,
+  MANIFEST_FILE,
+  MONTHLY_FOLDER,
+  ManifestError,
+  POOL_REFS_FILE,
+  isMonthId,
+  isRunId,
+  monthKey,
+  runIdToDate,
+} from "./format";
+import { listRuns, readManifest } from "./runs";
+import type { DriveStore } from "./types";
+
+/**
+ * Which backups to keep and which to throw away. Retention is where a bug or a
+ * thief can destroy backups, so the plan is a pure function, the one pass that
+ * acts on it is capped (the mass-deletion guard), and "deleting" only ever
+ * means Drive's trash, which is recoverable.
+ *
+ * Normally the app's Drive role cannot trash at all (`capabilities().canTrash`
+ * is false) and the guardian script in the owner's Google account runs this
+ * same plan instead. The app only trashes when its role allows it.
+ */
+
+/** Complete daily runs kept. */
+export const KEEP_DAILY = 30;
+/** Monthly copies kept. */
+export const KEEP_MONTHLY = 12;
+/** The newest this many complete daily runs are never trashed, whatever the settings say. */
+export const NEWEST_DAILY_FLOOR = 7;
+/** An unfinished run is left alone while it is this many days old or younger (it may still be running or be resumed). */
+export const UNFINISHED_GRACE_DAYS = 3;
+/** One pass never trashes more than this many daily runs, monthly copies or pool files. */
+export const MAX_TRASH_DAILY = 2;
+export const MAX_TRASH_MONTHLY = 1;
+export const MAX_TRASH_POOL = 200;
+/** A pool file younger than this is never trashed: a run that is still being written has not listed it yet. */
+export const POOL_GRACE_DAYS = 3;
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+/** How many Drive calls one step makes at the same time (a tick has about 40 seconds). */
+const CALLS_AT_ONCE = 6;
+
+export type RetentionPlanInput = {
+  daily: { id: string; complete: boolean; ageDays: number }[];
+  monthly: string[];
+  keepDaily?: number;
+  keepMonthly?: number;
+};
+
+export type RetentionPlan = { deleteDaily: string[]; deleteMonthly: string[] };
+
+/**
+ * What to delete, newest first. Pure: no store, no clock.
+ *
+ * - Names that are not a real YYYY-MM-DD (daily) or YYYY-MM (monthly) are
+ *   ignored: they are never listed and never counted.
+ * - An unfinished daily run is deleted only once it is older than
+ *   UNFINISHED_GRACE_DAYS, and never counts toward the number kept.
+ * - Of the complete daily runs the newest `keepDaily` (30) are kept, and never
+ *   fewer than NEWEST_DAILY_FLOOR, so the newest complete run can never be
+ *   planned for deletion.
+ * - The newest `keepMonthly` (12) monthly copies are kept.
+ * - A run id listed twice (two same-name folders in Drive) is one run, complete
+ *   if either copy is.
+ */
+export function planRetention(input: RetentionPlanInput): RetentionPlan {
+  const keepDaily = Math.max(wholeCount(input.keepDaily, KEEP_DAILY), NEWEST_DAILY_FLOOR);
+  const keepMonthly = wholeCount(input.keepMonthly, KEEP_MONTHLY);
+
+  const dailyById = new Map<string, { complete: boolean; ageDays: number }>();
+  for (const run of input.daily) {
+    if (!isRunId(run.id)) continue;
+    const seen = dailyById.get(run.id);
+    dailyById.set(run.id, {
+      complete: (seen?.complete ?? false) || run.complete,
+      ageDays: seen ? Math.min(seen.ageDays, run.ageDays) : run.ageDays,
+    });
+  }
+
+  const deleteDaily: string[] = [];
+  const completeIds: string[] = [];
+  for (const [id, run] of dailyById) {
+    if (run.complete) completeIds.push(id);
+    else if (run.ageDays > UNFINISHED_GRACE_DAYS) deleteDaily.push(id);
+  }
+  deleteDaily.push(...completeIds.sort(newestFirst).slice(keepDaily));
+
+  const months = [...new Set(input.monthly.filter(isMonthId))].sort(newestFirst);
+
+  return { deleteDaily: deleteDaily.sort(newestFirst), deleteMonthly: months.slice(keepMonthly) };
+}
+
+export type RetentionResult = {
+  /** Run ids (not folder ids) of the daily runs moved to Drive's trash. */
+  trashedDaily: string[];
+  /** Month ids of the monthly copies moved to Drive's trash. */
+  trashedMonthly: string[];
+  /** How many pool files were moved to Drive's trash. */
+  trashedPool: number;
+  /**
+   * Why part of the pass did not happen, or null when nothing was held back.
+   * `no-permission`: the app's Drive role cannot trash (the guardian script does it).
+   * `guard-tripped`: the plan was larger than one pass may do, so that part was refused.
+   * `pool-unreadable`: a retained run's pool-refs.json is missing or unreadable, so no pool file was trashed.
+   */
+  skipped: "no-permission" | "pool-unreadable" | "guard-tripped" | null;
+};
+
+/**
+ * One retention pass: trashes the daily and monthly folders the plan names,
+ * then the pool files no retained run lists. Refuses (trashing NOTHING) when
+ * the plan is bigger than one pass may do. Store failures are not caught.
+ *
+ * Monthly copies without a valid manifest (a promotion still being finished)
+ * neither count toward the 12 nor are trashed, so an unfinished copy can never
+ * push a good month out.
+ */
+export async function applyRetention(store: DriveStore, now: Date): Promise<RetentionResult> {
+  const { canTrash } = await store.capabilities();
+  if (!canTrash) return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission" };
+
+  const runs = await listRuns(store, now);
+  const plan = planRetention({
+    daily: runs.filter((r) => r.kind === "daily").map((r) => ({ id: r.runId, complete: r.complete, ageDays: r.ageDays })),
+    monthly: runs.filter((r) => r.kind === "monthly" && r.complete).map((r) => r.runId),
+  });
+
+  if (plan.deleteDaily.length > MAX_TRASH_DAILY || plan.deleteMonthly.length > MAX_TRASH_MONTHLY) {
+    return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" };
+  }
+
+  const dailyDoomed = new Set(plan.deleteDaily);
+  const monthlyDoomed = new Set(plan.deleteMonthly);
+  const isDoomed = (r: { kind: "daily" | "monthly"; runId: string; complete: boolean }) =>
+    r.kind === "daily" ? dailyDoomed.has(r.runId) : r.complete && monthlyDoomed.has(r.runId);
+
+  for (const run of runs) {
+    if (isDoomed(run)) await store.trash(run.folderId);
+  }
+  const done = { trashedDaily: plan.deleteDaily, trashedMonthly: plan.deleteMonthly };
+
+  // A run that is still being written has uploaded pool files that no complete
+  // run lists yet. Leave the whole pool alone until it finishes or is given up on.
+  if (runs.some((r) => r.kind === "daily" && !r.complete && r.ageDays <= UNFINISHED_GRACE_DAYS)) {
+    return { ...done, trashedPool: 0, skipped: null };
+  }
+
+  const retained = runs.filter((r) => r.complete && !isDoomed(r));
+  // With no complete run there is nothing saying which pool files are in use.
+  if (retained.length === 0) return { ...done, trashedPool: 0, skipped: null };
+
+  const referenced = new Set<string>();
+  const lists = await mapInBatches(retained, (run) => readPoolRefs(store, run.folderId));
+  for (const refs of lists) {
+    if (refs === null) return { ...done, trashedPool: 0, skipped: "pool-unreadable" };
+    for (const ref of refs) referenced.add(ref);
+  }
+
+  const trashable = await findUnreferencedPoolFiles(store, referenced, now);
+  if (trashable.length > MAX_TRASH_POOL) return { ...done, trashedPool: 0, skipped: "guard-tripped" };
+
+  await mapInBatches(trashable, (id) => store.trash(id));
+  return { ...done, trashedPool: trashable.length, skipped: null };
+}
+
+/**
+ * Copies the daily run `runId` into `monthly/<its month>/`, every file
+ * including the ones in tables/, with manifest.json copied LAST so a failure
+ * part-way leaves the month incomplete (no manifest) and never half-complete.
+ * Returns false, copying nothing, when that month is already there and
+ * complete. Run again after a failure it finishes the copy.
+ */
+export async function promoteMonthly(store: DriveStore, runId: string): Promise<boolean> {
+  if (!isRunId(runId)) throw new Error(`"${runId}" is not a run id (YYYY-MM-DD), so it cannot be copied into monthly/`);
+  const month = monthKey(runIdToDate(runId));
+
+  const root = await store.list(store.rootId);
+  const monthlyFolders = root.filter((e) => e.isFolder && e.name === MONTHLY_FOLDER);
+  for (const monthlyFolder of monthlyFolders) {
+    for (const child of await store.list(monthlyFolder.id)) {
+      if (child.isFolder && child.name === month && (await hasValidManifest(store, child.id))) return false;
+    }
+  }
+
+  let source: string | undefined;
+  for (const dailyFolder of root.filter((e) => e.isFolder && e.name === DAILY_FOLDER)) {
+    source ??= (await store.list(dailyFolder.id)).find((e) => e.isFolder && e.name === runId)?.id;
+  }
+  if (!source) throw new Error(`There is no daily backup ${runId} to copy into monthly/${month}.`);
+  if (!(await hasValidManifest(store, source))) {
+    throw new Error(`The daily backup ${runId} is not complete (it has no readable manifest.json), so it cannot be copied into monthly/${month}.`);
+  }
+
+  const target = await store.ensureFolder(await store.ensureFolder(store.rootId, MONTHLY_FOLDER), month);
+  const manifest = (await store.list(source)).find((e) => !e.isFolder && e.name === MANIFEST_FILE);
+  if (!manifest) throw new Error(`The daily backup ${runId} lost its manifest.json while it was being copied.`);
+
+  await copyContents(store, source, target, true);
+  await store.copy(manifest.id, target, MANIFEST_FILE);
+  return true;
+}
+
+/** Copies every file in `sourceId` into `targetId` and recreates its subfolders, leaving out the top-level manifest.json (copied last by the caller). */
+async function copyContents(store: DriveStore, sourceId: string, targetId: string, isTop: boolean): Promise<void> {
+  const entries = await store.list(sourceId);
+  const files = entries.filter((e) => !e.isFolder && !(isTop && e.name === MANIFEST_FILE));
+  await mapInBatches(files, (file) => store.copy(file.id, targetId, file.name));
+  for (const folder of entries.filter((e) => e.isFolder)) {
+    await copyContents(store, folder.id, await store.ensureFolder(targetId, folder.name), false);
+  }
+}
+
+async function hasValidManifest(store: DriveStore, folderId: string): Promise<boolean> {
+  try {
+    return (await readManifest(store, folderId)) !== null;
+  } catch (error) {
+    if (error instanceof ManifestError) return false;
+    throw error;
+  }
+}
+
+/**
+ * The pool files a run lists, as "<store>/<driveFileName>", or null when the
+ * run has no pool-refs.json or it is not a JSON list of strings. Plain JSON on
+ * purpose: reading it needs no key.
+ */
+async function readPoolRefs(store: DriveStore, runFolderId: string): Promise<string[] | null> {
+  const entry = (await store.list(runFolderId)).find((e) => !e.isFolder && e.name === POOL_REFS_FILE);
+  if (!entry) return null;
+  const text = (await store.download(entry.id)).toString("utf8");
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return Array.isArray(value) && value.every((v) => typeof v === "string") ? (value as string[]) : null;
+}
+
+/** Ids of the files in blobs/main and blobs/assets that no run lists and that are older than POOL_GRACE_DAYS. Folders and files with an unreadable date are never returned. */
+async function findUnreferencedPoolFiles(store: DriveStore, referenced: Set<string>, now: Date): Promise<string[]> {
+  const trashable: string[] = [];
+  const root = await store.list(store.rootId);
+  for (const blobs of root.filter((e) => e.isFolder && e.name === BLOBS_FOLDER)) {
+    const poolFolders = await store.list(blobs.id);
+    for (const poolStore of ["main", "assets"] as const) {
+      for (const folder of poolFolders.filter((e) => e.isFolder && e.name === poolStore)) {
+        for (const entry of await store.list(folder.id)) {
+          if (entry.isFolder || referenced.has(`${poolStore}/${entry.name}`)) continue;
+          const modified = Date.parse(entry.modifiedTime);
+          if (Number.isFinite(modified) && now.getTime() - modified > POOL_GRACE_DAYS * MS_PER_DAY) trashable.push(entry.id);
+        }
+      }
+    }
+  }
+  return trashable;
+}
+
+/** Runs `work` on every item, CALLS_AT_ONCE at a time, and returns the results in order. A failure rejects (items of that batch already started still finish). */
+async function mapInBatches<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += CALLS_AT_ONCE) {
+    results.push(...(await Promise.all(items.slice(i, i + CALLS_AT_ONCE).map(work))));
+  }
+  return results;
+}
+
+/** A setting that is a whole number of at least 0; anything else (undefined, NaN) falls back so a bad setting can never mean "keep none". */
+function wholeCount(value: number | undefined, fallback: number): number {
+  if (value === undefined || Number.isNaN(value)) return fallback;
+  return Math.max(0, Math.floor(value));
+}
+
+/** Run ids and month ids sort by date as plain text. */
+function newestFirst(a: string, b: string): number {
+  return a < b ? 1 : a > b ? -1 : 0;
+}

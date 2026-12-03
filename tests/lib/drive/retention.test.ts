@@ -1,0 +1,825 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { BLOBS_FOLDER, DAILY_FOLDER, MANIFEST_FILE, MONTHLY_FOLDER, POOL_REFS_FILE, dateKey } from "@/lib/drive/format";
+import { MemoryDriveStore } from "@/lib/drive/memory-store";
+import { listRuns } from "@/lib/drive/runs";
+import {
+  KEEP_DAILY,
+  KEEP_MONTHLY,
+  MAX_TRASH_DAILY,
+  MAX_TRASH_MONTHLY,
+  MAX_TRASH_POOL,
+  NEWEST_DAILY_FLOOR,
+  POOL_GRACE_DAYS,
+  UNFINISHED_GRACE_DAYS,
+  applyRetention,
+  planRetention,
+  promoteMonthly,
+} from "@/lib/drive/retention";
+
+import { makeManifest } from "./fixtures";
+
+const NOW = new Date("2026-12-03T15:30:00Z");
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The run id of the day `n` days before NOW. */
+function dayId(n: number): string {
+  return dateKey(new Date(NOW.getTime() - n * DAY_MS));
+}
+
+describe("the retention constants", () => {
+  it("are the agreed limits", () => {
+    expect({
+      KEEP_DAILY,
+      KEEP_MONTHLY,
+      NEWEST_DAILY_FLOOR,
+      UNFINISHED_GRACE_DAYS,
+      MAX_TRASH_DAILY,
+      MAX_TRASH_MONTHLY,
+      MAX_TRASH_POOL,
+      POOL_GRACE_DAYS,
+    }).toEqual({
+      KEEP_DAILY: 30,
+      KEEP_MONTHLY: 12,
+      NEWEST_DAILY_FLOOR: 7,
+      UNFINISHED_GRACE_DAYS: 3,
+      MAX_TRASH_DAILY: 2,
+      MAX_TRASH_MONTHLY: 1,
+      MAX_TRASH_POOL: 200,
+      POOL_GRACE_DAYS: 3,
+    });
+  });
+});
+
+describe("planRetention", () => {
+  const complete = (n: number) => ({ id: dayId(n), complete: true, ageDays: n });
+  const unfinished = (n: number) => ({ id: dayId(n), complete: false, ageDays: n });
+  /** `count` complete runs, today first. */
+  const completeRuns = (count: number) => Array.from({ length: count }, (_, i) => complete(i));
+  /** `count` months, newest first, starting at 2026-12. */
+  const months = (count: number) =>
+    Array.from({ length: count }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 11 - i, 1));
+      return d.toISOString().slice(0, 7);
+    });
+
+  it("keeps the newest 30 complete daily runs and deletes the one beyond them", () => {
+    const plan = planRetention({ daily: completeRuns(31), monthly: [] });
+    expect(plan.deleteDaily).toEqual([dayId(30)]);
+    expect(plan.deleteMonthly).toEqual([]);
+  });
+
+  it("deletes nothing when there are 30 or fewer complete daily runs", () => {
+    expect(planRetention({ daily: completeRuns(30), monthly: [] }).deleteDaily).toEqual([]);
+    expect(planRetention({ daily: [], monthly: [] })).toEqual({ deleteDaily: [], deleteMonthly: [] });
+  });
+
+  it("deletes the oldest first, however the input is ordered", () => {
+    const shuffled = completeRuns(33).sort((a, b) => ((a.ageDays * 7) % 11) - ((b.ageDays * 7) % 11) || a.ageDays - b.ageDays);
+    expect(shuffled.map((r) => r.ageDays)).not.toEqual(completeRuns(33).map((r) => r.ageDays));
+    const plan = planRetention({ daily: shuffled, monthly: [] });
+    expect(plan.deleteDaily).toEqual([dayId(30), dayId(31), dayId(32)]);
+  });
+
+  it("keeps the newest 12 monthly copies and deletes the one beyond them", () => {
+    const plan = planRetention({ daily: [], monthly: months(13) });
+    expect(plan.deleteMonthly).toEqual([months(13)[12]]);
+    expect(planRetention({ daily: [], monthly: months(12) }).deleteMonthly).toEqual([]);
+  });
+
+  it("honours a smaller keepMonthly and a larger keepDaily", () => {
+    expect(planRetention({ daily: [], monthly: months(5), keepMonthly: 3 }).deleteMonthly).toEqual([months(5)[3], months(5)[4]]);
+    expect(planRetention({ daily: completeRuns(40), monthly: [], keepDaily: 35 }).deleteDaily).toEqual([
+      dayId(35),
+      dayId(36),
+      dayId(37),
+      dayId(38),
+      dayId(39),
+    ]);
+  });
+
+  it("ignores names that are not YYYY-MM-DD or YYYY-MM: they never appear and never count", () => {
+    const junk = ["tmp", "latest", "2026-12-3", "2026-02-30", "2026-12-03-copy", "2026-12", ""];
+    const daily = [...completeRuns(30), ...junk.map((id) => ({ id, complete: true, ageDays: 99 })), ...junk.map((id) => ({ id: `x${id}`, complete: false, ageDays: 99 }))];
+    const monthlyJunk = ["latest", "2026-13", "2026-00", "2026-12-03", "2026-1", ""];
+    const plan = planRetention({ daily, monthly: [...months(12), ...monthlyJunk] });
+    // 30 real runs and 12 real months: if junk counted, something real would be deleted.
+    expect(plan).toEqual({ deleteDaily: [], deleteMonthly: [] });
+
+    const withExtra = planRetention({ daily: [...completeRuns(31), ...daily.slice(30)], monthly: [...months(13), ...monthlyJunk] });
+    expect(withExtra.deleteDaily).toEqual([dayId(30)]);
+    expect(withExtra.deleteMonthly).toEqual([months(13)[12]]);
+  });
+
+  it("keeps an unfinished run up to 3 days old and does not count it toward the 30", () => {
+    // Today's unfinished run is the newest id. If it counted, the oldest complete run would go.
+    const plan = planRetention({ daily: [unfinished(0), ...Array.from({ length: 30 }, (_, i) => complete(i + 1))], monthly: [] });
+    expect(plan.deleteDaily).toEqual([]);
+
+    expect(planRetention({ daily: [unfinished(UNFINISHED_GRACE_DAYS)], monthly: [] }).deleteDaily).toEqual([]);
+    expect(planRetention({ daily: [unfinished(1), unfinished(2)], monthly: [] }).deleteDaily).toEqual([]);
+  });
+
+  it("deletes an unfinished run older than 3 days", () => {
+    const plan = planRetention({ daily: [unfinished(UNFINISHED_GRACE_DAYS + 1), unfinished(40), complete(0)], monthly: [] });
+    expect(plan.deleteDaily.sort()).toEqual([dayId(4), dayId(40)].sort());
+  });
+
+  it("never deletes the newest complete run, even with keepDaily 0", () => {
+    const plan = planRetention({ daily: [complete(1)], monthly: [], keepDaily: 0 });
+    expect(plan.deleteDaily).toEqual([]);
+    // Even when it is the only complete run and old.
+    expect(planRetention({ daily: [complete(400), unfinished(0)], monthly: [], keepDaily: 0 }).deleteDaily).toEqual([]);
+  });
+
+  it("never deletes the newest 7 complete daily runs, whatever keepDaily says", () => {
+    const plan0 = planRetention({ daily: completeRuns(10), monthly: [], keepDaily: 0 });
+    expect(plan0.deleteDaily).toEqual([dayId(7), dayId(8), dayId(9)]);
+
+    expect(planRetention({ daily: completeRuns(10), monthly: [], keepDaily: 3 }).deleteDaily).toEqual([dayId(7), dayId(8), dayId(9)]);
+    expect(planRetention({ daily: completeRuns(7), monthly: [], keepDaily: 0 }).deleteDaily).toEqual([]);
+    expect(planRetention({ daily: completeRuns(10), monthly: [], keepDaily: 8 }).deleteDaily).toEqual([dayId(8), dayId(9)]);
+  });
+
+  it("falls back to the default instead of deleting everything when keepDaily or keepMonthly is not a number", () => {
+    expect(planRetention({ daily: completeRuns(31), monthly: [], keepDaily: Number.NaN }).deleteDaily).toEqual([dayId(30)]);
+    expect(planRetention({ daily: [], monthly: months(13), keepMonthly: Number.NaN }).deleteMonthly).toEqual([months(13)[12]]);
+  });
+
+  it("keeps both sides of a month boundary", () => {
+    const plan = planRetention({ daily: [{ id: "2026-01-31", complete: true, ageDays: 1 }, { id: "2026-02-01", complete: true, ageDays: 0 }], monthly: ["2026-01", "2026-02"] });
+    expect(plan).toEqual({ deleteDaily: [], deleteMonthly: [] });
+  });
+
+  it("treats a run id listed twice as complete if either copy is complete, and lists it once", () => {
+    const daily = [...completeRuns(1).slice(0, 1), { id: dayId(10), complete: false, ageDays: 10 }, { id: dayId(10), complete: true, ageDays: 10 }];
+    expect(planRetention({ daily, monthly: [] }).deleteDaily).toEqual([]);
+    expect(planRetention({ daily: [{ id: dayId(50), complete: false, ageDays: 50 }, { id: dayId(50), complete: false, ageDays: 50 }], monthly: [] }).deleteDaily).toEqual([dayId(50)]);
+  });
+});
+
+/** A store with a handful of helpers to build vault contents. */
+type Vault = {
+  store: MemoryDriveStore;
+  /** Creates daily/<id> or monthly/<id>. `refs`: a list, "missing" (no file) or a raw string. `complete` false leaves out manifest.json. */
+  addRun(kind: "daily" | "monthly", id: string, opts?: { complete?: boolean; refs?: string[] | "missing" | string }): Promise<string>;
+  /** Uploads a pool file as if it was written `ageDays` days before NOW. */
+  addPool(store: "main" | "assets", name: string, ageDays: number): Promise<string>;
+};
+
+function makeVault(storeOpts: { canTrash?: boolean } = {}): Vault {
+  const store = new MemoryDriveStore(storeOpts);
+  return {
+    store,
+    async addRun(kind, id, opts = {}) {
+      const kindFolder = await store.ensureFolder(store.rootId, kind === "daily" ? DAILY_FOLDER : MONTHLY_FOLDER);
+      const folder = await store.ensureFolder(kindFolder, id);
+      await store.upload(folder, "db-index.json", Buffer.from("{}"));
+      await store.upload(folder, "blobs-index.json.gz", Buffer.from("ENCRYPTED-JUNK-NOT-FOR-THE-APP"));
+      const refs = opts.refs ?? [];
+      if (refs !== "missing") {
+        await store.upload(folder, POOL_REFS_FILE, Buffer.from(typeof refs === "string" ? refs : JSON.stringify(refs)));
+      }
+      if (opts.complete !== false) {
+        const runId = kind === "daily" ? id : `${id}-01`;
+        await store.upload(folder, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId }))));
+      }
+      return folder;
+    },
+    async addPool(poolStore, name, ageDays) {
+      const blobs = await store.ensureFolder(store.rootId, BLOBS_FOLDER);
+      const folder = await store.ensureFolder(blobs, poolStore);
+      vi.setSystemTime(new Date(NOW.getTime() - ageDays * DAY_MS));
+      try {
+        return (await store.upload(folder, name, Buffer.from(`pool bytes of ${name}`))).id;
+      } finally {
+        vi.setSystemTime(NOW);
+      }
+    },
+  };
+}
+
+/** The live files of the vault by path. */
+function livePaths(store: MemoryDriveStore): string[] {
+  return store.files().map((f) => f.path);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("applyRetention: permission", () => {
+  it("does nothing, and says why, when the store cannot trash", async () => {
+    const { store, addRun, addPool } = makeVault({ canTrash: false });
+    for (let i = 0; i < 40; i += 1) await addRun("daily", dayId(i));
+    await addPool("main", "old.png__aaaa1111", 30);
+    const trash = vi.spyOn(store, "trash");
+    const before = livePaths(store);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission" });
+    expect(trash).not.toHaveBeenCalled();
+    expect(livePaths(store)).toEqual(before);
+  });
+
+  it("makes no write call at all when it may not trash", async () => {
+    const { store, addRun } = makeVault({ canTrash: false });
+    await addRun("daily", dayId(0));
+    const writes = [vi.spyOn(store, "upload"), vi.spyOn(store, "copy"), vi.spyOn(store, "ensureFolder"), vi.spyOn(store, "trash")];
+
+    await applyRetention(store, NOW);
+
+    for (const spy of writes) expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("applyRetention: daily and monthly folders", () => {
+  it("trashes the one daily run beyond the newest 30, by folder id, one call each", async () => {
+    const { store, addRun } = makeVault();
+    const folders: string[] = [];
+    for (let i = 0; i < 31; i += 1) folders.push(await addRun("daily", dayId(i)));
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(trash.mock.calls).toEqual([[folders[30]]]);
+    const left = (await listRuns(store, NOW)).map((r) => r.runId);
+    expect(left).toHaveLength(30);
+    expect(left).not.toContain(dayId(30));
+  });
+
+  it("trashes the oldest monthly copy beyond 12", async () => {
+    const { store, addRun } = makeVault();
+    const ids: string[] = [];
+    for (let i = 0; i < 13; i += 1) {
+      const id = new Date(Date.UTC(2026, 11 - i, 1)).toISOString().slice(0, 7);
+      ids.push(id);
+      await addRun("monthly", id);
+    }
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toMatchObject({ trashedDaily: [], trashedMonthly: [ids[12]], skipped: null });
+    expect((await listRuns(store, NOW)).filter((r) => r.kind === "monthly")).toHaveLength(12);
+  });
+
+  it("neither counts nor trashes a monthly copy that has no manifest yet, so an unfinished copy cannot push a good month out", async () => {
+    const { store, addRun } = makeVault();
+    for (let i = 0; i < 12; i += 1) await addRun("monthly", new Date(Date.UTC(2026, 10 - i, 1)).toISOString().slice(0, 7));
+    await addRun("monthly", "2026-12", { complete: false }); // the new month, still being copied
+    await addRun("monthly", "2020-01", { complete: false }); // an ancient broken one
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("lets a pass through that trashes exactly 2 daily and 1 monthly run", async () => {
+    const { store, addRun } = makeVault();
+    for (let i = 0; i < 32; i += 1) await addRun("daily", dayId(i));
+    for (let i = 0; i < 13; i += 1) await addRun("monthly", new Date(Date.UTC(2026, 11 - i, 1)).toISOString().slice(0, 7));
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.skipped).toBeNull();
+    expect(result.trashedDaily).toEqual([dayId(30), dayId(31)]);
+    expect(result.trashedMonthly).toEqual(["2025-12"]);
+  });
+
+  it("mass-deletion guard: a plan with 3 daily deletions trashes nothing at all", async () => {
+    const { store, addRun } = makeVault();
+    for (let i = 0; i < 33; i += 1) await addRun("daily", dayId(i));
+    const trash = vi.spyOn(store, "trash");
+    const before = livePaths(store);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(trash).not.toHaveBeenCalled();
+    expect(livePaths(store)).toEqual(before);
+  });
+
+  it("mass-deletion guard: a plan with 2 monthly deletions trashes nothing at all", async () => {
+    const { store, addRun } = makeVault();
+    for (let i = 0; i < 14; i += 1) await addRun("monthly", new Date(Date.UTC(2026, 11 - i, 1)).toISOString().slice(0, 7));
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("mass-deletion guard: when one side trips, even the allowed deletions on the other side are not made", async () => {
+    const { store, addRun, addPool } = makeVault();
+    for (let i = 0; i < 31; i += 1) await addRun("daily", dayId(i)); // 1 daily deletion: allowed on its own
+    for (let i = 0; i < 14; i += 1) await addRun("monthly", new Date(Date.UTC(2026, 11 - i, 1)).toISOString().slice(0, 7)); // 2 monthly: too many
+    await addPool("main", "unused.png__aaaa1111", 30);
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unfinished run up to 3 days old and trashes one that is 4 days old", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    await addRun("daily", dayId(3), { complete: false });
+    const old = await addRun("daily", dayId(4), { complete: false });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.trashedDaily).toEqual([dayId(4)]);
+    expect(trash.mock.calls).toEqual([[old]]);
+    expect((await listRuns(store, NOW)).map((r) => r.runId)).toEqual([dayId(0), dayId(3)]);
+  });
+
+  it("never trashes the newest 7 complete runs even when every newer run is unfinished", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0), { complete: false });
+    for (let i = 1; i <= 7; i += 1) await addRun("daily", dayId(i));
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.skipped).toBeNull();
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("never touches folders, files or stray names that do not match the strict patterns", async () => {
+    const { store, addRun } = makeVault();
+    for (let i = 0; i < 31; i += 1) await addRun("daily", dayId(i));
+    const dailyFolder = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const monthlyFolder = await store.ensureFolder(store.rootId, MONTHLY_FOLDER);
+    const strays: string[] = [];
+    for (const name of ["tmp", "latest", "2026-12-3", "2026-02-30", "2026-12-03-copy", "2025-01-01.bak"]) {
+      strays.push(await store.ensureFolder(dailyFolder, name));
+    }
+    for (const name of ["2026-13", "december", "2026-12-03"]) strays.push(await store.ensureFolder(monthlyFolder, name));
+    strays.push(await store.ensureFolder(store.rootId, "2020-01-01"));
+    strays.push((await store.upload(dailyFolder, "2019-01-01", Buffer.from("a file with a run name"))).id);
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.trashedDaily).toEqual([dayId(30)]);
+    const trashed = trash.mock.calls.map(([id]) => id);
+    for (const stray of strays) expect(trashed).not.toContain(stray);
+    expect(trashed).toHaveLength(1);
+  });
+
+  it("treats two folders with the same run name as one run, complete if either one is", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    const complete = await addRun("daily", dayId(10));
+    // Drive can hold two same-name folders (two cron ticks racing): fake the second one into the listing.
+    const duplicate = await store.ensureFolder(store.rootId, "duplicate-holder");
+    await store.upload(duplicate, "db-index.json", Buffer.from("{}"));
+    const dailyFolder = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const realList = store.list.bind(store);
+    vi.spyOn(store, "list").mockImplementation(async (folderId) => {
+      const entries = await realList(folderId);
+      if (folderId !== dailyFolder) return entries;
+      const original = entries.find((e) => e.name === dayId(10));
+      return original ? [...entries, { ...original, id: duplicate }] : entries;
+    });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    // The unfinished duplicate is old, but the run is complete in its other folder: nothing may go.
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(trash).not.toHaveBeenCalled();
+    expect(complete).not.toBe(duplicate);
+  });
+
+  it("trashes every folder of a run that is due to go", async () => {
+    const { store, addRun } = makeVault();
+    for (let i = 0; i < 30; i += 1) await addRun("daily", dayId(i));
+    const first = await addRun("daily", dayId(31));
+    const duplicate = await store.ensureFolder(store.rootId, "duplicate-holder");
+    await store.upload(duplicate, "db-index.json", Buffer.from("{}"));
+    const dailyFolder = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const realList = store.list.bind(store);
+    vi.spyOn(store, "list").mockImplementation(async (folderId) => {
+      const entries = await realList(folderId);
+      if (folderId !== dailyFolder) return entries;
+      const original = entries.find((e) => e.name === dayId(31));
+      return original ? [...entries, { ...original, id: duplicate }] : entries;
+    });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.trashedDaily).toEqual([dayId(31)]);
+    expect(trash.mock.calls.map(([id]) => id).sort()).toEqual([first, duplicate].sort());
+  });
+});
+
+describe("applyRetention: the shared pool", () => {
+  it("keeps a pool file that a retained daily run lists, and trashes an unlisted old one", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0), { refs: ["main/logo.png__aaaa1111"] });
+    await addPool("main", "logo.png__aaaa1111", 20);
+    const orphan = await addPool("main", "gone.png__bbbb2222", 20);
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null });
+    expect(trash.mock.calls).toEqual([[orphan]]);
+    expect(livePaths(store)).toContain("blobs/main/logo.png__aaaa1111");
+    expect(livePaths(store)).not.toContain("blobs/main/gone.png__bbbb2222");
+  });
+
+  it("keeps a pool file that only a retained MONTHLY run lists", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0), { refs: [] });
+    await addRun("monthly", "2026-09", { refs: ["assets/brand.pdf__cccc3333"] });
+    await addPool("assets", "brand.pdf__cccc3333", 60);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toMatchObject({ trashedPool: 0, skipped: null });
+    expect(livePaths(store)).toContain("blobs/assets/brand.pdf__cccc3333");
+  });
+
+  it("matches on store and name together: a name listed for main does not protect the same name in assets", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0), { refs: ["main/same.png__dddd4444"] });
+    await addPool("main", "same.png__dddd4444", 20);
+    await addPool("assets", "same.png__dddd4444", 20);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.trashedPool).toBe(1);
+    expect(livePaths(store)).toContain("blobs/main/same.png__dddd4444");
+    expect(livePaths(store)).not.toContain("blobs/assets/same.png__dddd4444");
+  });
+
+  it("trashes the pool files of a run it has just trashed, but only those no retained run lists", async () => {
+    const { store, addRun, addPool } = makeVault();
+    for (let i = 0; i < 30; i += 1) await addRun("daily", dayId(i), { refs: ["main/shared.png__eeee5555"] });
+    await addRun("daily", dayId(30), { refs: ["main/shared.png__eeee5555", "main/only-old.png__ffff6666"] });
+    await addPool("main", "shared.png__eeee5555", 40);
+    await addPool("main", "only-old.png__ffff6666", 40);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.trashedDaily).toEqual([dayId(30)]);
+    expect(result.trashedPool).toBe(1);
+    expect(livePaths(store)).toContain("blobs/main/shared.png__eeee5555");
+    expect(livePaths(store)).not.toContain("blobs/main/only-old.png__ffff6666");
+  });
+
+  it("keeps an unlisted pool file that is not yet older than 3 days", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0));
+    await addPool("main", "fresh.png__aaaa0001", 2);
+    await addPool("main", "edge.png__aaaa0002", POOL_GRACE_DAYS);
+    const stale = await addPool("main", "stale.png__aaaa0003", POOL_GRACE_DAYS + 1);
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.trashedPool).toBe(1);
+    expect(trash.mock.calls).toEqual([[stale]]);
+  });
+
+  it("never trashes a folder found inside the pool, nor an entry with an unreadable date", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    const blobs = await store.ensureFolder(store.rootId, BLOBS_FOLDER);
+    const main = await store.ensureFolder(blobs, "main");
+    vi.setSystemTime(new Date(NOW.getTime() - 60 * DAY_MS));
+    const subfolder = await store.ensureFolder(main, "some-folder");
+    vi.setSystemTime(NOW);
+    const realList = store.list.bind(store);
+    const oddFile = await store.upload(main, "odd.bin__12345678", Buffer.from("x"));
+    vi.spyOn(store, "list").mockImplementation(async (folderId) => {
+      const entries = await realList(folderId);
+      return entries.map((e) => (e.id === oddFile.id ? { ...e, modifiedTime: "not a date" } : e));
+    });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.trashedPool).toBe(0);
+    expect(trash).not.toHaveBeenCalledWith(subfolder);
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("does nothing to the pool when the vault has no pool yet", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    expect(await applyRetention(store, NOW)).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+  });
+
+  it("mass-deletion guard: 201 trashable pool files trash none of them", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0));
+    for (let i = 0; i < MAX_TRASH_POOL + 1; i += 1) await addPool(i % 2 ? "main" : "assets", `file-${i}.png__aaaa0000`, 30);
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("lets exactly 200 trashable pool files through", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0));
+    for (let i = 0; i < MAX_TRASH_POOL; i += 1) await addPool(i % 2 ? "main" : "assets", `file-${i}.png__aaaa0000`, 30);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 200, skipped: null });
+  });
+
+  it("when the pool guard trips, a daily deletion made earlier in the same pass still stands and is reported", async () => {
+    const { store, addRun, addPool } = makeVault();
+    for (let i = 0; i < 31; i += 1) await addRun("daily", dayId(i));
+    for (let i = 0; i < MAX_TRASH_POOL + 1; i += 1) await addPool("main", `file-${i}.png__aaaa0000`, 30);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+  });
+
+  it("does not touch the pool while there is no complete run to say what is in use", async () => {
+    const { store, addRun, addPool } = makeVault();
+    // Old enough to be given up on (so it does not block the sweep by itself), and not complete.
+    const abandoned = await addRun("daily", dayId(5), { complete: false });
+    await addPool("main", "unused.png__aaaa0000", 30);
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [dayId(5)], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(trash.mock.calls).toEqual([[abandoned]]);
+    expect(livePaths(store)).toContain("blobs/main/unused.png__aaaa0000");
+  });
+
+  it("skips the pool silently while an unfinished run younger than 3 days exists", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(1), { refs: [] });
+    await addRun("daily", dayId(0), { complete: false });
+    await addPool("main", "just-uploaded.png__aaaa0000", 20);
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("does not skip the pool for an unfinished run that is already old enough to be trashed", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0));
+    await addRun("daily", dayId(4), { complete: false });
+    await addPool("main", "unused.png__aaaa0000", 30);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [dayId(4)], trashedMonthly: [], trashedPool: 1, skipped: null });
+  });
+});
+
+describe("applyRetention: unreadable pool lists", () => {
+  it.each([
+    ["is missing", "missing" as const],
+    ["is not JSON", "this is not json"],
+    ["is JSON but not a list", '{"main/a.png__aaaa0000": true}'],
+    ["is a list with something that is not a string", '["main/a.png__aaaa0000", 7]'],
+    ["is empty", ""],
+  ])("a retained daily run whose pool-refs.json %s: no pool trashing, and it says so", async (_label, refs) => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(1), { refs: ["main/keep.png__aaaa0000"] });
+    await addRun("daily", dayId(0), { refs });
+    await addPool("main", "keep.png__aaaa0000", 30);
+    await addPool("main", "unused.png__bbbb1111", 30);
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable" });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("a retained MONTHLY run with no pool-refs.json also blocks pool trashing", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0));
+    await addRun("monthly", "2026-10", { refs: "missing" });
+    await addPool("main", "unused.png__bbbb1111", 30);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toMatchObject({ trashedPool: 0, skipped: "pool-unreadable" });
+    expect(livePaths(store)).toContain("blobs/main/unused.png__bbbb1111");
+  });
+
+  it("a run that is being trashed in this very pass does not need a readable pool list", async () => {
+    const { store, addRun, addPool } = makeVault();
+    for (let i = 0; i < 30; i += 1) await addRun("daily", dayId(i));
+    await addRun("daily", dayId(30), { refs: "missing" });
+    await addPool("main", "unused.png__bbbb1111", 30);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toMatchObject({ trashedDaily: [dayId(30)], trashedPool: 1, skipped: null });
+  });
+
+  it("still trashes folders (and says so) when the pool lists are unreadable", async () => {
+    const { store, addRun } = makeVault();
+    for (let i = 0; i < 31; i += 1) await addRun("daily", dayId(i), { refs: i === 0 ? "missing" : [] });
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable" });
+  });
+
+  it("never reads blobs-index.json.gz, which is encrypted and needs a key", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0), { refs: ["main/keep.png__aaaa0000"] });
+    await addRun("monthly", "2026-10", { refs: [] });
+    await addPool("main", "keep.png__aaaa0000", 30);
+    await addPool("main", "unused.png__bbbb1111", 30);
+    const download = vi.spyOn(store, "download");
+    const openStream = vi.spyOn(store, "openStream");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result.trashedPool).toBe(1);
+    const downloaded = await Promise.all(download.mock.results.map((r) => r.value as Promise<Buffer>));
+    for (const bytes of downloaded) expect(bytes.toString("utf8")).not.toContain("ENCRYPTED-JUNK");
+    expect(openStream).not.toHaveBeenCalled();
+  });
+});
+
+describe("promoteMonthly", () => {
+  /** A complete daily run with files at the top and inside tables/. */
+  async function seedDaily(store: MemoryDriveStore, id: string, opts: { manifest?: boolean } = {}): Promise<string> {
+    const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const folder = await store.ensureFolder(daily, id);
+    await store.upload(folder, "db-index.json", Buffer.from('{"index":true}'));
+    await store.upload(folder, POOL_REFS_FILE, Buffer.from('["main/a.png__aaaa0000"]'));
+    await store.upload(folder, "blobs-index.json.gz", Buffer.from("blob index bytes"));
+    await store.upload(folder, "verified.json", Buffer.from('{"ok":true}'));
+    const tables = await store.ensureFolder(folder, "tables");
+    await store.upload(tables, "tasks.part-0001.json.gz", Buffer.from("tasks part 1"));
+    await store.upload(tables, "tasks.part-0002.json.gz", Buffer.from("tasks part 2"));
+    await store.upload(tables, "clients.part-0001.json.gz", Buffer.from("clients part 1"));
+    if (opts.manifest !== false) {
+      await store.upload(folder, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: id }))));
+    }
+    return folder;
+  }
+
+  it("creates monthly/<month> with every file, including the ones in tables/, and returns true", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-02-01");
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+
+    const monthly = store.files().filter((f) => f.path.startsWith("monthly/2026-02/"));
+    expect(monthly.map((f) => f.path)).toEqual([
+      "monthly/2026-02/blobs-index.json.gz",
+      "monthly/2026-02/db-index.json",
+      "monthly/2026-02/manifest.json",
+      "monthly/2026-02/pool-refs.json",
+      "monthly/2026-02/tables/clients.part-0001.json.gz",
+      "monthly/2026-02/tables/tasks.part-0001.json.gz",
+      "monthly/2026-02/tables/tasks.part-0002.json.gz",
+      "monthly/2026-02/verified.json",
+    ]);
+    // Same bytes as the original, and the original is untouched.
+    for (const copy of monthly) {
+      const original = store.files().find((f) => f.path === copy.path.replace("monthly/2026-02/", "daily/2026-02-01/"));
+      expect(original?.md5).toBe(copy.md5);
+    }
+    expect((await listRuns(store, new Date("2026-02-02T00:00:00Z"))).map((r) => [r.kind, r.runId, r.complete])).toEqual([
+      ["daily", "2026-02-01", true],
+      ["monthly", "2026-02", true],
+    ]);
+  });
+
+  it("puts a boundary pair in different months: 2026-01-31 goes to 2026-01, 2026-02-01 to 2026-02", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-01-31");
+    await seedDaily(store, "2026-02-01");
+
+    expect(await promoteMonthly(store, "2026-01-31")).toBe(true);
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+
+    const paths = livePaths(store);
+    expect(paths).toContain("monthly/2026-01/manifest.json");
+    expect(paths).toContain("monthly/2026-02/manifest.json");
+    expect(paths).toContain("daily/2026-01-31/manifest.json");
+    expect(paths).toContain("daily/2026-02-01/manifest.json");
+  });
+
+  it("copies manifest.json last", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-02-01");
+    const names: string[] = [];
+    const realCopy = store.copy.bind(store);
+    vi.spyOn(store, "copy").mockImplementation(async (fileId, folderId, name) => {
+      names.push(name);
+      return realCopy(fileId, folderId, name);
+    });
+
+    await promoteMonthly(store, "2026-02-01");
+
+    expect(names).toHaveLength(8);
+    expect(names[names.length - 1]).toBe(MANIFEST_FILE);
+    expect(names.filter((n) => n === MANIFEST_FILE)).toHaveLength(1);
+  });
+
+  it("leaves the month incomplete, not complete, when a copy fails part-way", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-02-01");
+    store.failNth("copy", 3, new Error("Drive hiccup"));
+
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow("Drive hiccup");
+
+    const runs = await listRuns(store, new Date("2026-02-02T00:00:00Z"));
+    expect(runs.find((r) => r.kind === "monthly")).toMatchObject({ runId: "2026-02", complete: false });
+    expect(livePaths(store)).not.toContain("monthly/2026-02/manifest.json");
+  });
+
+  it("leaves the month incomplete when only the manifest copy (the last one) fails", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-02-01");
+    store.failNth("copy", 8, new Error("Drive hiccup"));
+
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow("Drive hiccup");
+
+    expect(livePaths(store)).toContain("monthly/2026-02/tables/tasks.part-0002.json.gz");
+    expect(livePaths(store)).not.toContain("monthly/2026-02/manifest.json");
+  });
+
+  it("completes the month when run again after a partial copy", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-02-01");
+    store.failNth("copy", 4, new Error("Drive hiccup"));
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow();
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+
+    expect(livePaths(store).filter((p) => p.startsWith("monthly/2026-02/"))).toHaveLength(8);
+    expect(livePaths(store)).toContain("monthly/2026-02/manifest.json");
+  });
+
+  it("does nothing and returns false when the month is already there and complete", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-02-01");
+    await seedDaily(store, "2026-02-02");
+    await promoteMonthly(store, "2026-02-01");
+    const copy = vi.spyOn(store, "copy");
+    const upload = vi.spyOn(store, "upload");
+    const before = store.files().map((f) => `${f.path}:${f.md5}`);
+
+    expect(await promoteMonthly(store, "2026-02-02")).toBe(false);
+
+    expect(copy).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+  });
+
+  it("treats a month folder with an unreadable manifest as incomplete and rebuilds it", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-02-01");
+    const monthly = await store.ensureFolder(store.rootId, MONTHLY_FOLDER);
+    const month = await store.ensureFolder(monthly, "2026-02");
+    await store.upload(month, MANIFEST_FILE, Buffer.from("garbage"));
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+
+    expect((await listRuns(store, new Date("2026-02-02T00:00:00Z"))).find((r) => r.kind === "monthly")?.complete).toBe(true);
+  });
+
+  it("refuses a run that does not exist, one without a manifest, and a name that is not a run id", async () => {
+    const store = new MemoryDriveStore();
+    await seedDaily(store, "2026-02-03", { manifest: false });
+
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow(/2026-02-01/);
+    await expect(promoteMonthly(store, "2026-02-03")).rejects.toThrow(/not complete/);
+    await expect(promoteMonthly(store, "2026-02")).rejects.toThrow(/not a run id/);
+    await expect(promoteMonthly(store, "tmp")).rejects.toThrow(/not a run id/);
+    expect(livePaths(store).some((p) => p.startsWith("monthly/"))).toBe(false);
+  });
+});
