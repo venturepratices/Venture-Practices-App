@@ -44,12 +44,7 @@ export type DriveStore = {
   /** The id of the non-trashed folder `name` inside `parentId`, created if it is missing. */
   ensureFolder(parentId: string, name: string): Promise<string>;
   list(folderId: string): Promise<DriveEntry[]>;
-  upload(
-    folderId: string,
-    name: string,
-    body: Buffer | Readable,
-    opts?: { mimeType?: string; appProperties?: Record<string, string> }
-  ): Promise<DriveEntry>;
+  upload(folderId: string, name: string, body: Buffer | Readable, opts?: UploadOptions): Promise<DriveEntry>;
   download(fileId: string): Promise<Buffer>;
   openStream(fileId: string): Promise<Readable>;
   /** Server-side copy of a file into `folderId` under `name`. */
@@ -60,6 +55,14 @@ export type DriveStore = {
   /** What this store may do, so callers skip a retention pass they are not allowed to run instead of failing in it. */
   capabilities(): Promise<DriveCapabilities>;
 };
+
+/**
+ * Options for `DriveStore.upload`. `knownNew`: the caller has just created the folder and
+ * knows no file of this name is in it, so the FIRST attempt may skip looking the name up
+ * (one Drive call saved per file). A retry always looks it up, so a create whose answer
+ * was lost is found instead of repeated. A store that has no lookup to skip ignores it.
+ */
+export type UploadOptions = { mimeType?: string; appProperties?: Record<string, string>; knownNew?: boolean };
 
 /** Every DriveStore method (everything but the `rootId` property). */
 export type DriveOp = Exclude<keyof DriveStore, "rootId">;

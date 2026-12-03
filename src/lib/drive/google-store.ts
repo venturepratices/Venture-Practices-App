@@ -5,7 +5,7 @@ import type { drive_v3 } from "googleapis";
 
 import type { DriveConfig } from "./config";
 import { DriveAccessError, DriveIntegrityError, HINT_CONTRIBUTOR, HINT_SHARED_DRIVE } from "./errors";
-import type { DriveCapabilities, DriveEntry, DriveStore } from "./types";
+import type { DriveCapabilities, DriveEntry, DriveStore, UploadOptions } from "./types";
 
 // The classes live in ./errors so every part of the vault throws and catches the same ones.
 export { DriveAccessError, DriveIntegrityError } from "./errors";
@@ -104,6 +104,8 @@ const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
 const RATE_LIMIT_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
 /** Error codes that mean a request ran out of time: the library's own "TimeoutError" and the socket's "ETIMEDOUT". */
 const TIMEOUT_CODES = new Set(["TimeoutError", "ETIMEDOUT"]);
+/** Error codes of a dropped or refused connection: worth one more try (a retried write looks its name up first, so it cannot duplicate). */
+const RETRY_CODES = new Set(["ECONNRESET", "EPIPE", "EAI_AGAIN", "ECONNREFUSED", "ENOTFOUND"]);
 
 /** How long a request may take before it is given up on (and retried), and how long a download may wait for its headers. */
 const API_TIMEOUT_MS = 30_000;
@@ -181,7 +183,7 @@ class GoogleDriveStore implements DriveStore {
     folderId: string,
     name: string,
     body: Buffer | Readable,
-    opts?: { mimeType?: string; appProperties?: Record<string, string> }
+    opts?: UploadOptions
   ): Promise<DriveEntry> {
     let sent: { file: DriveFile; md5: string };
     if (Buffer.isBuffer(body) && body.length <= SMALL_UPLOAD_LIMIT) {
@@ -277,12 +279,15 @@ class GoogleDriveStore implements DriveStore {
     folderId: string,
     name: string,
     body: Buffer,
-    opts?: { mimeType?: string; appProperties?: Record<string, string> }
+    opts?: UploadOptions
   ): Promise<DriveFile> {
     const mimeType = opts?.mimeType;
+    let firstAttempt = true;
     return this.call(async () => {
-      // Looked up again on every attempt: a create whose answer was lost must be found, not repeated.
-      const existing = await this.findByName(folderId, name, false);
+      // Looked up again on every attempt (only a first attempt with knownNew skips it): a create whose answer was lost must be found, not repeated.
+      const skipLookup = opts?.knownNew === true && firstAttempt;
+      firstAttempt = false;
+      const existing = skipLookup ? null : await this.findByName(folderId, name, false);
       const drive = await this.api();
       // googleapis pipes the body, so it must be a stream.
       const media = { mimeType, body: Readable.from([body]) };
@@ -327,11 +332,15 @@ class GoogleDriveStore implements DriveStore {
     folderId: string,
     name: string,
     body: Buffer | Readable,
-    opts?: { mimeType?: string; appProperties?: Record<string, string> }
+    opts?: UploadOptions
   ): Promise<{ file: DriveFile; md5: string }> {
     const size = Buffer.isBuffer(body) ? body.length : undefined;
+    let firstAttempt = true;
     const session = await this.call(async () => {
-      const existing = await this.findByName(folderId, name, false);
+      // As in uploadInOneRequest: only the first attempt of a knownNew upload skips the lookup.
+      const skipLookup = opts?.knownNew === true && firstAttempt;
+      firstAttempt = false;
+      const existing = skipLookup ? null : await this.findByName(folderId, name, false);
       return this.openSession(existing, folderId, name, size, opts);
     });
 
@@ -365,7 +374,7 @@ class GoogleDriveStore implements DriveStore {
     folderId: string,
     name: string,
     size: number | undefined,
-    opts?: { mimeType?: string; appProperties?: Record<string, string> }
+    opts?: UploadOptions
   ): Promise<string> {
     const mimeType = opts?.mimeType;
     const headers = {
@@ -688,6 +697,8 @@ function isTimeout(error: unknown): boolean {
 
 function isRetryable(error: unknown): boolean {
   if (isTimeout(error)) return true;
+  const code = codeOf(error);
+  if (code !== undefined && RETRY_CODES.has(code)) return true;
   const status = statusOf(error);
   if (status === undefined) return false;
   if (RETRY_STATUSES.has(status)) return true;

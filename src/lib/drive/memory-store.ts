@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 
-import type { DriveCapabilities, DriveEntry, DriveOp, DriveStore } from "./types";
+import type { DriveCapabilities, DriveEntry, DriveOp, DriveStore, UploadOptions } from "./types";
 
 /**
  * An in-memory DriveStore for unit tests. It behaves like the real Drive
@@ -104,7 +104,7 @@ export class MemoryDriveStore implements DriveStore {
     folderId: string,
     name: string,
     body: Buffer | Readable,
-    opts?: { mimeType?: string; appProperties?: Record<string, string> }
+    opts?: UploadOptions // knownNew is ignored: there is no lookup to skip
   ): Promise<DriveEntry> {
     this.maybeFail("upload");
     this.requireFolder(folderId);

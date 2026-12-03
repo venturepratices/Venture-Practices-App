@@ -471,12 +471,27 @@ describe("GoogleDriveStore retry", () => {
     expect(sleeps).toEqual([]);
   });
 
-  it("does not retry a network error such as ECONNRESET either", async () => {
+  it.each(["ECONNRESET", "EPIPE", "EAI_AGAIN", "ECONNREFUSED", "ENOTFOUND"])("retries a dropped connection (%s)", async (code) => {
     const { fake, store, sleeps } = setup();
-    fake.failNext("files.list", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
-    await expect(store.list(store.rootId)).rejects.toThrow("ECONNRESET");
+    fake.failNext("files.list", Object.assign(new Error(`network ${code}`), { code }));
+    await expect(store.list(store.rootId)).resolves.toEqual([]);
+    expect(fake.callsTo("files.list")).toHaveLength(2);
+    expect(sleeps).toEqual([500]);
+  });
+
+  it("does not retry some other network code", async () => {
+    const { fake, store, sleeps } = setup();
+    fake.failNext("files.list", Object.assign(new Error("network EACCES"), { code: "EACCES" }));
+    await expect(store.list(store.rootId)).rejects.toThrow("EACCES");
     expect(fake.callsTo("files.list")).toHaveLength(1);
     expect(sleeps).toEqual([]);
+  });
+
+  it("a write retried after a dropped connection whose create had worked leaves no duplicate", async () => {
+    const { fake, store } = setup();
+    fake.failNextAfterEffect("files.create", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+    await store.upload(store.rootId, "a.txt", Buffer.from("hello"));
+    expect(fake.liveFiles().map((f) => f.path)).toEqual(["a.txt"]);
   });
 
   it.each(["TimeoutError", "ETIMEDOUT"])("retries a call that timed out (%s)", async (code) => {
@@ -550,6 +565,43 @@ describe("GoogleDriveStore retry", () => {
     expect(fake.liveFiles().map((f) => f.path)).toEqual(["a.txt"]);
     expect(entry.md5).toBe(md5Hex(Buffer.from("hello")));
     expect(fake.callsTo("files.create")).toHaveLength(1);
+  });
+
+  describe("the knownNew hint", () => {
+    it("skips the name lookup on the first attempt of a small upload", async () => {
+      const { fake, store } = setup();
+      const folder = await store.ensureFolder(store.rootId, "tables");
+      const listsBefore = fake.callsTo("files.list").length;
+      await store.upload(folder, "a.json.gz", Buffer.from("hello"), { knownNew: true });
+      expect(fake.callsTo("files.list")).toHaveLength(listsBefore);
+      expect(fake.liveFiles().map((f) => f.path)).toEqual(["tables/a.json.gz"]);
+    });
+
+    it("skips it on the first attempt of a resumable upload too", async () => {
+      const { fake, store } = setup();
+      const folder = await store.ensureFolder(store.rootId, "tables");
+      const listsBefore = fake.callsTo("files.list").length;
+      await store.upload(folder, "big.bin", Buffer.alloc(6 * 1024 * 1024, 1), { knownNew: true });
+      expect(fake.callsTo("files.list")).toHaveLength(listsBefore);
+    });
+
+    it("still looks the name up on a retry, so a create whose answer was lost leaves no duplicate", async () => {
+      const { fake, store } = setup();
+      const folder = await store.ensureFolder(store.rootId, "tables");
+      const createsBefore = fake.callsTo("files.create").length; // the folder's own create
+      fake.failNextAfterEffect("files.create", driveError(503, "backendError"));
+      await store.upload(folder, "a.json.gz", Buffer.from("hello"), { knownNew: true });
+      expect(fake.liveFiles().map((f) => f.path)).toEqual(["tables/a.json.gz"]);
+      expect(fake.callsTo("files.create")).toHaveLength(createsBefore + 1);
+    });
+
+    it("without the hint, the first attempt looks the name up as before", async () => {
+      const { fake, store } = setup();
+      const folder = await store.ensureFolder(store.rootId, "tables");
+      const listsBefore = fake.callsTo("files.list").length;
+      await store.upload(folder, "a.json.gz", Buffer.from("hello"));
+      expect(fake.callsTo("files.list").length).toBeGreaterThan(listsBefore);
+    });
   });
 
   it("does not leave a duplicate when a folder create worked but its answer was lost", async () => {
