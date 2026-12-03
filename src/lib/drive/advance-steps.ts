@@ -66,7 +66,8 @@ export function elapsedMs(run: Pick<Run, "now" | "startedAt">): number {
   return run.now().getTime() - run.startedAt;
 }
 
-const timeIsShort = (run: Run): boolean => FUNCTION_BUDGET_MS - elapsedMs(run) < MIN_STEP_MS;
+/** Under 8 seconds of the minute are left: a step that needs time is put off to a later link. */
+export const isTimeShort = (run: Run): boolean => FUNCTION_BUDGET_MS - elapsedMs(run) < MIN_STEP_MS;
 
 /** Monthly copy, then cleanup. Neither may fail the backup that is already safe in Drive. */
 export async function tidy(run: Run, store: DriveStore, which: "main" | "second"): Promise<RetentionSummary | null> {
@@ -201,7 +202,7 @@ export async function mirrorStep(run: Run): Promise<{ summary: MirrorSummary | n
     const result = await mirrorTick({ primary: run.primary, secondary, now: run.now }, { budgetMs });
     let tidyDeferred = false;
     if (result.status !== "in-progress") {
-      if (timeIsShort(run)) tidyDeferred = true;
+      if (isTimeShort(run)) tidyDeferred = true;
       else await tidy(run, secondary, "second");
     }
     return { summary: { status: result.status, copied: result.copied, remaining: result.remaining }, secondary, tidyDeferred };
@@ -219,7 +220,7 @@ export async function mirrorStep(run: Run): Promise<{ summary: MirrorSummary | n
 
 /** The health check and its alert. `deferred` is true when the minute ran out before it. */
 export async function healthStep(run: Run, runs: RunSummary[], secondary: DriveStore | null): Promise<{ health: HealthSummary | null; deferred: boolean }> {
-  if (timeIsShort(run)) return { health: null, deferred: true };
+  if (isTimeShort(run)) return { health: null, deferred: true };
   const extra: HealthExtra = { lastVerifiedAt: await newestVerifiedAt(run.primary, runs) };
   if (secondary) extra.mirror = { configured: true, latestCompleteRunId: await newestCompleteRunId(secondary, run.now()) };
 

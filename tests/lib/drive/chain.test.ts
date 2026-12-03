@@ -58,6 +58,17 @@ describe("wantsNextLink", () => {
     expect(wantsNextLink(unfinished, 20)).toBe(false);
     expect(wantsNextLink(result(), 0)).toBe(false);
   });
+
+  it("keeps the cap for a put off tidy-up and for a second vault still in progress", () => {
+    for (const unfinished of [result({ tidyDeferred: true }), result({ mirror: { status: "in-progress", copied: 1, remaining: 3 } })]) {
+      expect(wantsNextLink(unfinished, 19)).toBe(true);
+      expect(wantsNextLink(unfinished, 20)).toBe(false);
+    }
+  });
+
+  it("does not ask for a next link for a second vault that is in progress only because its slice was put off, once it is done", () => {
+    expect(wantsNextLink(result({ mirror: { status: "complete", copied: 5, remaining: 0 }, tidyDeferred: false }), 3)).toBe(false);
+  });
 });
 
 describe("requestNextLink", () => {
@@ -103,6 +114,36 @@ describe("chainTarget", () => {
   it("gives the origin of NEXT_PUBLIC_APP_URL (no path) and the cron secret", () => {
     expect(chainTarget({ NEXT_PUBLIC_APP_URL: "https://app.example.com/some/path/?x=1", CRON_SECRET: SECRET })).toEqual({ origin: ORIGIN, secret: SECRET });
     expect(chainTarget({ NEXT_PUBLIC_APP_URL: "  http://localhost:3000  ", CRON_SECRET: SECRET })).toEqual({ origin: "http://localhost:3000", secret: SECRET });
+  });
+
+  it("accepts plain http only for this computer: localhost, 127.0.0.1 and [::1]", () => {
+    expect(chainTarget({ NEXT_PUBLIC_APP_URL: "http://localhost:3000", CRON_SECRET: SECRET })).toEqual({ origin: "http://localhost:3000", secret: SECRET });
+    expect(chainTarget({ NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3000/x", CRON_SECRET: SECRET })).toEqual({ origin: "http://127.0.0.1:3000", secret: SECRET });
+    expect(chainTarget({ NEXT_PUBLIC_APP_URL: "http://[::1]:3000", CRON_SECRET: SECRET })).toEqual({ origin: "http://[::1]:3000", secret: SECRET });
+    expect(chainTarget({ NEXT_PUBLIC_APP_URL: "HTTP://LOCALHOST", CRON_SECRET: SECRET })).toEqual({ origin: "http://localhost", secret: SECRET });
+  });
+
+  it("never sends the secret over plain http to another host", () => {
+    for (const address of [
+      "http://app.example.com",
+      "http://app.example.com:3000",
+      "http://localhost.evil.com",
+      "http://127.0.0.1.evil.com",
+      "http://evil.com/localhost",
+      "http://localhost@evil.com",
+      "http://0.0.0.0:3000",
+      "http://192.168.1.20:3000",
+      "http://[::2]:3000",
+      "http://my-app.localhost:3000",
+    ]) {
+      expect(chainTarget({ NEXT_PUBLIC_APP_URL: address, CRON_SECRET: SECRET })).toBeNull();
+    }
+  });
+
+  it("still accepts https for any host, this computer included", () => {
+    expect(chainTarget({ NEXT_PUBLIC_APP_URL: "https://app.example.com", CRON_SECRET: SECRET })).toEqual({ origin: "https://app.example.com", secret: SECRET });
+    expect(chainTarget({ NEXT_PUBLIC_APP_URL: "https://localhost:3000", CRON_SECRET: SECRET })).toEqual({ origin: "https://localhost:3000", secret: SECRET });
+    expect(chainTarget({ NEXT_PUBLIC_APP_URL: "https://staging.example.org:8443/x", CRON_SECRET: SECRET })).toEqual({ origin: "https://staging.example.org:8443", secret: SECRET });
   });
 
   it("gives nothing when either is missing, blank, or not usable", () => {

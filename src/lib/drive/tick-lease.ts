@@ -12,8 +12,10 @@ import type { DriveStore } from "./types";
  * 00:00 UTC) and a "Back up now" started after midnight use different folders and are not
  * kept apart. A lock in the vault root would close that gap; it is a later improvement.
  *
- * The lease is read, then written, then read back: Drive has no compare-and-swap, so when two
- * ticks both saw "free" the last writer's lease stands and the other one backs off.
+ * The lease is read, then written, then read back by the id the write returned: Drive has no
+ * compare-and-swap, so when two ticks both saw "free" the last writer's lease stands and the
+ * other one backs off. (If two ticks both CREATE the file in the same instant there are two
+ * files of that name and each reads its own; that narrow case is not covered.)
  */
 
 export const LOCK_FILE = "_tick-lock.json";
@@ -36,23 +38,42 @@ export async function takeLease(store: DriveStore, runId: string, holder: string
   if (existing && isHeld(existing.startedAt, now().getTime())) return null;
 
   const write = (lock: object) => store.upload(runFolder, LOCK_FILE, Buffer.from(JSON.stringify(lock), "utf8"), { mimeType: "application/json" });
-  await write({ startedAt: now().getTime(), holder });
-  if ((await readLock(store, runFolder))?.holder !== holder) return null; // another tick wrote after us
+  const written = await write({ startedAt: now().getTime(), holder });
 
-  return {
-    async release() {
-      try {
-        // Only our own lock is reset: a later tick that took over an expired lease keeps its own.
-        if ((await readLock(store, runFolder))?.holder !== holder) return;
-        // startedAt goes back to the epoch, so the next tick finds the lease long expired.
-        await write({ startedAt: 0, holder, releasedAt: now().getTime() });
-      } catch {
-        // Accepted, rare stall: until this lease expires (90 seconds) the next link of the chain answers
-        // "tick-in-progress" and chains nothing, and the 09:30 pass carries the backup on.
-        console.warn("Drive backup: could not release the tick lease; it expires by itself within 90 seconds");
-      }
-    },
+  // From here on the lock is read by the id upload returned, never by listing the folder: a listing
+  // right after a create (the first tick of every day makes the file in a brand-new folder) can lag
+  // behind it, and would read as "not ours" and send a healthy tick away. Download by id does not lag.
+  const release = async (): Promise<void> => {
+    try {
+      // Only our own lock is reset: a later tick that took over an expired lease keeps its own.
+      if ((await holderById(store, written.id)) !== holder) return;
+      // startedAt goes back to the epoch, so the next tick finds the lease long expired.
+      await write({ startedAt: 0, holder, releasedAt: now().getTime() });
+    } catch {
+      // Accepted, rare stall: until this lease expires (90 seconds) the next link of the chain answers
+      // "tick-in-progress" and chains nothing, and the 09:30 pass carries the backup on.
+      console.warn("Drive backup: could not release the tick lease; it expires by itself within 90 seconds");
+    }
   };
+
+  try {
+    if ((await holderById(store, written.id)) !== holder) return null; // another tick wrote after us
+  } catch (error) {
+    await release(); // best effort, never throws: do not leave a fresh lock holding for 90 seconds
+    throw error;
+  }
+  return { release };
+}
+
+/** Who holds the lock file with this id (null for a file that is not a usable lock). A failed download throws. */
+async function holderById(store: DriveStore, fileId: string): Promise<string | null> {
+  const text = (await store.download(fileId)).toString("utf8");
+  try {
+    const holder = (JSON.parse(text) as { holder?: unknown }).holder;
+    return typeof holder === "string" ? holder : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The lock file's contents, or null when there is no lock file. A file that is not a usable lock reads as empty fields. */

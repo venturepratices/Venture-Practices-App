@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdvanceDeps, AdvanceResult } from "@/lib/drive/advance";
-import { EncryptionKeyMissingError, VaultKeyMissingError, type TickResult } from "@/lib/drive/backup-run";
+import { EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, type TickResult } from "@/lib/drive/backup-run";
 import { WrongKeyError } from "@/lib/drive/crypto";
 import { DriveAccessError } from "@/lib/drive/errors";
 import { dateKey } from "@/lib/drive/format";
@@ -523,9 +523,44 @@ describe("advanceBackup: what happens after the tick", () => {
   it("on a later link of the chain that only finds the run already done, just carries the mirror on", async () => {
     const { deps } = rig({ mirror: true });
     m.runBackupTick.mockResolvedValue(tickResult({ uploaded: 0 }));
+    m.mirrorTick.mockImplementation(async () => {
+      m.calls.push("mirror");
+      return { runId: RUN, status: "in-progress", copied: 4, remaining: 9 };
+    });
     const result = asResult(await advanceBackup({ chain: 3, verify: false, runId: RUN }, deps));
-    expect(m.calls).toEqual(["lock:acquire", "checkWritable", "mirror", "promote:second", "retention:second", "lock:release"]);
-    expect(result).toMatchObject({ retention: null, health: null, mirror: { status: "complete" } });
+    expect(m.calls).toEqual(["lock:acquire", "checkWritable", "mirror", "lock:release"]);
+    expect(result).toMatchObject({ retention: null, health: null, mirror: { status: "in-progress" }, tidyDeferred: false });
+  });
+
+  it("on that kind of link, once the second vault has just finished, also runs the health check (and not the main vault's tidy-up again)", async () => {
+    const { deps } = rig({ mirror: true });
+    m.runBackupTick.mockResolvedValue(tickResult({ uploaded: 0 }));
+    const result = asResult(await advanceBackup({ chain: 3, verify: false, runId: RUN }, deps));
+    expect(m.calls).toEqual(["lock:acquire", "checkWritable", "mirror", "promote:second", "retention:second", "health", "lock:release"]);
+    expect(result).toMatchObject({ retention: null, mirror: { status: "complete" }, health: { status: "ok" }, tidyDeferred: false });
+    expect(m.calls).not.toContain("promote:first");
+    expect(m.calls).not.toContain("retention:first");
+  });
+
+  it("puts that health check off to a tidy link when the second vault finished with too little time left, without even listing the vault for it", async () => {
+    const { deps, first, clock } = rig({ mirror: true });
+    const list = vi.spyOn(first, "list");
+    m.runBackupTick.mockResolvedValue(tickResult({ uploaded: 0 }));
+    m.mirrorTick.mockImplementation(async () => {
+      m.calls.push("mirror");
+      clock.t += 44_000;
+      return { runId: RUN, status: "complete", copied: 9, remaining: 0 };
+    });
+    m.applyRetention.mockImplementation(async (store: DriveStore) => {
+      m.calls.push(`retention:${nameOf.get(store)}`);
+      if (nameOf.get(store) === "second") clock.t += 4_000;
+      return quietRetention;
+    });
+    const result = asResult(await advanceBackup({ chain: 3, verify: false, runId: RUN }, deps));
+    expect(m.calls).toContain("retention:second");
+    expect(m.calls).not.toContain("health");
+    expect(list).not.toHaveBeenCalledWith(first.rootId); // listing the vault root is what the health check starts with
+    expect(result).toMatchObject({ health: null, tidyDeferred: true });
   });
 
   it("does the full tidy-up on the link that finished the run, and on a fresh start even when the run was already done", async () => {
@@ -912,6 +947,7 @@ describe("advanceBackup: failures", () => {
       [new WrongKeyError("WRONG-KEY-DETAIL-1"), /does not open/i],
       [new EncryptionKeyMissingError(), /not set/i],
       [new VaultKeyMissingError(), /vault-key\.json/i],
+      [new StaleTablePartError(), /older readable table file/i],
     ];
     for (const [error, expected] of cases) {
       const { deps, alerts } = rig();
@@ -921,6 +957,22 @@ describe("advanceBackup: failures", () => {
       expect(alerts[0].lines.join(" ")).toMatch(expected);
       expect(JSON.stringify(alerts)).not.toContain(error.message);
     }
+  });
+
+  it("tells how to fix a stale unlocked table file, and carries nothing from the error itself", async () => {
+    const { deps, alerts } = rig();
+    const error = new StaleTablePartError();
+    error.message = "tables/tasks.part-0001.json.gz id=1AbCdEfGh could not be replaced SECRET-STALE-DETAIL";
+    m.runBackupTick.mockRejectedValue(error);
+    await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+    expect(alerts).toHaveLength(1);
+    const text = alerts[0].lines.join(" ");
+    expect(text).toMatch(/before the lock key was set/i);
+    expect(text).toMatch(/Content manager/);
+    expect(text).toMatch(/moved to the trash by hand/i);
+    expect(text).toMatch(/Back up now/);
+    expect(text).not.toMatch(/unexpected problem/i);
+    for (const leak of ["tasks.part-0001", "1AbCdEfGh", "SECRET-STALE-DETAIL", "tables/"]) expect(JSON.stringify(alerts)).not.toContain(leak);
   });
 
   it("alerts when the lease itself cannot be read (Drive is down), and writes nothing else", async () => {
@@ -1002,6 +1054,45 @@ describe("advanceBackup: the lease around the whole step", () => {
     expect(m.runBackupTick).not.toHaveBeenCalled();
     expect(m.calls).toEqual(["lock:acquire"]);
     expect(await readLock(first, RUN)).toEqual({ startedAt: clock.t, holder: "rival" });
+  });
+});
+
+describe("advanceBackup: the first tick of a new day", () => {
+  it("proceeds when Drive's listing lags behind the creation of the lock in the new run folder", async () => {
+    const { deps, alerts } = rig();
+    const base = deps.primary as DriveStore;
+    let lagFolder: string | null = null;
+    deps.primary = new Proxy(base, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target) as (...args: unknown[]) => Promise<unknown>;
+        if (typeof value !== "function") return value;
+        if (prop === "upload") {
+          return async (...args: unknown[]) => {
+            const entry = await value.apply(target, args);
+            if (args[1] === LOCK_FILE && lagFolder === null) lagFolder = args[0] as string;
+            return entry;
+          };
+        }
+        if (prop === "list") {
+          return async (...args: unknown[]) => {
+            // The first listing of the run folder after the lock was created still shows it empty.
+            if (lagFolder !== null && args[0] === lagFolder) {
+              lagFolder = "";
+              return [];
+            }
+            return value.apply(target, args);
+          };
+        }
+        return value.bind(target);
+      },
+    });
+
+    const result = await advanceBackup({ chain: 0, verify: false }, deps);
+
+    expect(result).not.toEqual({ skipped: "tick-in-progress" });
+    expect(asResult(result).status).toBe("complete");
+    expect(m.runBackupTick).toHaveBeenCalledTimes(1);
+    expect(alerts).toEqual([]);
   });
 });
 
@@ -1125,6 +1216,43 @@ describe("advanceBackup: deferring the tidy-up when the minute is spent", () => 
     expect(m.calls).toContain("promote:second");
     expect(m.calls).toContain("retention:second");
     expect(m.calls).not.toContain("health");
+  });
+
+  it("does NOT ask for a tidy link for a health check put off while the second vault is still in progress (a plain link follows anyway)", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    m.mirrorTick.mockImplementation(async () => {
+      m.calls.push("mirror");
+      clock.t += 48_000;
+      return { runId: RUN, status: "in-progress", copied: 9, remaining: 5 };
+    });
+    const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(result).toMatchObject({ mirror: { status: "in-progress" }, health: null, tidyDeferred: false });
+    expect(m.calls).not.toContain("health");
+    expect(m.calls).not.toContain("promote:second");
+  });
+
+  it("asks for a tidy link for a health check put off after the second vault finished (it will run there)", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    m.mirrorTick.mockImplementation(async () => {
+      m.calls.push("mirror");
+      clock.t += 44_000;
+      return { runId: RUN, status: "complete", copied: 9, remaining: 0 };
+    });
+    m.applyRetention.mockImplementation(async (store: DriveStore) => {
+      m.calls.push(`retention:${nameOf.get(store)}`);
+      if (nameOf.get(store) === "second") clock.t += 4_000;
+      return quietRetention;
+    });
+    const first = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(first).toMatchObject({ health: null, tidyDeferred: true });
+
+    // The tidy link: the second vault has nothing left to copy, the run is finished, health runs.
+    m.calls.length = 0;
+    m.runBackupTick.mockResolvedValue(tickResult({ uploaded: 0 }));
+    m.mirrorTick.mockResolvedValue({ runId: null, status: "nothing-to-do", copied: 0, remaining: 0 });
+    const tidyLink = asResult(await advanceBackup({ chain: 1, verify: false, runId: RUN, tidy: true }, deps));
+    expect(tidyLink).toMatchObject({ health: { status: "ok" }, tidyDeferred: false });
+    expect(m.calls.filter((c) => c === "health")).toHaveLength(1);
   });
 
   it("does not defer when exactly 8 seconds remain", async () => {

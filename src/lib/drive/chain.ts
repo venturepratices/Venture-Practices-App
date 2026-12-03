@@ -60,11 +60,16 @@ export function scheduleNextLink(link: NextLink): void {
 
 type Env = Record<string, string | undefined>;
 
+/** The only hosts that may be reached over plain http. (An IPv6 host name keeps its brackets in a URL.) */
+const THIS_COMPUTER: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
 /**
  * Where an action (which has no incoming cron request to copy the origin from) sends the next link:
  * the app's own address from NEXT_PUBLIC_APP_URL, never from the request's Host header (that would
  * let a forged header decide where the secret goes), with CRON_SECRET. Null when either is missing
- * or the address is not http or https: the caller then does nothing and the cron carries on.
+ * or the address is not https (plain http only for this computer: localhost, 127.0.0.1 and [::1], so
+ * the secret never travels unencrypted to another host): the caller then does nothing and the cron
+ * carries on.
  */
 export function chainTarget(env: Env = process.env): { origin: string; secret: string } | null {
   const secret = env.CRON_SECRET;
@@ -72,7 +77,8 @@ export function chainTarget(env: Env = process.env): { origin: string; secret: s
   if (!secret || secret.trim() === "" || !address) return null;
   try {
     const url = new URL(address);
-    return url.protocol === "https:" || url.protocol === "http:" ? { origin: url.origin, secret } : null;
+    const usable = url.protocol === "https:" || (url.protocol === "http:" && THIS_COMPUTER.has(url.hostname));
+    return usable ? { origin: url.origin, secret } : null;
   } catch {
     return null;
   }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdvanceResult } from "@/lib/drive/advance";
+import { StaleTablePartError } from "@/lib/drive/backup-run";
 import { WrongKeyError } from "@/lib/drive/crypto";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
 
@@ -408,6 +409,29 @@ describe("GET /api/cron/backup-to-drive: with the real backup step underneath", 
     expect(m.runBackupTick.mock.calls[0][1]).toEqual({ runId: "2026-12-02" });
     expect(await res.json()).toMatchObject({ ok: true, runId: "2026-12-02", status: "in-progress", remaining: 9 });
     expect(m.after).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the fixed 500 for a stale unlocked table file, logs only the error's name, and alerts once with the remedy", async () => {
+    vi.stubEnv("GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON", FAKE_DRIVE_ENV.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON);
+    vi.stubEnv("GOOGLE_DRIVE_BACKUP_FOLDER_ID", FAKE_DRIVE_ENV.GOOGLE_DRIVE_BACKUP_FOLDER_ID);
+    m.createGoogleDriveStore.mockReturnValue(new MemoryDriveStore());
+    const stale = new StaleTablePartError();
+    stale.message = "tables/tasks.part-0001.json.gz SECRET-STALE-DETAIL";
+    m.runBackupTick.mockRejectedValue(stale);
+
+    const res = await route.GET(request());
+
+    expect(res.status).toBe(500);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ ok: false, error: "Backup failed" });
+    expect(text).not.toContain("SECRET-STALE-DETAIL");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(consoleText()).toContain("StaleTablePartError");
+    expect(consoleText()).not.toContain("SECRET-STALE-DETAIL");
+    expect(consoleText()).not.toContain("tasks.part");
+    expect(m.alertAdmins).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).toMatch(/Content manager/);
+    expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).not.toContain("SECRET-STALE-DETAIL");
   });
 
   it("alerts the admins once and answers 500 without the error text when the backup throws", async () => {

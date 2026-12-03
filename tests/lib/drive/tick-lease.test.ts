@@ -46,6 +46,37 @@ function watched(store: MemoryDriveStore, afterUpload?: (name: string) => Promis
   return { store: proxy as unknown as DriveStore, uploads };
 }
 
+/**
+ * A store whose listing lags: for the next `lagCalls` list() calls after any upload it still shows the
+ * old (empty) folder. Drive's own answers right after a create can do this; download by id cannot.
+ */
+function laggy(store: MemoryDriveStore, lagCalls: number): DriveStore {
+  let lag = 0;
+  return new Proxy(store, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target) as unknown;
+      if (typeof value !== "function") return value;
+      if (prop === "upload") {
+        return async (...args: unknown[]) => {
+          const entry = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          lag = lagCalls;
+          return entry;
+        };
+      }
+      if (prop === "list") {
+        return async (...args: unknown[]) => {
+          if (lag > 0) {
+            lag -= 1;
+            return [];
+          }
+          return (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        };
+      }
+      return (value as (...a: unknown[]) => unknown).bind(target);
+    },
+  }) as unknown as DriveStore;
+}
+
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -108,6 +139,51 @@ describe("takeLease", () => {
     expect(readLock(raw)).toEqual({ startedAt: T, holder: "rival" });
   });
 
+  it("proceeds on the first tick of a new run folder even when the listing lags behind the lock's creation", async () => {
+    // The 03:30 tick creates _tick-lock.json in a brand-new folder. The read-back is by the id upload returned.
+    for (const lagCalls of [1, 3]) {
+      const raw = new MemoryDriveStore();
+      const lease = await takeLease(laggy(raw, lagCalls), RUN, "me", now);
+      expect(lease).not.toBeNull();
+      expect(readLock(raw)).toEqual({ startedAt: T, holder: "me" });
+    }
+  });
+
+  it("still backs off from a rival's lease while the listing lags (the check is by id, not by listing)", async () => {
+    const raw = new MemoryDriveStore();
+    const { store } = watched(laggy(raw, 3) as unknown as MemoryDriveStore, async (name) => {
+      if (name === LOCK_FILE && readLock(raw)?.holder === "me") {
+        await raw.upload(await runFolder(raw), LOCK_FILE, Buffer.from(JSON.stringify({ startedAt: T, holder: "rival" })));
+      }
+    });
+    expect(await takeLease(store, RUN, "me", now)).toBeNull();
+    expect(readLock(raw)).toEqual({ startedAt: T, holder: "rival" });
+  });
+
+  it("releases by id as well: a lagging listing cannot leave the lease held", async () => {
+    const raw = new MemoryDriveStore();
+    const lease = await takeLease(laggy(raw, 2), RUN, "me", now);
+    await lease!.release();
+    expect(readLock(raw)).toEqual({ startedAt: 0, holder: "me", releasedAt: T });
+  });
+
+  it("when the read-back throws, resets our lock before rethrowing, so it does not hold for 90 seconds", async () => {
+    const store = new MemoryDriveStore();
+    // A brand-new folder has no lock to read first, so the first download is the read-back.
+    store.failNth("download", 1, new Error("Drive read failed"));
+    await expect(takeLease(store, RUN, "me", now)).rejects.toThrow("Drive read failed");
+    expect(readLock(store)).toEqual({ startedAt: 0, holder: "me", releasedAt: T });
+  });
+
+  it("rethrows the original error even when the reset cannot run either (the lease then expires by itself)", async () => {
+    const store = new MemoryDriveStore();
+    store.failNth("download", 1, new Error("first failure"));
+    store.failNth("download", 2, new Error("second failure"));
+    await expect(takeLease(store, RUN, "me", now)).rejects.toThrow("first failure");
+    expect(readLock(store)).toEqual({ startedAt: T, holder: "me" });
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
   it("does not trust a failed read of the lock file: the error is thrown, not read as 'free'", async () => {
     const store = new MemoryDriveStore();
     await seedLock(store, { startedAt: T - 5_000, holder: "other" });
@@ -146,7 +222,8 @@ describe("release", () => {
   it("swallows a failing read while releasing", async () => {
     const store = new MemoryDriveStore();
     const lease = await takeLease(store, RUN, "me", now);
-    store.failNth("list", 1, new Error("Drive down"));
+    store.failNth("download", 1, new Error("Drive down"));
     await expect(lease!.release()).resolves.toBeUndefined();
+    expect(readLock(store)).toEqual({ startedAt: T, holder: "me" });
   });
 });

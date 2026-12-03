@@ -4,6 +4,7 @@ import { createDatabaseSnapshot, type DatabaseSnapshot } from "../backup";
 import {
   elapsedMs,
   healthStep,
+  isTimeShort,
   mirrorStep,
   readBack,
   readRuns,
@@ -15,7 +16,7 @@ import {
   type Run,
 } from "./advance-steps";
 import { alertAdmins } from "./alerts";
-import { EncryptionKeyMissingError, VaultKeyMissingError, runBackupTick, type TickResult } from "./backup-run";
+import { EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, runBackupTick, type TickResult } from "./backup-run";
 import { createBlobSource } from "./blob-source";
 import { DriveConfigError, getDriveConfig } from "./config";
 import { CryptoConfigError, WrongKeyError, parseMasterKey } from "./crypto";
@@ -190,11 +191,23 @@ async function afterTick(run: Run, options: AdvanceOptions, tick: TickResult): P
   }
   const mirror = await mirrorStep(run);
   let tidyDeferred = mirror.tidyDeferred;
+
+  // A link that only carried the second vault on does the health check once that copy has just
+  // finished: the first moment the check can judge it, and the last link of such a chain.
+  const mirrorFinished = mirror.summary?.status === "complete" || mirror.summary?.status === "nothing-to-do";
+  if (!full && mirrorFinished) {
+    if (isTimeShort(run)) tidyDeferred = true;
+    else runs = await readRuns(run);
+  }
+
   let health: HealthSummary | null = null;
-  if (full && runs) {
+  if (runs) {
     const checked = await healthStep(run, runs, mirror.secondary);
     health = checked.health;
-    tidyDeferred ||= checked.deferred;
+    // While the second vault is still being filled a plain link follows anyway, so a health check put
+    // off for lack of time waits for it. Asking for a tidy link as well would make every later link
+    // redo the main vault's tidy-up (and send its alerts again).
+    if (checked.deferred && mirror.summary?.status !== "in-progress") tidyDeferred = true;
   }
   return { ...base, retention, mirror: mirror.summary, health, tidyDeferred };
 }
@@ -239,6 +252,12 @@ function failureLines(error: unknown): string[] {
   }
   if (error instanceof VaultKeyMissingError) {
     return ["The backup vault holds locked files but its vault-key.json is gone, so nothing was backed up. The backup runbook says how to bring it back."];
+  }
+  if (error instanceof StaleTablePartError) {
+    return [
+      "An older readable table file from before the lock key was set could not be locked, so the backup stopped.",
+      "The backup account may need the Content manager role on the vault, or today's backup folder can be moved to the trash by hand. Then press Back up now.",
+    ];
   }
   if (error instanceof CryptoConfigError) {
     return ["BACKUP_ENCRYPTION_KEY is set but is not a usable key (it must be 32 random bytes written as base64), so nothing was backed up."];
