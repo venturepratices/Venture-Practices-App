@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ManifestError } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import { isFutureRunId, listRuns, readManifest } from "@/lib/drive/runs";
+import { isFutureRunId, listRuns, manifestBelongsToRun, readManifest } from "@/lib/drive/runs";
 import type { Manifest } from "@/lib/drive/types";
 
 import { makeManifest } from "./fixtures";
@@ -297,5 +297,63 @@ describe("isFutureRunId", () => {
     for (const junk of ["latest", "", "2026-13", "2026-02-30", "2099-01-01-copy"]) {
       expect(isFutureRunId(junk, at("2026-12-03T15:30:00Z")), junk).toBe(false);
     }
+  });
+});
+
+describe("listRuns: a manifest that belongs to another run is not trusted", () => {
+  // Someone who can only add files could copy a good manifest.json into a folder with another name.
+  // A daily manifest must name the folder it is in; a monthly copy's manifest must name a day of that month.
+  it("treats a daily folder whose manifest names another day as unreadable, never complete", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    await addRun(store, "daily", "2026-12-02", makeManifest({ runId: "2026-12-03" }));
+    await addRun(store, "daily", "2026-12-01", makeManifest({ runId: "2026-12-01" }));
+
+    const runs = await listRuns(store, NOW);
+
+    expect(runs.map((r) => [r.runId, r.complete])).toEqual([
+      ["2026-12-03", true],
+      ["2026-12-02", false],
+      ["2026-12-01", true],
+    ]);
+    expect(runs[1].manifest).toBeNull();
+  });
+
+  it("treats a monthly folder whose manifest names a day of another month as not complete", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "monthly", "2026-11", makeManifest({ runId: "2026-11-30" }));
+    await addRun(store, "monthly", "2026-10", makeManifest({ runId: "2026-11-30" }));
+    await addRun(store, "monthly", "2026-09", makeManifest({ runId: "2026-09-01" }));
+
+    const runs = await listRuns(store, NOW);
+
+    expect(runs.map((r) => [r.runId, r.complete])).toEqual([
+      ["2026-11", true],
+      ["2026-10", false],
+      ["2026-09", true],
+    ]);
+  });
+
+  it("does not hide a mismatched run: it is listed, with its folder, so the vault shows it", async () => {
+    const store = new MemoryDriveStore();
+    const folder = await addRun(store, "daily", "2026-12-02", makeManifest({ runId: "2026-12-03" }));
+    const [run] = await listRuns(store, NOW);
+    expect(run).toMatchObject({ runId: "2026-12-02", folderId: folder, kind: "daily", complete: false, manifest: null });
+  });
+});
+
+describe("manifestBelongsToRun", () => {
+  it("is true for a daily manifest with the folder's own date and a monthly manifest with a day of the folder's month", () => {
+    expect(manifestBelongsToRun("daily", "2026-12-03", "2026-12-03")).toBe(true);
+    expect(manifestBelongsToRun("monthly", "2026-12", "2026-12-01")).toBe(true);
+    expect(manifestBelongsToRun("monthly", "2026-12", "2026-12-31")).toBe(true);
+  });
+
+  it("is false for any other date", () => {
+    expect(manifestBelongsToRun("daily", "2026-12-03", "2026-12-02")).toBe(false);
+    expect(manifestBelongsToRun("daily", "2026-12-03", "2026-12")).toBe(false);
+    expect(manifestBelongsToRun("monthly", "2026-12", "2026-11-30")).toBe(false);
+    expect(manifestBelongsToRun("monthly", "2026-12", "2027-12-01")).toBe(false);
+    expect(manifestBelongsToRun("monthly", "2026-12", "2026-12")).toBe(false);
   });
 });

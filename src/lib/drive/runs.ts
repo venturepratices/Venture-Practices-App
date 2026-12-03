@@ -29,12 +29,26 @@ export async function readManifest(store: DriveStore, folderId: string): Promise
 }
 
 /**
+ * True when a manifest belongs in the run folder it was found in: a daily
+ * folder's manifest names that same day, a monthly copy's manifest names a day
+ * of that month (it is the copy of one of the month's daily runs). Someone who
+ * can only add files could otherwise copy a good manifest.json into any folder
+ * and make it look like a finished backup.
+ */
+export function manifestBelongsToRun(kind: "daily" | "monthly", folderName: string, manifestRunId: string): boolean {
+  return kind === "daily" ? manifestRunId === folderName : isRunId(manifestRunId) && manifestRunId.slice(0, 7) === folderName;
+}
+
+/**
  * Every run folder in the vault: the children of `daily/` named like a date
  * and the children of `monthly/` named like a month, nothing else. Newest
  * first by date (a monthly copy counts as the first of its month; a daily run
  * comes before a monthly one of the same date). A run is `complete` only when
- * it has a valid manifest.json; one with a missing or unreadable manifest is
- * listed as incomplete, never hidden. Store failures are not caught.
+ * it has a valid manifest.json that names this very run (manifestBelongsToRun);
+ * one with a missing, unreadable or foreign manifest is listed as incomplete,
+ * never hidden. Folders dated in the future are listed like any other (see
+ * isFutureRunId): the caller decides what to do with them. Store failures are
+ * not caught.
  */
 export async function listRuns(store: DriveStore, now: Date): Promise<RunSummary[]> {
   const root = await store.list(store.rootId);
@@ -58,7 +72,8 @@ export async function listRuns(store: DriveStore, now: Date): Promise<RunSummary
     runs.push(
       ...(await Promise.all(
         batch.map(async (candidate): Promise<RunSummary> => {
-          const manifest = await readManifestOrNull(store, candidate.folderId);
+          const read = await readManifestOrNull(store, candidate.folderId);
+          const manifest = read !== null && manifestBelongsToRun(candidate.kind, candidate.runId, read.runId) ? read : null;
           return {
             ...candidate,
             complete: manifest !== null,
