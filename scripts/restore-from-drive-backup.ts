@@ -16,6 +16,8 @@ import {
   BackupIntegrityError,
   EncryptionKeyRequiredError,
   FutureRunError,
+  UnencryptedBackupError,
+  assertEncryptionAccepted,
   assertSafeTarget,
   loadSnapshot,
   resolveRun,
@@ -49,6 +51,8 @@ import { safeEqualSecret } from "../src/lib/secret-compare";
  *                                      already has data also needs --allow-wipe.
  *   --allow-wipe                       allow restoring into a database that already has data (every
  *                                      table in it is erased first), with or without --dry-run
+ *   --allow-unencrypted                open a backup that is NOT encrypted even though a key was given (refused
+ *                                      otherwise: a locked vault should not hold an unlocked night)
  *   --allow-future                     restore a backup dated in the future when it is named with --run (refused otherwise:
  *                                      a real backup is never dated in the future; one may have been planted)
  *   --blobs                            also put the uploaded files into NEW Blob stores
@@ -75,6 +79,7 @@ export type CliArgs = {
   verifyOnly: boolean;
   dryRun: boolean;
   allowWipe: boolean;
+  allowUnencrypted: boolean;
   allowFuture: boolean;
   blobs: boolean;
   keyFile: string | null;
@@ -93,6 +98,7 @@ const USAGE = [
   "  --verify-only                      check the backup is intact; touches no database",
   "  --dry-run                          restore into the scratch database and compare every table",
   "  --allow-wipe                       allow erasing a target that already has data (also needed with --dry-run)",
+  "  --allow-unencrypted                open a backup that is NOT encrypted although a key was given",
   "  --allow-future                     restore a backup dated in the future when named with --run (refused otherwise)",
   "  --blobs                            also put the uploaded files into new Blob stores",
   "  --key-file <path>                  read the master key from a file",
@@ -100,7 +106,7 @@ const USAGE = [
 ];
 
 const VALUE_FLAGS = new Set(["--run", "--from-folder", "--key-file"]);
-const SWITCHES = new Set(["--verify-only", "--dry-run", "--allow-wipe", "--allow-future", "--blobs"]);
+const SWITCHES = new Set(["--verify-only", "--dry-run", "--allow-wipe", "--allow-unencrypted", "--allow-future", "--blobs"]);
 
 export function parseArgs(argv: string[]): CliArgs {
   const values = new Map<string, string>();
@@ -125,6 +131,7 @@ export function parseArgs(argv: string[]): CliArgs {
     verifyOnly: switches.has("--verify-only"),
     dryRun: switches.has("--dry-run"),
     allowWipe: switches.has("--allow-wipe"),
+    allowUnencrypted: switches.has("--allow-unencrypted"),
     allowFuture: switches.has("--allow-future"),
     blobs: switches.has("--blobs"),
     keyFile: values.get("--key-file") ?? null,
@@ -315,6 +322,12 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
     const version = codeVersion(manifest);
     out(`Code version of this backup: ${version ?? "not recorded"}`);
 
+    // A plaintext night in a vault that has a key is refused in every mode, before any file is read or database opened.
+    assertEncryptionAccepted(manifest, masterKey, args.allowUnencrypted);
+    if (manifest.encryption === "none" && masterKey) {
+      out("NOTE: this backup is NOT encrypted. It is being opened anyway because --allow-unencrypted was given.");
+    }
+
     if (args.verifyOnly) {
       out("Checking every file of the backup against its manifest...");
       const report = await verifyRun(store, run, { masterKey, sampleBlobs: 10 });
@@ -334,7 +347,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
     }
 
     out("Checking every file of the backup before touching the database...");
-    const { snapshot } = await loadSnapshot(store, run, { masterKey });
+    const { snapshot } = await loadSnapshot(store, run, { masterKey, allowUnencrypted: args.allowUnencrypted });
     out(`All files check out. Snapshot v${snapshot.version} from ${snapshot.createdAt}.`);
 
     const label = args.dryRun ? "SCRATCH RESTORE" : "RESTORE";
@@ -398,7 +411,11 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
 
       if (args.blobs) {
         out("Restoring the uploaded files into the new Blob stores...");
-        const blobs = await restoreBlobs(store, run, (deps.makeBlobTargets ?? createBlobTargets)(env), { masterKey, prisma });
+        const blobs = await restoreBlobs(store, run, (deps.makeBlobTargets ?? createBlobTargets)(env), {
+          masterKey,
+          allowUnencrypted: args.allowUnencrypted,
+          prisma,
+        });
         out(`Put ${plural(blobs.put, "file")} into the new stores and pointed ${plural(blobs.rewritten, "asset link")} at them.`);
         if (blobs.problems.length > 0) {
           err(`${label} FAILED: ${plural(blobs.problems.length, "file")} could not be restored.`);
@@ -454,7 +471,8 @@ function report(error: unknown, err: (line: string) => void, secrets: string[]):
     error instanceof DriveConfigError ||
     error instanceof WrongKeyError ||
     error instanceof BackupIntegrityError ||
-    error instanceof FutureRunError
+    error instanceof FutureRunError ||
+    error instanceof UnencryptedBackupError
   ) {
     err(error.message);
     return 1;

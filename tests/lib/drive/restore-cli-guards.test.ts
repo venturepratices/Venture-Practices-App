@@ -107,7 +107,7 @@ describe("assertSafeTarget", () => {
 
 describe("parseArgs", () => {
   it("defaults to the latest run and no flags", () => {
-    expect(parseArgs([])).toEqual({ run: "latest", fromFolder: null, verifyOnly: false, dryRun: false, allowWipe: false, allowFuture: false, blobs: false, keyFile: null });
+    expect(parseArgs([])).toEqual({ run: "latest", fromFolder: null, verifyOnly: false, dryRun: false, allowWipe: false, allowUnencrypted: false, allowFuture: false, blobs: false, keyFile: null });
   });
 
   it("reads every flag, with a space or an equals sign", () => {
@@ -117,12 +117,14 @@ describe("parseArgs", () => {
       verifyOnly: true,
       dryRun: false,
       allowWipe: false,
+      allowUnencrypted: false,
       allowFuture: false,
       blobs: false,
       keyFile: "key.txt",
     });
     expect(parseArgs(["--dry-run", "--allow-wipe", "--blobs"])).toMatchObject({ dryRun: true, allowWipe: true, blobs: true, verifyOnly: false });
     expect(parseArgs(["--allow-future"])).toMatchObject({ allowFuture: true });
+    expect(parseArgs(["--allow-unencrypted"])).toMatchObject({ allowUnencrypted: true });
   });
 
   it("rejects what it does not know, and flags that are missing their value", () => {
@@ -810,5 +812,63 @@ describe("restore command: a restore that fails inside the transaction", () => {
       expect(text, code).not.toMatch(/too slow/);
       expect(text, code).not.toContain("restore-pw-123");
     }
+  });
+});
+
+describe("restore command: an unencrypted backup when a key is given", () => {
+  it("refuses a plaintext night in every mode, before any check or database call, and says how to allow it", async () => {
+    const f = await buildRun({ encrypt: false });
+    for (const args of [["--verify-only"], ["--dry-run"], []]) {
+      const h = harness(f, stubDb({ after: MATCHING_COUNTS }));
+      expect(await h.run(args, ENV), args.join(" ")).toBe(1);
+      expect(h.text()).toMatch(/NOT encrypted/);
+      expect(h.text()).toContain("--allow-unencrypted");
+      expect(h.text()).toMatch(/Nothing was changed/);
+      expect(h.createClient).not.toHaveBeenCalled();
+      expect(h.text()).not.toContain("BACKUP VERIFIED");
+      expect(h.text()).not.toContain("All files check out");
+    }
+  });
+
+  it("goes ahead with --allow-unencrypted, and still says the night is not encrypted", async () => {
+    const f = await buildRun({ encrypt: false });
+
+    const verify = harness(f);
+    expect(await verify.run(["--verify-only", "--allow-unencrypted"], ENV)).toBe(0);
+    expect(verify.text()).toContain("BACKUP VERIFIED");
+    expect(verify.text()).toMatch(/NOT encrypted.*--allow-unencrypted/);
+
+    const restore = harness(f, stubDb({ after: MATCHING_COUNTS }));
+    expect(await restore.run(["--dry-run", "--allow-unencrypted"], ENV)).toBe(0);
+    expect(restore.text()).toContain("SCRATCH RESTORE VERIFIED");
+  });
+
+  it("carries the flag to the blob restore too", async () => {
+    const f = await buildRun({ encrypt: false, blobs: [{ store: "main", pathname: "archive/a.txt", bytes: Buffer.from("AAAA") }] });
+    const put = vi.fn(async () => ({ url: "https://new.example/a" }));
+    const out: string[] = [];
+    const code = await runCli(["--dry-run", "--blobs", "--allow-unencrypted"], { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...ENV, RESTORE_BLOB_READ_WRITE_TOKEN: "new-main", RESTORE_ASSETS_READ_WRITE_TOKEN: "new-assets" }, {
+      createStore: async () => f.store,
+      createClient: () => stubDb({ after: MATCHING_COUNTS }).client as never,
+      makeBlobTargets: () => ({ main: { put }, assets: { put } }),
+      out: (l) => out.push(l),
+      err: (l) => out.push(l),
+    });
+    expect(code, out.join("\n")).toBe(0);
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not touch a plaintext night when no key is given at all, as before", async () => {
+    const f = await buildRun({ encrypt: false });
+    const h = harness(f);
+    expect(await h.run(["--verify-only"], { BACKUP_ENCRYPTION_KEY: "" })).toBe(0);
+    expect(h.text()).toContain("NOT encrypted");
+    expect(h.text()).toContain("BACKUP VERIFIED");
+  });
+
+  it("never needs the flag for an encrypted night", async () => {
+    const f = await buildRun();
+    const h = harness(f, stubDb({ after: MATCHING_COUNTS }));
+    expect(await h.run(["--dry-run"], ENV)).toBe(0);
   });
 });

@@ -13,6 +13,7 @@ import {
   BackupIntegrityError,
   EncryptionKeyRequiredError,
   FutureRunError,
+  UnencryptedBackupError,
   loadSnapshot,
   readBlobIndex,
   resolveRun,
@@ -488,6 +489,53 @@ describe("verifyRun", () => {
       expect(report.problems).toHaveLength(1);
       expect(report.problems[0]).toContain(f.blobEntries[1].driveFileName);
     });
+  });
+});
+
+describe("an unencrypted run when a master key is given", () => {
+  it("loadSnapshot refuses it before reading any file: a vault meant to be locked must not trust a planted unlocked night", async () => {
+    const f = await buildRun({ encrypt: false });
+    const resolved = await run(f);
+    const download = vi.spyOn(f.store, "download");
+
+    const error = await loadSnapshot(f.store, resolved, { masterKey: f.masterKey }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UnencryptedBackupError);
+    expect(error).not.toBeInstanceOf(BackupIntegrityError);
+    const message = (error as Error).message;
+    expect(message).toMatch(/NOT encrypted/);
+    expect(message).toMatch(/--allow-unencrypted/);
+    expect(message).toMatch(/Nothing was changed/);
+    // Fixed text: nothing from the manifest or the key.
+    expect(message).not.toContain(f.masterKey.toString("base64"));
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it("loadSnapshot loads it when told to (a night from before the key existed), and with no key at all", async () => {
+    const f = await buildRun({ encrypt: false });
+    const allowed = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey, allowUnencrypted: true });
+    expect(allowed.snapshot.tables.clients).toHaveLength(1);
+    const keyless = await loadSnapshot(f.store, await run(f), { masterKey: null });
+    expect(keyless.snapshot.tables.clients).toHaveLength(1);
+  });
+
+  it("allowUnencrypted changes nothing for an encrypted run, which still needs its key", async () => {
+    const f = await buildRun();
+    const opened = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey, allowUnencrypted: true });
+    expect(opened.snapshot.tables.clients).toHaveLength(1);
+    await expect(loadSnapshot(f.store, await run(f), { masterKey: null, allowUnencrypted: true })).rejects.toBeInstanceOf(EncryptionKeyRequiredError);
+  });
+
+  it("restoreBlobs refuses it before putting anything, and works when told to", async () => {
+    const f = await buildRun({ encrypt: false, blobs: BLOBS });
+    const put = vi.fn(async () => ({ url: "https://new.example/x" }));
+
+    await expect(restoreBlobs(f.store, await run(f), { main: { put }, assets: { put } }, { masterKey: f.masterKey })).rejects.toBeInstanceOf(UnencryptedBackupError);
+    expect(put).not.toHaveBeenCalled();
+
+    const outcome = await restoreBlobs(f.store, await run(f), { main: { put }, assets: { put } }, { masterKey: f.masterKey, allowUnencrypted: true });
+    expect(outcome).toMatchObject({ put: 2, problems: [] });
+    const keyless = await restoreBlobs(f.store, await run(f), { main: { put }, assets: { put } }, { masterKey: null });
+    expect(keyless.put).toBe(2);
   });
 });
 

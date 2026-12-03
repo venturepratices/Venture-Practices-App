@@ -83,6 +83,22 @@ export class EncryptionKeyRequiredError extends Error {
   }
 }
 
+/**
+ * The run is NOT encrypted although a master key was given. A vault meant to be locked should
+ * never hold an unlocked night, so one that shows up is more likely planted or misplaced than
+ * real, and it must not be trusted without being told so. Fixed text: nothing from the manifest.
+ */
+export class UnencryptedBackupError extends Error {
+  constructor() {
+    super(
+      "This backup is NOT encrypted, but a backup key was given, so this vault is meant to be locked. " +
+        "An unlocked night in it is unexpected (it could be an old night from before encryption was turned on, or a copy someone planted). " +
+        "If you are sure it is the night you want, run again with --allow-unencrypted. Nothing was changed."
+    );
+    this.name = "UnencryptedBackupError";
+  }
+}
+
 /** A one-sentence problem with a single file, already in plain English (the caller adds the file's name). */
 class FileProblem extends Error {
   constructor(message: string) {
@@ -193,6 +209,14 @@ function openDataKey(masterKey: Buffer, encryption: EncryptionInfo): Buffer {
     }
     throw error;
   }
+}
+
+/**
+ * Throws UnencryptedBackupError when the run is plaintext and a master key was given, unless the
+ * caller said it is fine. No key at all (the vault never had one) is not refused.
+ */
+export function assertEncryptionAccepted(manifest: Manifest, masterKey: Buffer | null, allowUnencrypted: boolean | undefined): void {
+  if (manifest.encryption === "none" && masterKey && !allowUnencrypted) throw new UnencryptedBackupError();
 }
 
 /** The data key to read a run with: null for a plaintext run. Throws when an encrypted run has no key or the wrong one. */
@@ -622,14 +646,16 @@ export async function verifyRun(
  * cannot stop the database from coming back.)
  *
  * Throws BackupIntegrityError listing every problem, EncryptionKeyRequiredError
- * for an encrypted run with no key, and WrongKeyError (never a corruption
- * error) for a key that does not open the vault.
+ * for an encrypted run with no key, WrongKeyError (never a corruption
+ * error) for a key that does not open the vault, and UnencryptedBackupError for
+ * a plaintext run when a key was given (unless `allowUnencrypted`).
  */
 export async function loadSnapshot(
   store: DriveStore,
   run: ResolvedRun,
-  opts: { masterKey: Buffer | null }
+  opts: { masterKey: Buffer | null; allowUnencrypted?: boolean }
 ): Promise<{ snapshot: RestorableSnapshot; report: VerifyReport }> {
+  assertEncryptionAccepted(run.manifest, opts.masterKey, opts.allowUnencrypted);
   const dataKey = dataKeyFor(run.manifest, opts.masterKey);
   const inspection = await inspectRun(store, run, { dataKey, sampleBlobs: 0, keepRows: true, includeBlobs: false });
   if (inspection.problems.length > 0) throw new BackupIntegrityError(inspection.problems);
@@ -663,6 +689,8 @@ export type AssetLinkClient = {
 
 export type RestoreBlobsOptions = {
   masterKey: Buffer | null;
+  /** Accept a plaintext run although a master key was given (see UnencryptedBackupError). */
+  allowUnencrypted?: boolean;
   /** When given, AssetVersion.blobUrl values that point at a restored assets file are changed to its new URL. */
   prisma?: AssetLinkClient;
   /** Files above this many bytes are streamed instead of held in memory. Defaults to 100 MB; a test seam. */
@@ -726,7 +754,7 @@ class AssetLinks {
  * restored assets file are rewritten to its new URL (only for files that passed).
  *
  * Throws, before writing anything: EncryptionKeyRequiredError, WrongKeyError,
- * or BackupIntegrityError when the blob index itself cannot be trusted.
+ * UnencryptedBackupError, or BackupIntegrityError when the blob index itself cannot be trusted.
  */
 export async function restoreBlobs(
   store: DriveStore,
@@ -734,6 +762,7 @@ export async function restoreBlobs(
   targets: { main?: BlobTarget; assets?: BlobTarget },
   opts: RestoreBlobsOptions
 ): Promise<{ put: number; rewritten: number; problems: string[] }> {
+  assertEncryptionAccepted(run.manifest, opts.masterKey, opts.allowUnencrypted);
   const dataKey = dataKeyFor(run.manifest, opts.masterKey);
   const entries = await readBlobIndexWith(store, run, dataKey);
   const limit = opts.bufferLimit ?? BUFFER_LIMIT_BYTES;

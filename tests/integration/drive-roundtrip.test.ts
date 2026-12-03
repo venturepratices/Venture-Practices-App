@@ -16,6 +16,7 @@ import { mirrorTick } from "@/lib/drive/mirror";
 import { dataKeyId, poolStoredName } from "@/lib/drive/pool-copy";
 import {
   BackupIntegrityError,
+  UnencryptedBackupError,
   assertSafeTarget,
   loadSnapshot,
   readBlobIndex,
@@ -565,10 +566,14 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     // The plaintext run is untouched and still restores byte-identical files (no key needed).
     const plainRun = await resolveRun(store, "2026-12-01");
     expect(plainRun.manifest.encryption).toBe("none");
+    // Once the vault has a key, a plaintext night is refused unless the operator says it is the one they want.
+    const refusedTarget = recordingTarget("main");
+    await expect(restoreBlobs(store, plainRun, { main: refusedTarget.target }, { masterKey })).rejects.toThrow(UnencryptedBackupError);
+    expect(refusedTarget.received.size).toBe(0);
     for (const key of [null, masterKey]) {
       const main = recordingTarget("main");
       const assets = recordingTarget("assets");
-      const outcome = await restoreBlobs(store, plainRun, { main: main.target, assets: assets.target }, { masterKey: key });
+      const outcome = await restoreBlobs(store, plainRun, { main: main.target, assets: assets.target }, { masterKey: key, allowUnencrypted: true });
       expect(outcome.problems).toEqual([]);
       expect(outcome.put).toBe(blobs.items.length);
       for (const fixture of blobs.items) {
@@ -687,7 +692,8 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     // The pool followed: files only the trashed runs used are gone, every retained run's files are there and restore.
     // Each vault makes its own data key, which is part of the name of every locked pool file.
     const poolNamer = async (vault: MemoryDriveStore) => {
-      const key = openVaultKey(masterKey, (await resolveRun(vault, idOf(39))).manifest.encryption as Exclude<Manifest["encryption"], "none">);
+      // These runs are dated 2099 on purpose (see above), so naming one outright needs allowFuture.
+      const key = openVaultKey(masterKey, (await resolveRun(vault, idOf(39), { allowFuture: true })).manifest.encryption as Exclude<Manifest["encryption"], "none">);
       return (fixture: BlobFixture) => poolStoredName(fixture.item, key);
     };
     const poolNameOf = await poolNamer(store);
@@ -696,7 +702,7 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
       [shared, ...Array.from({ length: 30 }, (_, i) => dailyFixtures.get(i + 10) as BlobFixture)].map(poolNameOf).sort()
     );
     for (let i = 10; i < 40; i++) {
-      const run = await resolveRun(store, idOf(i));
+      const run = await resolveRun(store, idOf(i), { allowFuture: true });
       const report = await verifyRun(store, run, { masterKey, sampleBlobs: 10 });
       expect(report.problems, idOf(i)).toEqual([]);
       const main = recordingTarget("main");
