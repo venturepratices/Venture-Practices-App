@@ -46,3 +46,49 @@ jobs:
 
       - name: Build
         run: npm run build:ci
+
+  restore-roundtrip:
+    name: Backup restore round trip (real Postgres)
+    runs-on: ubuntu-latest
+    # A backup nobody has restored is not a backup. This job backs up a seeded
+    # database into an in-memory Drive vault, restores it into brand new, really
+    # migrated databases and compares every table. Only the throwaway service
+    # below is touched: every credential here is a placeholder that exists only
+    # inside this job.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # prisma generate only reads the schema file; it never connects.
+      DATABASE_URL: "postgresql://ci:ci@localhost:5432/ci"
+      # The admin URL of the throwaway server: the test makes its own schemas in it.
+      INTEGRATION_DATABASE_URL: "postgresql://ci:ci@localhost:5432/ci"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Backup and restore round trip
+        run: npx vitest run tests/integration/drive-roundtrip.test.ts
