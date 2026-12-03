@@ -1,0 +1,406 @@
+import { readFileSync } from "node:fs";
+
+import { neonConfig } from "@neondatabase/serverless";
+import { PrismaNeon } from "@prisma/adapter-neon";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { put as putToBlobStore } from "@vercel/blob";
+import { config as loadDotenv } from "dotenv";
+import ws from "ws";
+
+import { PrismaClient } from "../src/generated/prisma/client";
+import { DriveConfigError, getDriveConfig } from "../src/lib/drive/config";
+import { CryptoConfigError, WrongKeyError, parseMasterKey } from "../src/lib/drive/crypto";
+import { LocalFolderStore } from "../src/lib/drive/local-folder-store";
+import {
+  type BlobTarget,
+  BackupIntegrityError,
+  EncryptionKeyRequiredError,
+  assertSafeTarget,
+  loadSnapshot,
+  resolveRun,
+  restoreBlobs,
+  verifyRun,
+} from "../src/lib/drive/restore";
+import type { DriveStore } from "../src/lib/drive/types";
+import { restoreSnapshot } from "../src/lib/restore-snapshot";
+import { safeEqualSecret } from "../src/lib/secret-compare";
+
+/**
+ * Restores the app from the encrypted backup vault in Google Drive (or from a
+ * downloaded copy of it). A backup nobody has restored is not a backup, so
+ * this is also how the vault is proven: run it with --verify-only to check
+ * the files, with --dry-run to restore into a scratch database and compare
+ * every table, and with neither to bring back a real database.
+ *
+ * Usage (from the project root; the full steps are in docs/backup-restore-runbook.md):
+ *   npx tsx scripts/restore-from-drive-backup.ts --verify-only
+ *   npx tsx scripts/restore-from-drive-backup.ts --dry-run
+ *   npx tsx scripts/restore-from-drive-backup.ts --run 2026-12-03 --blobs
+ *
+ * Options:
+ *   --run <latest|YYYY-MM-DD|YYYY-MM>  which backup (default: latest, the newest finished daily one)
+ *   --from-folder <path>               read a downloaded copy of the vault folder instead of Google Drive
+ *   --verify-only                      check the backup is intact; touches no database
+ *   --dry-run                          restore into the scratch database and compare every table
+ *                                      with the backup; the target may be wiped
+ *   --allow-wipe                       allow restoring into a database that already has data
+ *   --blobs                            also put the uploaded files into NEW Blob stores
+ *   --key-file <path>                  read the master key from a file (keeps it out of shell history)
+ *
+ * Environment:
+ *   RESTORE_DATABASE_URL               the database to restore into. Never DATABASE_URL: that is the
+ *                                      live database, only used to refuse a restore into it.
+ *   BACKUP_ENCRYPTION_KEY              the master key (or --key-file)
+ *   GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON, GOOGLE_DRIVE_BACKUP_FOLDER_ID   the vault (or --from-folder)
+ *   RESTORE_BLOB_READ_WRITE_TOKEN, RESTORE_ASSETS_READ_WRITE_TOKEN     for --blobs: the NEW stores
+ *
+ * Exit code 0 when everything checked out, 1 when anything failed, 2 for a mistake in the options.
+ */
+
+export type CliArgs = {
+  run: string;
+  fromFolder: string | null;
+  verifyOnly: boolean;
+  dryRun: boolean;
+  allowWipe: boolean;
+  blobs: boolean;
+  keyFile: string | null;
+};
+
+/** The options were wrong. The message says how. */
+class UsageError extends Error {}
+
+/** A refusal in plain English; the message is printed as it is. */
+class CliError extends Error {}
+
+const USAGE = [
+  "Usage: npx tsx scripts/restore-from-drive-backup.ts [options]",
+  "  --run <latest|YYYY-MM-DD|YYYY-MM>  which backup (default: latest)",
+  "  --from-folder <path>               read a downloaded copy of the vault folder instead of Google Drive",
+  "  --verify-only                      check the backup is intact; touches no database",
+  "  --dry-run                          restore into the scratch database and compare every table",
+  "  --allow-wipe                       allow restoring into a database that already has data",
+  "  --blobs                            also put the uploaded files into new Blob stores",
+  "  --key-file <path>                  read the master key from a file",
+];
+
+const VALUE_FLAGS = new Set(["--run", "--from-folder", "--key-file"]);
+const SWITCHES = new Set(["--verify-only", "--dry-run", "--allow-wipe", "--blobs"]);
+
+export function parseArgs(argv: string[]): CliArgs {
+  const values = new Map<string, string>();
+  const switches = new Set<string>();
+
+  for (let i = 0; i < argv.length; i++) {
+    const [flag, inline] = splitFlag(argv[i]);
+    if (SWITCHES.has(flag)) {
+      switches.add(flag);
+    } else if (VALUE_FLAGS.has(flag)) {
+      const value = inline ?? argv[++i];
+      if (value === undefined || value.startsWith("--")) throw new UsageError(`${flag} needs a value.`);
+      values.set(flag, value);
+    } else {
+      throw new UsageError(`Unknown option ${flag}.`);
+    }
+  }
+
+  const args: CliArgs = {
+    run: values.get("--run") ?? "latest",
+    fromFolder: values.get("--from-folder") ?? null,
+    verifyOnly: switches.has("--verify-only"),
+    dryRun: switches.has("--dry-run"),
+    allowWipe: switches.has("--allow-wipe"),
+    blobs: switches.has("--blobs"),
+    keyFile: values.get("--key-file") ?? null,
+  };
+  if (args.verifyOnly && args.dryRun) throw new UsageError("Use either --verify-only or --dry-run, not both.");
+  if (args.verifyOnly && args.blobs) throw new UsageError("--verify-only only checks files, so it cannot be combined with --blobs.");
+  return args;
+}
+
+function splitFlag(arg: string): [string, string | undefined] {
+  const at = arg.indexOf("=");
+  return arg.startsWith("--") && at > 0 ? [arg.slice(0, at), arg.slice(at + 1)] : [arg, undefined];
+}
+
+/**
+ * The client for the database being restored into. Neon hosts (`*.neon.tech`)
+ * use the Neon adapter, as the app does; anything else (a local Postgres, a
+ * scratch container) uses the plain Postgres adapter.
+ */
+export function createRestoreClient(url: string): PrismaClient {
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    // An address that does not parse goes to the Postgres adapter, which reports it.
+  }
+  if (host.endsWith("neon.tech")) {
+    neonConfig.webSocketConstructor = ws;
+    return new PrismaClient({ adapter: new PrismaNeon({ connectionString: url }) });
+  }
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+}
+
+/** The new Blob stores for --blobs: the main store is private, the assets store public, like the live ones. */
+function createBlobTargets(env: Env): { main: BlobTarget; assets: BlobTarget } {
+  const target = (token: string | undefined, access: "private" | "public"): BlobTarget => ({
+    async put(pathname, body, contentType) {
+      const result = await putToBlobStore(pathname, body, {
+        access,
+        token,
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType,
+        multipart: !Buffer.isBuffer(body),
+      });
+      return { url: result.url };
+    },
+  });
+  return {
+    main: target(env.RESTORE_BLOB_READ_WRITE_TOKEN?.trim(), "private"),
+    assets: target(env.RESTORE_ASSETS_READ_WRITE_TOKEN?.trim(), "public"),
+  };
+}
+
+type Env = Record<string, string | undefined>;
+
+/** The pieces a test replaces. Everything defaults to the real thing. */
+export type CliDeps = {
+  createStore?: (args: CliArgs, env: Env) => Promise<DriveStore>;
+  createClient?: (url: string) => PrismaClient;
+  makeBlobTargets?: (env: Env) => { main: BlobTarget; assets: BlobTarget };
+  out?: (line: string) => void;
+  err?: (line: string) => void;
+};
+
+async function createStore(args: CliArgs, env: Env): Promise<DriveStore> {
+  if (args.fromFolder) return new LocalFolderStore(args.fromFolder);
+
+  const config = getDriveConfig(env);
+  if (!config) {
+    throw new CliError(
+      "No Google Drive vault is set up here. Set GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON and GOOGLE_DRIVE_BACKUP_FOLDER_ID, " +
+        "or point --from-folder at a downloaded copy of the vault folder."
+    );
+  }
+  // Loaded only now so a restore from a folder never needs the Google libraries.
+  const { createGoogleDriveStore } = await import("../src/lib/drive/google-store");
+  return createGoogleDriveStore(config);
+}
+
+function readMasterKey(args: CliArgs, env: Env): Buffer | null {
+  if (args.keyFile) {
+    let text: string;
+    try {
+      text = readFileSync(args.keyFile, "utf8");
+    } catch {
+      throw new CliError(`The key file ${args.keyFile} could not be read.`);
+    }
+    const key = parseMasterKey(text);
+    if (!key) throw new CliError(`The key file ${args.keyFile} is empty.`);
+    return key;
+  }
+  return parseMasterKey(env.BACKUP_ENCRYPTION_KEY);
+}
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** The last line of an error's message, with every secret hidden: Prisma puts the rows it was inserting at the top of a message and the reason at the end. */
+function shortReason(error: unknown, secrets: string[]): string {
+  const message = error instanceof Error ? error.message : "unknown error";
+  let line = message.trim().split("\n").pop() ?? "unknown error";
+  for (const secret of secrets) if (secret) line = line.split(secret).join("[hidden]");
+  return line.length > 300 ? `${line.slice(0, 300)}...` : line;
+}
+
+/** Everything in a database address that must never be printed. */
+function secretsIn(url: string): string[] {
+  const secrets = [url, url.trim()];
+  try {
+    const { password } = new URL(url.trim());
+    if (password) secrets.push(password, decodeURIComponent(password));
+  } catch {
+    // Nothing more to hide in an address that does not parse.
+  }
+  return secrets;
+}
+
+/** Runs the command and returns its exit code. All output goes through `deps.out` and `deps.err`. */
+export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Promise<number> {
+  const out = deps.out ?? ((line: string) => console.log(line));
+  const err = deps.err ?? ((line: string) => console.error(line));
+  const secrets: string[] = [];
+
+  try {
+    const args = parseArgs(argv);
+    const masterKey = readMasterKey(args, env);
+
+    // Everything that can be refused without touching the vault or a database comes first.
+    const restoreUrl = (env.RESTORE_DATABASE_URL ?? "").trim();
+    if (!args.verifyOnly) {
+      if (!restoreUrl) {
+        throw new CliError(
+          "RESTORE_DATABASE_URL is not set. Point it at a NEW, EMPTY Postgres database (with --dry-run, a scratch one). " +
+            "This command never restores into DATABASE_URL: that is the live database."
+        );
+      }
+      secrets.push(...secretsIn(restoreUrl));
+      // Same database as the live one: refused here, before any connection is opened.
+      refuseUnsafeTarget(restoreUrl, env.DATABASE_URL, 0, true);
+      if (args.blobs) requireNewBlobStores(env);
+    }
+
+    const store = await (deps.createStore ?? createStore)(args, env);
+    const run = await resolveRun(store, args.run);
+    const manifest = run.manifest;
+    const rows = Object.values(manifest.tables).reduce((sum, table) => sum + table.rows, 0);
+    out(
+      `Backup ${manifest.runId} (${run.kind}), finished ${manifest.completedAt}: ${plural(Object.keys(manifest.tables).length, "table")}, ` +
+        `${plural(rows, "row")}, ${manifest.encryption === "none" ? "NOT encrypted" : "encrypted"}${manifest.status === "partial" ? ", partial (some files were skipped)" : ""}.`
+    );
+
+    if (args.verifyOnly) {
+      out("Checking every file of the backup against its manifest...");
+      const report = await verifyRun(store, run, { masterKey, sampleBlobs: 10 });
+      if (!report.ok) {
+        err(`BACKUP DAMAGED: ${plural(report.problems.length, "problem")} found.`);
+        for (const problem of report.problems) err(`  - ${problem}`);
+        return 1;
+      }
+      out(`BACKUP VERIFIED: ${plural(report.checked, "file")} checked and none are damaged.`);
+      if (!report.keyChecked) {
+        out(
+          "Only the stored files' sizes and checksums were checked; the contents were not opened. " +
+            "Set BACKUP_ENCRYPTION_KEY (or pass --key-file) to also check the encryption and the row counts."
+        );
+      }
+      return 0;
+    }
+
+    out("Checking every file of the backup before touching the database...");
+    const { snapshot } = await loadSnapshot(store, run, { masterKey });
+    out(`All files check out. Snapshot v${snapshot.version} from ${snapshot.createdAt}.`);
+
+    const label = args.dryRun ? "SCRATCH RESTORE" : "RESTORE";
+    const prisma = (deps.createClient ?? createRestoreClient)(restoreUrl);
+    try {
+      let existing: number;
+      try {
+        existing = await prisma.teamMember.count();
+      } catch (error) {
+        throw new CliError(
+          "The target database could not be read, most likely because it has no tables yet. Create them first: run `npx prisma migrate deploy` " +
+            `against RESTORE_DATABASE_URL (the app's schema${manifest.commitSha ? ` as of commit ${manifest.commitSha}` : ""}), then run this again. ` +
+            `(${shortReason(error, secrets)})`
+        );
+      }
+      refuseUnsafeTarget(restoreUrl, env.DATABASE_URL, existing, args.allowWipe || args.dryRun);
+      if (existing > 0) {
+        out(`The target database holds ${plural(existing, "team member")}. ${args.dryRun ? "--dry-run" : "--allow-wipe"} was given, so it is erased before the restore.`);
+      }
+
+      out("Restoring into the target database...");
+      let result: Awaited<ReturnType<typeof restoreSnapshot>>;
+      try {
+        result = await restoreSnapshot(prisma, snapshot, { onWarning: err });
+      } catch (error) {
+        err(`${label} FAILED: the database refused the data, so nothing was changed. (${shortReason(error, secrets)})`);
+        return 1;
+      }
+
+      if (result.mismatches.length > 0) {
+        err(`${label} FAILED: ${plural(result.mismatches.length, "table")} did not come back with the number of rows the backup has.`);
+        err(`  ${"Table".padEnd(32)}${"Backup".padStart(10)}${"Restored".padStart(10)}`);
+        for (const [table, expected, actual] of result.mismatches) {
+          err(`  ${table.padEnd(32)}${String(expected).padStart(10)}${String(actual).padStart(10)}`);
+        }
+        return 1;
+      }
+      out(`${label} ${args.dryRun ? "VERIFIED" : "COMPLETE"}: all ${Object.keys(snapshot.counts).length} tables in the target match the backup's row counts.`);
+
+      if (args.blobs) {
+        out("Restoring the uploaded files into the new Blob stores...");
+        const blobs = await restoreBlobs(store, run, (deps.makeBlobTargets ?? createBlobTargets)(env), { masterKey, prisma });
+        out(`Put ${plural(blobs.put, "file")} into the new stores and pointed ${plural(blobs.rewritten, "asset link")} at them.`);
+        if (blobs.problems.length > 0) {
+          err(`${label} FAILED: ${plural(blobs.problems.length, "file")} could not be restored.`);
+          for (const problem of blobs.problems) err(`  - ${problem}`);
+          return 1;
+        }
+      }
+      return 0;
+    } finally {
+      await prisma.$disconnect();
+    }
+  } catch (error) {
+    return report(error, err, secrets);
+  }
+}
+
+/** assertSafeTarget, its refusal printed as it is. */
+function refuseUnsafeTarget(restoreUrl: string, liveUrl: string | undefined, existing: number, allowWipe: boolean): void {
+  try {
+    assertSafeTarget(restoreUrl, liveUrl, existing, allowWipe);
+  } catch (error) {
+    throw new CliError(error instanceof Error ? error.message : "The target database is not safe to restore into.");
+  }
+}
+
+/** The new Blob stores must be set, and must not be the live ones. */
+function requireNewBlobStores(env: Env): void {
+  const main = env.RESTORE_BLOB_READ_WRITE_TOKEN?.trim();
+  const assets = env.RESTORE_ASSETS_READ_WRITE_TOKEN?.trim();
+  if (!main || !assets) {
+    throw new CliError(
+      "--blobs needs RESTORE_BLOB_READ_WRITE_TOKEN and RESTORE_ASSETS_READ_WRITE_TOKEN: the tokens of two NEW, empty Blob stores (the main one private, the assets one public)."
+    );
+  }
+  if (safeEqualSecret(main, env.BLOB_READ_WRITE_TOKEN)) {
+    throw new CliError("RESTORE_BLOB_READ_WRITE_TOKEN is the token of the live Blob store. Make a NEW Blob store for the restore and use its token.");
+  }
+  if (safeEqualSecret(assets, env.ASSETS_READ_WRITE_TOKEN)) {
+    throw new CliError("RESTORE_ASSETS_READ_WRITE_TOKEN is the token of the live Blob store for uploaded assets. Make a NEW Blob store for the restore and use its token.");
+  }
+}
+
+/** Prints a failure in plain English and gives the exit code. */
+function report(error: unknown, err: (line: string) => void, secrets: string[]): number {
+  if (error instanceof UsageError) {
+    err(error.message);
+    for (const line of USAGE) err(line);
+    return 2;
+  }
+  if (
+    error instanceof CliError ||
+    error instanceof CryptoConfigError ||
+    error instanceof DriveConfigError ||
+    error instanceof WrongKeyError ||
+    error instanceof BackupIntegrityError
+  ) {
+    err(error.message);
+    return 1;
+  }
+  if (error instanceof EncryptionKeyRequiredError) {
+    err(`${error.message} You can also pass --key-file <path> to read it from a file.`);
+    return 1;
+  }
+  err(`The restore stopped: ${shortReason(error, secrets)}`);
+  const hint = (error as { hint?: unknown } | null)?.hint;
+  if (typeof hint === "string") err(hint);
+  return 1;
+}
+
+// Runs only when started as the script, not when a test imports it.
+if (/\/restore-from-drive-backup\.[cm]?[jt]s$/.test((process.argv[1] ?? "").replace(/\\/g, "/"))) {
+  loadDotenv({ quiet: true });
+  runCli(process.argv.slice(2), process.env).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error: unknown) => {
+      console.error(error instanceof Error ? error.message : "The restore stopped for an unknown reason.");
+      process.exitCode = 1;
+    }
+  );
+}

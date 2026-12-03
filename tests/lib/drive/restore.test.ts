@@ -1,0 +1,743 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Readable } from "node:stream";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { WrongKeyError } from "@/lib/drive/crypto";
+import { LocalFolderStore } from "@/lib/drive/local-folder-store";
+import { MemoryDriveStore } from "@/lib/drive/memory-store";
+import {
+  BackupIntegrityError,
+  EncryptionKeyRequiredError,
+  loadSnapshot,
+  readBlobIndex,
+  resolveRun,
+  restoreBlobs,
+  verifyRun,
+} from "@/lib/drive/restore";
+
+import {
+  type Fixture,
+  buildRun,
+  changeFile,
+  flipByte,
+  readFile,
+  rewriteBlobIndex,
+  rewriteManifest,
+} from "./restore-fixtures";
+
+// Every run here is built by hand with the real crypto and format helpers; no real key is read from anywhere.
+
+const PART_1 = "tables/teamMembers.part-0001.json.gz";
+const PART_2 = "tables/teamMembers.part-0002.json.gz";
+const CLIENTS_PART = "tables/clients.part-0001.json.gz";
+
+const run = (f: Fixture) => resolveRun(f.store, f.runId);
+
+/** A Blob store stand-in that records what is put and answers with a made-up URL. */
+function fakeTarget(host = "https://new-store.example.test") {
+  const stored: { pathname: string; bytes: Buffer; streamed: boolean }[] = [];
+  const put = vi.fn(async (pathname: string, body: Buffer | Readable) => {
+    const streamed = !Buffer.isBuffer(body);
+    const bytes = Buffer.isBuffer(body) ? body : await readAll(body);
+    stored.push({ pathname, bytes, streamed });
+    return { url: `${host}/${pathname}` };
+  });
+  return { target: { put }, put, stored };
+}
+
+async function readAll(stream: Readable): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
+  return Buffer.concat(chunks);
+}
+
+function fakePrisma(versions: { id: string; blobUrl: string | null }[]) {
+  const updates: { where: { id: { in: string[] } }; data: { blobUrl: string } }[] = [];
+  const prisma = {
+    assetVersion: {
+      findMany: vi.fn(async () => versions),
+      updateMany: vi.fn(async (args: unknown) => {
+        const update = args as (typeof updates)[number];
+        updates.push(update);
+        return { count: update.where.id.in.length };
+      }),
+    },
+  };
+  return { prisma, updates };
+}
+
+const BLOBS = [
+  { store: "main" as const, pathname: "archive/notes.txt", bytes: Buffer.from("AAAA") },
+  { store: "assets" as const, pathname: "assets/c1/logo.png", bytes: Buffer.from("BBBB") },
+];
+
+describe("resolveRun", () => {
+  it("latest skips a newer folder that has no manifest", async () => {
+    const store = new MemoryDriveStore();
+    await buildRun({ store, runId: "2026-12-01", encrypt: false });
+    await buildRun({ store, runId: "2026-12-02", encrypt: false });
+    await buildRun({ store, runId: "2026-12-03", encrypt: false, skipManifest: true });
+
+    const resolved = await resolveRun(store, "latest");
+    expect(resolved.runId).toBe("2026-12-02");
+    expect(resolved.manifest.runId).toBe("2026-12-02");
+  });
+
+  it("latest means the newest complete DAILY run, even when a monthly copy has a later date", async () => {
+    const store = new MemoryDriveStore();
+    await buildRun({ store, runId: "2026-11-30", encrypt: false });
+    await buildRun({ store, runId: "2026-12-01", folder: "monthly", encrypt: false });
+
+    const resolved = await resolveRun(store, "latest");
+    expect(resolved.kind).toBe("daily");
+    expect(resolved.runId).toBe("2026-11-30");
+  });
+
+  it("finds a daily run by its date and a monthly copy by its month", async () => {
+    const store = new MemoryDriveStore();
+    await buildRun({ store, runId: "2026-12-01", encrypt: false });
+    await buildRun({ store, runId: "2026-12-02", encrypt: false });
+    await buildRun({ store, runId: "2026-11-02", folder: "monthly", encrypt: false });
+
+    expect((await resolveRun(store, "2026-12-01")).runId).toBe("2026-12-01");
+    const monthly = await resolveRun(store, "2026-11");
+    expect(monthly.kind).toBe("monthly");
+    expect(monthly.manifest.runId).toBe("2026-11-02");
+  });
+
+  it("says which backups exist when the one asked for does not", async () => {
+    const store = new MemoryDriveStore();
+    await buildRun({ store, runId: "2026-12-01", encrypt: false });
+    await expect(resolveRun(store, "2026-12-09")).rejects.toThrow(/no daily backup named 2026-12-09.*2026-12-01/);
+  });
+
+  it("explains that an unfinished run cannot be restored", async () => {
+    const store = new MemoryDriveStore();
+    await buildRun({ store, runId: "2026-12-03", encrypt: false, skipManifest: true });
+    await expect(resolveRun(store, "2026-12-03")).rejects.toThrow(/never finished/);
+  });
+
+  it("refuses a name that is not latest, a date or a month", async () => {
+    await expect(resolveRun(new MemoryDriveStore(), "yesterday")).rejects.toThrow(/latest/);
+  });
+
+  it("says so when the vault has no complete daily run at all", async () => {
+    await expect(resolveRun(new MemoryDriveStore(), "latest")).rejects.toThrow(/No complete daily backup/);
+  });
+});
+
+describe("verifyRun", () => {
+  it("passes an intact encrypted run, opening every file with the key", async () => {
+    const f = await buildRun();
+    const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+    expect(report).toEqual({ ok: true, keyChecked: true, checked: 3, problems: [] });
+  });
+
+  it("without the key still checks the stored files, and says the contents were not opened", async () => {
+    const f = await buildRun();
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report).toEqual({ ok: true, keyChecked: false, checked: 3, problems: [] });
+  });
+
+  it("without the key still catches a flipped byte, naming the file", async () => {
+    const f = await buildRun();
+    await changeFile(f.store, `${f.runPath}/${PART_1}`, (bytes) => flipByte(bytes, 3));
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report.ok).toBe(false);
+    expect(report.keyChecked).toBe(false);
+    expect(report.problems).toHaveLength(1);
+    expect(report.problems[0]).toContain("teamMembers.part-0001.json.gz");
+    expect(report.problems[0]).toMatch(/checksum/);
+  });
+
+  it("names a part that was deleted", async () => {
+    const f = await buildRun();
+    await changeFile(f.store, `${f.runPath}/${PART_2}`, () => null);
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+    expect(report.ok).toBe(false);
+    expect(report.problems).toEqual([expect.stringContaining("teamMembers.part-0002.json.gz")]);
+    expect(report.problems[0]).toMatch(/missing/);
+  });
+
+  it("notices a part that was cut short", async () => {
+    const f = await buildRun();
+    await changeFile(f.store, `${f.runPath}/${CLIENTS_PART}`, (bytes) => bytes.subarray(0, bytes.length - 4));
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report.ok).toBe(false);
+    expect(report.problems[0]).toContain("clients.part-0001.json.gz");
+    expect(report.problems[0]).toMatch(/bytes/);
+  });
+
+  it("lists every problem, not just the first", async () => {
+    const f = await buildRun();
+    await changeFile(f.store, `${f.runPath}/${PART_1}`, (bytes) => flipByte(bytes));
+    await changeFile(f.store, `${f.runPath}/${CLIENTS_PART}`, () => null);
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+    expect(report.problems).toHaveLength(2);
+    expect(report.problems.join("\n")).toContain("teamMembers.part-0001.json.gz");
+    expect(report.problems.join("\n")).toContain("clients.part-0001.json.gz");
+  });
+
+  it("compares each table's row count with the manifest once the contents are open", async () => {
+    const f = await buildRun();
+    await rewriteManifest(f, (manifest) => {
+      manifest.tables.clients.rows = 5;
+    });
+
+    const withKey = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+    expect(withKey.ok).toBe(false);
+    expect(withKey.problems[0]).toContain("clients");
+    expect(withKey.problems[0]).toMatch(/1 row.*5 rows/);
+
+    // Without the key the rows cannot be counted: the report says so instead of passing it off as checked.
+    const withoutKey = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(withoutKey.ok).toBe(true);
+    expect(withoutKey.keyChecked).toBe(false);
+  });
+
+  it("compares a part's own row count too", async () => {
+    const f = await buildRun({ encrypt: false });
+    await rewriteManifest(f, (manifest) => {
+      manifest.tables.teamMembers.parts[0].rows = 7;
+    });
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report.ok).toBe(false);
+    expect(report.problems[0]).toContain("teamMembers.part-0001.json.gz");
+    expect(report.problems[0]).toMatch(/2 rows.*7 rows/);
+  });
+
+  it("opens a plaintext run fully without any key", async () => {
+    const f = await buildRun({ encrypt: false });
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report).toEqual({ ok: true, keyChecked: true, checked: 3, problems: [] });
+  });
+
+  it("a part moved to another name fails its authentication check, even when the manifest was edited to match", async () => {
+    const f = await buildRun();
+    const first = readFile(f.store, `${f.runPath}/${PART_1}`);
+    await changeFile(f.store, `${f.runPath}/${PART_2}`, () => first);
+    await rewriteManifest(f, (manifest) => {
+      const [one, two] = manifest.tables.teamMembers.parts;
+      manifest.tables.teamMembers.parts[1] = { ...one, file: two.file };
+    });
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+    expect(report.ok).toBe(false);
+    expect(report.problems).toHaveLength(1);
+    expect(report.problems[0]).toContain("teamMembers.part-0002.json.gz");
+    expect(report.problems[0]).toContain("authentication check");
+  });
+
+  it("throws WrongKeyError for a key that does not open the vault, never a corruption report", async () => {
+    const f = await buildRun();
+    await expect(verifyRun(f.store, f.runId, { masterKey: randomBytes(32) })).rejects.toBeInstanceOf(WrongKeyError);
+  });
+
+  it("tells a damaged copy of the wrapped key from a wrong key", async () => {
+    const f = await buildRun();
+    await rewriteManifest(f, (manifest) => {
+      if (manifest.encryption === "none") throw new Error("fixture is encrypted");
+      const wrapped = Buffer.from(manifest.encryption.wrappedDataKey, "base64");
+      manifest.encryption.wrappedDataKey = flipByte(wrapped).toString("base64");
+    });
+
+    const error = await verifyRun(f.store, f.runId, { masterKey: f.masterKey }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WrongKeyError);
+    expect((error as Error).message).toMatch(/right key/);
+    expect((error as Error).message).toMatch(/damaged/);
+    expect((error as Error).message).toMatch(/--run/);
+
+    const wrong = await verifyRun(f.store, f.runId, { masterKey: randomBytes(32) }).catch((e: unknown) => e);
+    expect((wrong as Error).message).not.toMatch(/damaged/);
+  });
+
+  it("turns a store that fails to hand over a file into a problem, not a crash", async () => {
+    const f = await buildRun();
+    const resolved = await run(f);
+    f.store.failNth("download", 1, new Error("network down"));
+
+    const report = await verifyRun(f.store, resolved, { masterKey: f.masterKey });
+    expect(report.ok).toBe(false);
+    expect(report.problems).toHaveLength(1);
+    expect(report.problems[0]).toMatch(/could not be read/);
+  });
+
+  it("never puts key material in a report", async () => {
+    const f = await buildRun();
+    await changeFile(f.store, `${f.runPath}/${PART_1}`, (bytes) => flipByte(bytes));
+    const text = JSON.stringify(await verifyRun(f.store, f.runId, { masterKey: f.masterKey }));
+    for (const secret of [f.masterKey, f.dataKey]) {
+      expect(text).not.toContain(secret.toString("base64"));
+      expect(text).not.toContain(secret.toString("hex"));
+    }
+  });
+
+  describe("blob index and pool files", () => {
+    it("checks the stored blob index, and samples pool files only when asked", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      const none = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+      expect(none).toEqual({ ok: true, keyChecked: true, checked: 4, problems: [] });
+
+      const sampled = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 5 });
+      expect(sampled).toEqual({ ok: true, keyChecked: true, checked: 6, problems: [] });
+    });
+
+    it("names a damaged blob index", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      await changeFile(f.store, `${f.runPath}/blobs-index.json.gz`, (bytes) => flipByte(bytes));
+      const report = await verifyRun(f.store, f.runId, { masterKey: null });
+      expect(report.ok).toBe(false);
+      expect(report.problems[0]).toContain("blobs-index.json.gz");
+    });
+
+    it("finds a flipped pool file, a missing one, and one swapped for another", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      const [main, assets] = f.blobEntries;
+      await changeFile(f.store, main.driveFileId, (bytes) => flipByte(bytes));
+      await changeFile(f.store, assets.driveFileId, () => null);
+
+      const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10 });
+      expect(report.ok).toBe(false);
+      expect(report.problems).toHaveLength(2);
+      expect(report.problems.join("\n")).toContain(main.driveFileName);
+      expect(report.problems.join("\n")).toContain(assets.driveFileName);
+
+      const g = await buildRun({ blobs: [BLOBS[0], { ...BLOBS[1], store: "main" as const }] });
+      const [a, b] = g.blobEntries;
+      const aBytes = readFile(g.store, a.driveFileId);
+      const bBytes = readFile(g.store, b.driveFileId);
+      await changeFile(g.store, a.driveFileId, () => bBytes);
+      await changeFile(g.store, b.driveFileId, () => aBytes);
+      const swapped = await verifyRun(g.store, g.runId, { masterKey: g.masterKey, sampleBlobs: 10 });
+      expect(swapped.ok).toBe(false);
+      expect(swapped.problems).toHaveLength(2);
+      expect(swapped.problems[0]).toContain("authentication check");
+    });
+
+    it("checks the plaintext hash of a pooled file in a plaintext run", async () => {
+      const f = await buildRun({ encrypt: false, blobs: BLOBS });
+      await rewriteBlobIndex(f, (entries) => {
+        entries[0].sha256 = "0".repeat(64);
+      });
+      const report = await verifyRun(f.store, f.runId, { masterKey: null, sampleBlobs: 10 });
+      expect(report.ok).toBe(false);
+      expect(report.problems).toHaveLength(1);
+      expect(report.problems[0]).toContain(f.blobEntries[0].driveFileName);
+      expect(report.problems[0]).toMatch(/checksum/);
+    });
+
+    it("turns a damaged nonce or tag in the index into a problem for that file, not a crash", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      await rewriteBlobIndex(f, (entries) => {
+        entries[1].crypt = { nonce: "AAAA", tag: "AAAA" };
+      });
+      const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10 });
+      expect(report.ok).toBe(false);
+      expect(report.problems).toHaveLength(1);
+      expect(report.problems[0]).toContain(f.blobEntries[1].driveFileName);
+    });
+  });
+});
+
+describe("loadSnapshot", () => {
+  it("returns the database as a snapshot: parts joined in order, dates revived, counts from the manifest", async () => {
+    const f = await buildRun();
+    const { snapshot, report } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
+
+    expect(report).toEqual({ ok: true, keyChecked: true, checked: 3, problems: [] });
+    expect(snapshot.version).toBe(3);
+    expect(snapshot.createdAt).toBe("2026-12-03T06:04:30.000Z");
+    expect(snapshot.counts).toEqual({ teamMembers: 3, clients: 1 });
+    expect(snapshot.tables.teamMembers.map((row) => row.id)).toEqual(["tm1", "tm2", "tm3"]);
+    expect(snapshot.tables.teamMembers[0].createdAt).toBeInstanceOf(Date);
+    expect((snapshot.tables.teamMembers[0].createdAt as Date).toISOString()).toBe("2026-08-12T10:30:00.000Z");
+    // The tables the Drive copy leaves out are simply absent.
+    expect(snapshot.tables).not.toHaveProperty("sessions");
+    expect(snapshot.tables).not.toHaveProperty("verificationTokens");
+  });
+
+  it("loads a plaintext run with no key", async () => {
+    const f = await buildRun({ encrypt: false });
+    const { snapshot } = await loadSnapshot(f.store, await run(f), { masterKey: null });
+    expect(snapshot.tables.clients).toHaveLength(1);
+  });
+
+  it("refuses an encrypted run with no key, before reading any file, and names BACKUP_ENCRYPTION_KEY", async () => {
+    const f = await buildRun();
+    const resolved = await run(f);
+    const download = vi.spyOn(f.store, "download");
+
+    const error = await loadSnapshot(f.store, resolved, { masterKey: null }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(EncryptionKeyRequiredError);
+    expect((error as Error).message).toContain("BACKUP_ENCRYPTION_KEY");
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it("says wrong key, not corrupt, when the key does not open the vault", async () => {
+    const f = await buildRun();
+    const error = await loadSnapshot(f.store, await run(f), { masterKey: randomBytes(32) }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WrongKeyError);
+    expect(error).not.toBeInstanceOf(BackupIntegrityError);
+  });
+
+  it("says the copy of the wrapped key is damaged, and where the other copies are, when the key is right but will not open it", async () => {
+    const f = await buildRun();
+    await rewriteManifest(f, (manifest) => {
+      if (manifest.encryption === "none") throw new Error("fixture is encrypted");
+      manifest.encryption.wrapTag = flipByte(Buffer.from(manifest.encryption.wrapTag, "base64")).toString("base64");
+    });
+
+    const error = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WrongKeyError);
+    expect(error).not.toBeInstanceOf(BackupIntegrityError);
+    expect((error as Error).message).toMatch(/right key.*damaged.*another day with --run.*vault-key\.json/);
+  });
+
+  it("throws BackupIntegrityError naming a flipped part, with no key needed to find it", async () => {
+    const f = await buildRun();
+    await changeFile(f.store, `${f.runPath}/${PART_1}`, (bytes) => flipByte(bytes, 5));
+
+    const error = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BackupIntegrityError);
+    expect((error as Error).message).toContain("teamMembers.part-0001.json.gz");
+    expect((error as BackupIntegrityError).problems).toHaveLength(1);
+  });
+
+  it("lists every problem in the message", async () => {
+    const f = await buildRun();
+    await changeFile(f.store, `${f.runPath}/${PART_1}`, (bytes) => flipByte(bytes));
+    await changeFile(f.store, `${f.runPath}/${PART_2}`, () => null);
+
+    const error = (await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e)) as BackupIntegrityError;
+    expect(error.problems).toHaveLength(2);
+    expect(error.message).toContain("teamMembers.part-0001.json.gz");
+    expect(error.message).toContain("teamMembers.part-0002.json.gz");
+  });
+
+  it("throws BackupIntegrityError for a deleted part", async () => {
+    const f = await buildRun();
+    await changeFile(f.store, `${f.runPath}/${CLIENTS_PART}`, () => null);
+    await expect(loadSnapshot(f.store, await run(f), { masterKey: f.masterKey })).rejects.toThrow(/clients\.part-0001\.json\.gz.*missing/);
+  });
+
+  it("throws BackupIntegrityError when the manifest's row count disagrees with the part", async () => {
+    const f = await buildRun();
+    await rewriteManifest(f, (manifest) => {
+      manifest.tables.clients.rows = 9;
+    });
+    await expect(loadSnapshot(f.store, await run(f), { masterKey: f.masterKey })).rejects.toBeInstanceOf(BackupIntegrityError);
+  });
+
+  it("surfaces a part moved to another name as a failed authentication check", async () => {
+    const f = await buildRun();
+    const first = readFile(f.store, `${f.runPath}/${PART_1}`);
+    await changeFile(f.store, `${f.runPath}/${PART_2}`, () => first);
+    await rewriteManifest(f, (manifest) => {
+      const [one, two] = manifest.tables.teamMembers.parts;
+      manifest.tables.teamMembers.parts[1] = { ...one, file: two.file };
+    });
+
+    const error = (await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e)) as BackupIntegrityError;
+    expect(error).toBeInstanceOf(BackupIntegrityError);
+    expect(error.message).toContain("teamMembers.part-0002.json.gz");
+    expect(error.message).toContain("authentication check");
+    // A tag failure on one file is a damaged or swapped file, not the wrong key.
+    expect(error).not.toBeInstanceOf(WrongKeyError);
+  });
+
+  it("does not let a damaged blob index stand in the way of restoring the database", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    await changeFile(f.store, `${f.runPath}/blobs-index.json.gz`, (bytes) => flipByte(bytes));
+    const { snapshot } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
+    expect(snapshot.counts.teamMembers).toBe(3);
+  });
+
+  it("revives dates in table rows only: the blob index keeps its timestamps as text", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    const entries = await readBlobIndex(f.store, await run(f), { masterKey: f.masterKey });
+    expect(entries).toHaveLength(2);
+    expect(typeof entries[0].uploadedAt).toBe("string");
+    expect(entries[0].uploadedAt).toBe("2026-11-30T12:00:00.000Z");
+  });
+
+  describe("from a downloaded folder", () => {
+    const dirs: string[] = [];
+    afterEach(async () => {
+      await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+    });
+
+    it("restores from a LocalFolderStore (no md5, ids are paths), and can tell a flipped byte there too", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      const dir = await mkdtemp(join(tmpdir(), "restore-folder-"));
+      dirs.push(dir);
+      for (const file of f.store.files()) {
+        await mkdir(dirname(join(dir, file.path)), { recursive: true });
+        await writeFile(join(dir, file.path), file.bytes);
+      }
+
+      const local = new LocalFolderStore(dir);
+      const resolved = await resolveRun(local, "latest");
+      const { snapshot } = await loadSnapshot(local, resolved, { masterKey: f.masterKey });
+      expect(snapshot.counts).toEqual({ teamMembers: 3, clients: 1 });
+      const verified = await verifyRun(local, resolved, { masterKey: f.masterKey, sampleBlobs: 10 });
+      expect(verified).toEqual({ ok: true, keyChecked: true, checked: 6, problems: [] });
+
+      await writeFile(join(dir, f.runPath, PART_1), flipByte(readFile(f.store, `${f.runPath}/${PART_1}`)));
+      const damaged = await verifyRun(local, resolved, { masterKey: null });
+      expect(damaged.ok).toBe(false);
+      expect(damaged.problems[0]).toContain("teamMembers.part-0001.json.gz");
+    });
+  });
+});
+
+describe("restoreBlobs", () => {
+  it("puts each file into its own store under its original path, with the decrypted bytes", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    const main = fakeTarget();
+    const assets = fakeTarget();
+
+    const result = await restoreBlobs(f.store, await run(f), { main: main.target, assets: assets.target }, { masterKey: f.masterKey });
+
+    expect(result).toEqual({ put: 2, rewritten: 0, problems: [] });
+    expect(main.stored).toEqual([{ pathname: "archive/notes.txt", bytes: Buffer.from("AAAA"), streamed: false }]);
+    expect(assets.stored).toEqual([{ pathname: "assets/c1/logo.png", bytes: Buffer.from("BBBB"), streamed: false }]);
+  });
+
+  it("checks the hash BEFORE it puts: a file that fails is skipped and reported, the rest go on", async () => {
+    const f = await buildRun({ encrypt: false, blobs: BLOBS });
+    await rewriteBlobIndex(f, (entries) => {
+      entries[0].sha256 = "0".repeat(64);
+    });
+    const main = fakeTarget();
+    const assets = fakeTarget();
+
+    const result = await restoreBlobs(f.store, await run(f), { main: main.target, assets: assets.target }, { masterKey: null });
+
+    expect(main.put).not.toHaveBeenCalled();
+    expect(assets.put).toHaveBeenCalledTimes(1);
+    expect(result.put).toBe(1);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("archive/notes.txt");
+    expect(result.problems[0]).toMatch(/checksum/);
+  });
+
+  it("does not put a file whose authentication check fails, even when it is swapped with another of the same size", async () => {
+    const f = await buildRun({ blobs: [BLOBS[0], { ...BLOBS[1], store: "main" as const }] });
+    const [a, b] = f.blobEntries;
+    const aBytes = readFile(f.store, a.driveFileId);
+    const bBytes = readFile(f.store, b.driveFileId);
+    await changeFile(f.store, a.driveFileId, () => bBytes);
+    await changeFile(f.store, b.driveFileId, () => aBytes);
+    const main = fakeTarget();
+
+    const result = await restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: f.masterKey });
+
+    expect(main.put).not.toHaveBeenCalled();
+    expect(result.put).toBe(0);
+    expect(result.problems).toHaveLength(2);
+    expect(result.problems[0]).toContain("authentication check");
+  });
+
+  it("reports a pooled file that is missing", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    await changeFile(f.store, f.blobEntries[0].driveFileId, () => null);
+    const main = fakeTarget();
+    const assets = fakeTarget();
+
+    const result = await restoreBlobs(f.store, await run(f), { main: main.target, assets: assets.target }, { masterKey: f.masterKey });
+    expect(result.put).toBe(1);
+    expect(result.problems).toEqual([expect.stringContaining("archive/notes.txt")]);
+  });
+
+  it("carries on after a put fails, and reports it", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    const main = fakeTarget();
+    main.put.mockRejectedValueOnce(new Error("store is full"));
+    const assets = fakeTarget();
+
+    const result = await restoreBlobs(f.store, await run(f), { main: main.target, assets: assets.target }, { masterKey: f.masterKey });
+    expect(result.put).toBe(1);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("archive/notes.txt");
+  });
+
+  it("turns a damaged nonce or tag into a problem for that file, not a crash", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    await rewriteBlobIndex(f, (entries) => {
+      entries[0].crypt = { nonce: "AAAA", tag: "AAAA" };
+    });
+    const main = fakeTarget();
+    const assets = fakeTarget();
+
+    const result = await restoreBlobs(f.store, await run(f), { main: main.target, assets: assets.target }, { masterKey: f.masterKey });
+    expect(result.put).toBe(1);
+    expect(result.problems).toEqual([expect.stringContaining("archive/notes.txt")]);
+  });
+
+  it("leaves out a store it has no target for", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    const main = fakeTarget();
+    const result = await restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: f.masterKey });
+    expect(result).toEqual({ put: 1, rewritten: 0, problems: [] });
+  });
+
+  it("does nothing for a run that has no blob index", async () => {
+    const f = await buildRun();
+    const main = fakeTarget();
+    const result = await restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: f.masterKey });
+    expect(result).toEqual({ put: 0, rewritten: 0, problems: [] });
+    expect(main.put).not.toHaveBeenCalled();
+  });
+
+  it("needs the key for an encrypted run, and says wrong key for the wrong one", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    const main = fakeTarget();
+    await expect(restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: null })).rejects.toBeInstanceOf(EncryptionKeyRequiredError);
+    await expect(restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: randomBytes(32) })).rejects.toBeInstanceOf(WrongKeyError);
+    expect(main.put).not.toHaveBeenCalled();
+  });
+
+  it("stops when the blob index itself is damaged, because there is nothing to trust", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    await changeFile(f.store, `${f.runPath}/blobs-index.json.gz`, (bytes) => flipByte(bytes));
+    const main = fakeTarget();
+    await expect(restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: f.masterKey })).rejects.toBeInstanceOf(BackupIntegrityError);
+    expect(main.put).not.toHaveBeenCalled();
+  });
+
+  describe("rewriting asset links", () => {
+    const OLD = "https://old-store.public.blob.vercel-storage.com";
+
+    it("points each AssetVersion at the new URL when its path matches, and leaves the rest alone", async () => {
+      const f = await buildRun({
+        blobs: [
+          { store: "assets", pathname: "assets/c1/logo.png", bytes: Buffer.from("BBBB") },
+          { store: "assets", pathname: "assets/c1/my pic.png", bytes: Buffer.from("CCCC") },
+          { store: "main", pathname: "archive/notes.txt", bytes: Buffer.from("AAAA") },
+        ],
+      });
+      const { prisma, updates } = fakePrisma([
+        { id: "v1", blobUrl: `${OLD}/assets/c1/logo.png` },
+        { id: "v2", blobUrl: `${OLD}/assets/c1/logo.png` },
+        { id: "v3", blobUrl: `${OLD}/assets/c1/my%20pic.png` },
+        { id: "v4", blobUrl: `${OLD}/assets/c1/other.png` },
+        { id: "v5", blobUrl: null },
+        // A main store file is never rewritten, whatever an AssetVersion says.
+        { id: "v6", blobUrl: `${OLD}/archive/notes.txt` },
+      ]);
+      const main = fakeTarget("https://new-main.example.test");
+      const assets = fakeTarget("https://new-assets.example.test");
+
+      const result = await restoreBlobs(f.store, await run(f), { main: main.target, assets: assets.target }, { masterKey: f.masterKey, prisma });
+
+      expect(result).toEqual({ put: 3, rewritten: 3, problems: [] });
+      expect(updates).toEqual([
+        { where: { id: { in: ["v1", "v2"] } }, data: { blobUrl: "https://new-assets.example.test/assets/c1/logo.png" } },
+        { where: { id: { in: ["v3"] } }, data: { blobUrl: "https://new-assets.example.test/assets/c1/my pic.png" } },
+      ]);
+    });
+
+    it("reports links it could not update, and still counts the file as put", async () => {
+      const f = await buildRun({ blobs: [BLOBS[1]] });
+      const { prisma } = fakePrisma([]);
+      prisma.assetVersion.findMany.mockRejectedValue(new Error("database is down"));
+      const assets = fakeTarget();
+
+      const result = await restoreBlobs(f.store, await run(f), { assets: assets.target }, { masterKey: f.masterKey, prisma });
+      expect(result.put).toBe(1);
+      expect(result.rewritten).toBe(0);
+      expect(result.problems).toEqual([expect.stringMatching(/uploaded, but the asset links.*database is down/)]);
+    });
+
+    it("does not rewrite a link whose file failed verification", async () => {
+      const f = await buildRun({ encrypt: false, blobs: [BLOBS[1]] });
+      await rewriteBlobIndex(f, (entries) => {
+        entries[0].sha256 = "0".repeat(64);
+      });
+      const { prisma, updates } = fakePrisma([{ id: "v1", blobUrl: `${OLD}/assets/c1/logo.png` }]);
+      const assets = fakeTarget();
+
+      const result = await restoreBlobs(f.store, await run(f), { assets: assets.target }, { masterKey: null, prisma });
+      expect(result.rewritten).toBe(0);
+      expect(updates).toEqual([]);
+    });
+  });
+
+  describe("files above the buffer limit", () => {
+    it("streams them, still decrypted and in full", async () => {
+      const big = randomBytes(5000);
+      const f = await buildRun({ blobs: [{ store: "main", pathname: "archive/big.bin", bytes: big }] });
+      const main = fakeTarget();
+
+      const result = await restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: f.masterKey, bufferLimit: 100 });
+
+      expect(result).toEqual({ put: 1, rewritten: 0, problems: [] });
+      expect(main.stored[0].streamed).toBe(true);
+      expect(main.stored[0].bytes.equals(big)).toBe(true);
+    });
+
+    it("reports a streamed file whose hash turns out wrong, since it cannot be checked before it goes up", async () => {
+      const f = await buildRun({ encrypt: false, blobs: [{ store: "main", pathname: "archive/big.bin", bytes: randomBytes(5000) }] });
+      await rewriteBlobIndex(f, (entries) => {
+        entries[0].sha256 = "0".repeat(64);
+      });
+      const main = fakeTarget();
+
+      const result = await restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: null, bufferLimit: 100 });
+
+      expect(main.put).toHaveBeenCalledTimes(1);
+      expect(result.put).toBe(0);
+      expect(result.problems).toHaveLength(1);
+      expect(result.problems[0]).toContain("archive/big.bin");
+      expect(result.problems[0]).toMatch(/checksum/);
+    });
+
+    it("reports a streamed encrypted file that fails its authentication check, not counting it as put", async () => {
+      const f = await buildRun({ blobs: [{ store: "main", pathname: "archive/big.bin", bytes: randomBytes(5000) }] });
+      await changeFile(f.store, f.blobEntries[0].driveFileId, (bytes) => flipByte(bytes, 10));
+      const main = fakeTarget();
+
+      const result = await restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: f.masterKey, bufferLimit: 100 });
+
+      expect(result.put).toBe(0);
+      expect(result.problems).toHaveLength(1);
+      expect(result.problems[0]).toContain("archive/big.bin");
+    });
+
+    it("turns a damaged nonce or tag on a large file into a problem, not a crash", async () => {
+      const f = await buildRun({ blobs: [{ store: "main", pathname: "archive/big.bin", bytes: randomBytes(5000) }] });
+      await rewriteBlobIndex(f, (entries) => {
+        entries[0].crypt = { nonce: "AAAA", tag: "AAAA" };
+      });
+      const main = fakeTarget();
+
+      const result = await restoreBlobs(f.store, await run(f), { main: main.target }, { masterKey: f.masterKey, bufferLimit: 100 });
+      expect(result.put).toBe(0);
+      expect(result.problems).toHaveLength(1);
+      expect(main.put).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("a vault that holds several runs", () => {
+  it("restores the run asked for, not a neighbour", async () => {
+    const store = new MemoryDriveStore();
+    const key = randomBytes(32);
+    await buildRun({ store, masterKey: key, runId: "2026-12-01", tables: { clients: [{ id: "old" }] } });
+    await buildRun({ store, masterKey: key, runId: "2026-12-02", tables: { clients: [{ id: "new" }] } });
+
+    const older = await loadSnapshot(store, await resolveRun(store, "2026-12-01"), { masterKey: key });
+    const latest = await loadSnapshot(store, await resolveRun(store, "latest"), { masterKey: key });
+    expect(older.snapshot.tables.clients).toEqual([{ id: "old" }]);
+    expect(latest.snapshot.tables.clients).toEqual([{ id: "new" }]);
+  });
+});
