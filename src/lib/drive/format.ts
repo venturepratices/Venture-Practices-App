@@ -4,6 +4,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
 
 import { reviveDates } from "../restore-helpers";
+import { cryptInfoSchema, encryptionInfoSchema } from "./crypto";
 import type { BlobItem, Manifest } from "./types";
 
 /**
@@ -145,7 +146,28 @@ const partEntrySchema = z.object({
   rows: nonNegativeInt,
   bytes: nonNegativeInt,
   sha256: sha256Field,
+  crypt: cryptInfoSchema.optional(),
 });
+
+/**
+ * `"none"`, or an encryption block. Checked by hand rather than with a union so
+ * a bad block is reported field by field (`encryption.keyId`) instead of as one
+ * unhelpful "invalid input" on `encryption`. Never copies the input into a message.
+ */
+const encryptionSchema = z
+  .unknown()
+  .superRefine((value, ctx) => {
+    if (value === "none") return;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      ctx.addIssue({ code: "custom", message: 'must be "none" or an encryption block' });
+      return;
+    }
+    const result = encryptionInfoSchema.safeParse(value);
+    if (!result.success) {
+      for (const issue of result.error.issues) ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
+    }
+  })
+  .transform((value) => value as Manifest["encryption"]);
 
 const tableEntrySchema = z.object({
   rows: nonNegativeInt,
@@ -160,11 +182,13 @@ const manifestSchema = z.object({
   completedAt: isoTime,
   status: z.enum(["complete", "partial"]),
   commitSha: z.string().nullable(),
-  encryption: z.literal("none"),
+  encryption: encryptionSchema,
   omittedTables: z.array(z.string()),
   tables: z.record(z.string(), tableEntrySchema),
   blobs: z.object({
-    index: z.object({ file: z.string().min(1), bytes: nonNegativeInt, sha256: sha256Field }).nullable(),
+    index: z
+      .object({ file: z.string().min(1), bytes: nonNegativeInt, sha256: sha256Field, crypt: cryptInfoSchema.optional() })
+      .nullable(),
     count: nonNegativeInt,
     totalBytes: nonNegativeInt,
     skipped: z.array(z.object({ pathname: z.string(), reason: z.string() })),

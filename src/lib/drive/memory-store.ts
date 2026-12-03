@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 
-import type { DriveEntry, DriveOp, DriveStore } from "./types";
+import type { DriveCapabilities, DriveEntry, DriveOp, DriveStore } from "./types";
 
 /**
  * An in-memory DriveStore for unit tests. It behaves like the real Drive
  * store (same-name uploads replace, trashed entries disappear from `list`,
  * md5 is the real MD5), and can be told to fail on purpose with `failNth`.
+ * Built with `{ canTrash: false }` it behaves like a Drive role that can add
+ * files but not trash them: `trash` throws and `capabilities()` says so.
  */
 
 type Node = {
@@ -37,8 +39,11 @@ export class MemoryDriveStore implements DriveStore {
   private readonly nodes = new Map<string, Node>();
   private nextId = 1;
   private readonly failures = new Map<DriveOp, PendingFailure[]>();
+  private readonly canTrash: boolean;
 
-  constructor() {
+  /** `canTrash` defaults to true. */
+  constructor(opts: { canTrash?: boolean } = {}) {
+    this.canTrash = opts.canTrash ?? true;
     this.nodes.set(this.rootId, {
       id: this.rootId,
       parentId: null,
@@ -126,6 +131,7 @@ export class MemoryDriveStore implements DriveStore {
 
   async trash(id: string): Promise<void> {
     this.maybeFail("trash");
+    if (!this.canTrash) throw new Error("This store may not trash files or folders (it can only add).");
     const node = this.nodes.get(id);
     if (!node) throw new Error(`No file or folder with id "${id}"`);
     if (node.parentId === null) throw new Error("The root folder cannot be trashed");
@@ -134,6 +140,11 @@ export class MemoryDriveStore implements DriveStore {
 
   async checkWritable(): Promise<void> {
     this.maybeFail("checkWritable");
+  }
+
+  async capabilities(): Promise<DriveCapabilities> {
+    this.maybeFail("capabilities");
+    return { canAdd: true, canTrash: this.canTrash };
   }
 
   private maybeFail(op: DriveOp): void {

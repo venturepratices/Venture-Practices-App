@@ -138,6 +138,11 @@ export function describeDriveStoreContract(name: string, makeStore: MakeStore): 
       contractTest("list of an unknown folder id rejects", "read", async ({ store }) => {
         await expect(store.list("does-not-exist")).rejects.toThrow();
       });
+
+      contractTest("capabilities says whether the store can add and trash files", "read", async ({ store, writable }) => {
+        const expected = writable ? { canAdd: true, canTrash: true } : { canAdd: false, canTrash: false };
+        expect(await store.capabilities()).toEqual(expected);
+      });
     });
 
     describe("writing (skipped for read-only stores)", () => {

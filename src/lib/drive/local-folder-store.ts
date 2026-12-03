@@ -4,7 +4,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 
-import type { DriveEntry, DriveStore } from "./types";
+import type { DriveCapabilities, DriveEntry, DriveStore } from "./types";
 
 /**
  * A read-only DriveStore over a copy of the Drive vault folder that someone
@@ -60,6 +60,11 @@ export class LocalFolderStore implements DriveStore {
   async openStream(fileId: string): Promise<Readable> {
     const path = await this.fileOnDisk(fileId);
     return createReadStream(path);
+  }
+
+  /** A downloaded copy can only be read. */
+  async capabilities(): Promise<DriveCapabilities> {
+    return { canAdd: false, canTrash: false };
   }
 
   // Write methods: every one refuses. They are typed from DriveStore so callers see the full signatures.

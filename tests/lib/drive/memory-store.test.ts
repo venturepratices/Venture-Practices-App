@@ -52,6 +52,50 @@ describe("MemoryDriveStore.files()", () => {
   });
 });
 
+describe("MemoryDriveStore capabilities", () => {
+  it("can add and trash by default", async () => {
+    expect(await new MemoryDriveStore().capabilities()).toEqual({ canAdd: true, canTrash: true });
+    expect(await new MemoryDriveStore({}).capabilities()).toEqual({ canAdd: true, canTrash: true });
+    expect(await new MemoryDriveStore({ canTrash: true }).capabilities()).toEqual({ canAdd: true, canTrash: true });
+  });
+
+  it("says it cannot trash when built with canTrash: false", async () => {
+    expect(await new MemoryDriveStore({ canTrash: false }).capabilities()).toEqual({ canAdd: true, canTrash: false });
+  });
+
+  it("rejects trash with a message that says the store may not trash, and changes nothing", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    const file = await store.upload(store.rootId, "keep.txt", Buffer.from("precious"));
+    const folder = await store.ensureFolder(store.rootId, "keep-folder");
+
+    await expect(store.trash(file.id)).rejects.toThrow(/may not trash/i);
+    await expect(store.trash(folder)).rejects.toThrow(/may not trash/i);
+    await expect(store.trash("does-not-exist")).rejects.toThrow(/may not trash/i);
+
+    expect(store.files().map((f) => f.path)).toEqual(["keep.txt"]);
+    expect((await store.list(store.rootId)).map((e) => e.name).sort()).toEqual(["keep-folder", "keep.txt"]);
+  });
+
+  it("still adds: folders, uploads, replacements and copies all work when it cannot trash", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    const folder = await store.ensureFolder(store.rootId, "daily");
+    const first = await store.upload(folder, "a.txt", Buffer.from("one"));
+    await store.upload(folder, "a.txt", Buffer.from("two"));
+    await store.copy(first.id, store.rootId, "copy.txt");
+    await expect(store.checkWritable()).resolves.toBeUndefined();
+
+    expect(store.files().map((f) => f.path)).toEqual(["copy.txt", "daily/a.txt"]);
+  });
+
+  it("lets failNth fail capabilities like every other operation", async () => {
+    const store = new MemoryDriveStore();
+    const boom = new Error("capabilities failed");
+    store.failNth("capabilities", 1, boom);
+    await expect(store.capabilities()).rejects.toBe(boom);
+    await expect(store.capabilities()).resolves.toEqual({ canAdd: true, canTrash: true });
+  });
+});
+
 describe("MemoryDriveStore.failNth()", () => {
   it("makes the n-th future call of that operation throw once, counting from 1", async () => {
     const store = new MemoryDriveStore();
@@ -147,6 +191,7 @@ describe("MemoryDriveStore.failNth()", () => {
       copy: () => store.copy(entry.id, store.rootId, "c.txt"),
       trash: () => store.trash(entry.id),
       checkWritable: () => store.checkWritable(),
+      capabilities: () => store.capabilities(),
     } as const;
 
     for (const [op, call] of Object.entries(ops)) {

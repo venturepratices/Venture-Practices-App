@@ -68,6 +68,11 @@ describe("LocalFolderStore", () => {
     expect((await store.list("")).map((e) => e.name)).toEqual(["README.txt"]);
   });
 
+  it("says it can neither add nor trash", async () => {
+    const { store } = await make({ "a.txt": "a" });
+    expect(await store.capabilities()).toEqual({ canAdd: false, canTrash: false });
+  });
+
   describe("read-only", () => {
     it("refuses every write with a message that says it is read-only", async () => {
       const { store } = await make({ "a.txt": "a", sub: {} });

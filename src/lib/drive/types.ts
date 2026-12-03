@@ -20,6 +20,13 @@ export type DriveEntry = {
 };
 
 /**
+ * What a store lets the app do. A Google Shared Drive Contributor can add
+ * files but not trash them (`canTrash: false`), so retention is left to the
+ * guardian script; a downloaded folder can do neither.
+ */
+export type DriveCapabilities = { canAdd: boolean; canTrash: boolean };
+
+/**
  * Where backups live: Google Drive in production, memory in unit tests, a
  * downloaded folder on disk for an offline restore.
  *
@@ -27,7 +34,8 @@ export type DriveEntry = {
  * - `upload` REPLACES a same-name file in that folder, so a retried upload
  *   never leaves a duplicate. `copy` does the same for its destination name.
  * - `list` never returns trashed entries (or anything inside a trashed folder).
- * - `trash` is recoverable. There is no permanent delete.
+ * - `trash` is recoverable. There is no permanent delete. A store whose
+ *   `capabilities()` says `canTrash: false` throws from `trash`.
  * - A read-only store (LocalFolderStore) throws from every write method.
  */
 export type DriveStore = {
@@ -49,6 +57,8 @@ export type DriveStore = {
   trash(id: string): Promise<void>;
   /** Proves the store accepts writes (a startup probe). Rejects with a plain-English reason when it does not. */
   checkWritable(): Promise<void>;
+  /** What this store may do, so callers skip a retention pass they are not allowed to run instead of failing in it. */
+  capabilities(): Promise<DriveCapabilities>;
 };
 
 /** Every DriveStore method (everything but the `rootId` property). */
@@ -71,15 +81,49 @@ export type BlobSource = {
 };
 
 /**
+ * What a reader needs, besides the key, to decrypt one file: the nonce it was
+ * encrypted with and its authentication tag. Standard base64 of 12 and 16 bytes.
+ */
+export type CryptInfo = { nonce: string; tag: string };
+
+/**
+ * How a vault's data key is protected. The data key encrypts every file; the
+ * master key (`BACKUP_ENCRYPTION_KEY`, which never lives in Drive) encrypts the
+ * data key. Everything here is safe to store in Drive and in every manifest.
+ * All values are standard base64 except `alg` and `keyId`.
+ */
+export type EncryptionInfo = {
+  alg: "aes-256-gcm";
+  /** The first 8 hex characters of the sha256 of the master key: tells a wrong key from a damaged file. */
+  keyId: string;
+  /** The data key, encrypted under the master key. */
+  wrappedDataKey: string;
+  wrapNonce: string;
+  wrapTag: string;
+};
+
+/** vault-key.json in the vault root: the wrapped data key, so a restore needs only this file and the master key. */
+export type VaultKeyFile = { formatVersion: 1; encryption: EncryptionInfo };
+
+/**
  * One gzip JSON file holding up to PART_ROWS rows of a table. `file` is a file
  * name inside the run's `tables/` folder (compare `Manifest.blobs.index.file`,
  * which is relative to the run folder itself).
+ *
+ * `bytes` and `sha256` describe the file AS STORED (the ciphertext when the
+ * run is encrypted), so integrity can be checked without the key. `crypt` is
+ * present exactly when the file is encrypted.
  */
-export type PartEntry = { file: string; rows: number; bytes: number; sha256: string };
+export type PartEntry = { file: string; rows: number; bytes: number; sha256: string; crypt?: CryptInfo };
 
 export type TableEntry = { rows: number; parts: PartEntry[] };
 
-/** One line of a run's blobs-index.json.gz: which pooled Drive file holds this Blob file. */
+/**
+ * One line of a run's blobs-index.json.gz: which pooled Drive file holds this
+ * Blob file. `sha256` is the hash of the PLAINTEXT and `size` the plaintext
+ * size, which equals the stored size (AES-GCM adds no padding). `crypt` is
+ * present when the pooled file is encrypted.
+ */
 export type BlobIndexEntry = {
   store: "main" | "assets";
   pathname: string;
@@ -89,6 +133,7 @@ export type BlobIndexEntry = {
   sha256: string;
   driveFileId: string;
   driveFileName: string;
+  crypt?: CryptInfo;
 };
 
 /**
@@ -108,7 +153,8 @@ export type Manifest = {
   /** "partial" means some files were skipped (see `blobs.skipped`). */
   status: "complete" | "partial";
   commitSha: string | null;
-  encryption: "none";
+  /** "none" for a plaintext run; otherwise how the data key is wrapped (a copy of vault-key.json). */
+  encryption: "none" | EncryptionInfo;
   omittedTables: string[];
   tables: Record<string, TableEntry>;
   blobs: {
@@ -116,9 +162,10 @@ export type Manifest = {
      * The run's blob index. `file` is a name directly inside the RUN folder
      * (next to manifest.json, e.g. "blobs-index.json.gz"), NOT inside
      * `tables/`: unlike `PartEntry.file`, which is relative to `tables/`.
-     * Null when the run has no blob index.
+     * Null when the run has no blob index. `bytes` and `sha256` describe the
+     * stored file (ciphertext when encrypted), like a part's.
      */
-    index: { file: string; bytes: number; sha256: string } | null;
+    index: { file: string; bytes: number; sha256: string; crypt?: CryptInfo } | null;
     count: number;
     totalBytes: number;
     skipped: { pathname: string; reason: string }[];

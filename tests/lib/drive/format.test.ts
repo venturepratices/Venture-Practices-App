@@ -1,5 +1,5 @@
 import { gzipSync } from "node:zlib";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
@@ -24,7 +24,8 @@ import {
   splitParts,
 } from "@/lib/drive/format";
 
-import type { Manifest } from "@/lib/drive/types";
+import { createVaultKey } from "@/lib/drive/crypto";
+import type { CryptInfo, EncryptionInfo, Manifest } from "@/lib/drive/types";
 
 import { makeManifest } from "./fixtures";
 
@@ -269,6 +270,74 @@ describe("parseManifest", () => {
     expect(() => parseManifest("")).toThrow(ManifestError);
     expect(() => parseManifest("[]")).toThrow(ManifestError);
     expect(() => parseManifest("null")).toThrow(ManifestError);
+  });
+});
+
+describe("parseManifest and encryption", () => {
+  // Real values made fresh from a random key; no real key is used.
+  const encryption: EncryptionInfo = createVaultKey(randomBytes(32)).encryption;
+  const crypt: CryptInfo = { nonce: randomBytes(12).toString("base64"), tag: randomBytes(16).toString("base64") };
+
+  it('accepts encryption "none"', () => {
+    const manifest = makeManifest({ encryption: "none" });
+    expect(parseManifest(JSON.stringify(manifest))).toEqual(manifest);
+  });
+
+  it("accepts a full encryption block and hands it back unchanged", () => {
+    const manifest = makeManifest({ encryption });
+    const parsed = parseManifest(JSON.stringify(manifest));
+    expect(parsed).toEqual(manifest);
+    expect(parsed.encryption).toEqual(encryption);
+  });
+
+  it('rejects an unknown encryption string such as "rot13", naming `encryption` and not echoing the text', () => {
+    const broken = { ...makeManifest(), encryption: "rot13" };
+    const failure = catchError(() => parseManifest(JSON.stringify(broken))) as ManifestError;
+    expect(failure).toBeInstanceOf(ManifestError);
+    expect(failure.issues.map((i) => i.path)).toEqual(["encryption"]);
+    expect(failure.message).toContain("encryption");
+    expect(failure.message).not.toContain("rot13");
+  });
+
+  it("rejects a missing field and a value that is neither a string nor an object", () => {
+    const missing: Partial<Manifest> = makeManifest();
+    delete missing.encryption;
+    for (const bad of [missing, { ...makeManifest(), encryption: null }, { ...makeManifest(), encryption: 7 }, { ...makeManifest(), encryption: ["none"] }]) {
+      const failure = catchError(() => parseManifest(JSON.stringify(bad))) as ManifestError;
+      expect(failure).toBeInstanceOf(ManifestError);
+      expect(failure.issues.map((i) => i.path)).toEqual(["encryption"]);
+    }
+  });
+
+  it("names each wrong field inside an encryption block without echoing the values", () => {
+    const withoutKeyId: Partial<EncryptionInfo> = { ...encryption };
+    delete withoutKeyId.keyId;
+    const broken = { ...makeManifest(), encryption: { ...withoutKeyId, alg: "aes-128-cbc", wrapTag: 5 } };
+    const failure = catchError(() => parseManifest(JSON.stringify(broken))) as ManifestError;
+    expect(failure.issues.map((i) => i.path).sort()).toEqual(["encryption.alg", "encryption.keyId", "encryption.wrapTag"]);
+    expect(failure.message).toContain("encryption.keyId");
+    expect(failure.message).not.toContain("aes-128-cbc");
+  });
+
+  it("accepts crypt on a part and on the blob index, and keeps it", () => {
+    const manifest = makeManifest({ encryption });
+    manifest.tables.teamMembers.parts[0].crypt = crypt;
+    manifest.blobs.index = { file: "blobs-index.json.gz", bytes: 80, sha256: "b".repeat(64), crypt };
+    expect(parseManifest(JSON.stringify(manifest))).toEqual(manifest);
+  });
+
+  it("still accepts parts and a blob index with no crypt", () => {
+    const parsed = parseManifest(JSON.stringify(makeManifest({ encryption })));
+    expect(parsed.tables.teamMembers.parts[0].crypt).toBeUndefined();
+    expect(parsed.blobs.index?.crypt).toBeUndefined();
+  });
+
+  it("names the exact crypt field that is wrong on a part and on the blob index", () => {
+    const broken = makeManifest({ encryption });
+    broken.tables.teamMembers.parts[0].crypt = { nonce: crypt.nonce } as unknown as CryptInfo;
+    broken.blobs.index = { file: "blobs-index.json.gz", bytes: 80, sha256: "b".repeat(64), crypt: { nonce: 1, tag: crypt.tag } as unknown as CryptInfo };
+    const failure = catchError(() => parseManifest(JSON.stringify(broken))) as ManifestError;
+    expect(failure.issues.map((i) => i.path).sort()).toEqual(["blobs.index.crypt.nonce", "tables.teamMembers.parts.0.crypt.tag"]);
   });
 });
 
