@@ -1,0 +1,507 @@
+import { randomBytes } from "node:crypto";
+
+import { describe, expect, it, vi } from "vitest";
+
+import { loadBackupDashboard, type BackupDashboard } from "@/lib/drive/dashboard";
+import { MemoryDriveStore } from "@/lib/drive/memory-store";
+import type { DriveStore } from "@/lib/drive/types";
+
+import { buildRun, putFile, rewriteManifest } from "./restore-fixtures";
+
+// The loader must never build a real Google store in these tests: every store is handed in.
+vi.mock("@/lib/drive/google-store", () => ({
+  createGoogleDriveStore: () => {
+    throw new Error("the dashboard test must not build a Google store");
+  },
+}));
+
+const NOW = new Date("2026-12-03T12:00:00.000Z");
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FAKE_PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\nFAKEKEYMATERIALFAKEKEYMATERIAL0123456789\n-----END PRIVATE KEY-----\n";
+const FAKE_EMAIL = "vp-backup@fake-project.iam.gserviceaccount.com";
+const FAKE_ACCOUNT = {
+  type: "service_account",
+  project_id: "fake-project-id-9f3a",
+  private_key_id: "fakeprivatekeyid1234567890",
+  private_key: FAKE_PRIVATE_KEY,
+  client_email: FAKE_EMAIL,
+  client_id: "123456789012345678901",
+};
+const FAKE_JSON = JSON.stringify(FAKE_ACCOUNT);
+const DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
+
+const JSON_VAR = "GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON";
+const FOLDER_VAR = "GOOGLE_DRIVE_BACKUP_FOLDER_ID";
+
+type Env = Record<string, string | undefined>;
+const BASE_ENV: Env = { [JSON_VAR]: FAKE_JSON, [FOLDER_VAR]: "folder-main-123" };
+
+function dayId(back: number): string {
+  return new Date(NOW.getTime() - back * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** Loads the dashboard for the given vault, narrowing to the "configured and readable" shape. */
+async function loadData(primary: DriveStore, extra: { env?: Env; mirror?: DriveStore | null } = {}) {
+  const result = await loadBackupDashboard(NOW, { env: { ...BASE_ENV, ...extra.env }, primary, mirror: extra.mirror ?? null });
+  if (!result.configured || result.loadError !== null) throw new Error(`expected a readable vault, got ${JSON.stringify(result)}`);
+  return result;
+}
+
+/** Adds `count` complete daily runs, newest dated `NOW`. Cheap: one table, plaintext unless `encrypt`. */
+async function addDailies(store: MemoryDriveStore, count: number, opts: { encrypt?: boolean; masterKey?: Buffer; first?: number } = {}) {
+  for (let i = opts.first ?? 0; i < (opts.first ?? 0) + count; i++) {
+    await buildRun({
+      store,
+      runId: dayId(i),
+      encrypt: opts.encrypt ?? false,
+      masterKey: opts.masterKey,
+      tables: { teamMembers: [{ id: `m-${i}` }] },
+    });
+  }
+}
+
+function verifiedJson(verifiedAt: string, over: Record<string, unknown> = {}): Buffer {
+  return Buffer.from(JSON.stringify({ verifiedAt, ok: true, keyChecked: true, checked: 7, problemCount: 0, files: [], ...over }), "utf8");
+}
+
+describe("loadBackupDashboard when Drive is not set up", () => {
+  it("names both missing variables and no email when nothing is set", async () => {
+    const result = await loadBackupDashboard(NOW, { env: {} });
+    expect(result).toEqual({ configured: false, missing: [JSON_VAR, FOLDER_VAR], serviceAccountEmail: null });
+  });
+
+  it("treats whitespace-only values as missing", async () => {
+    const result = await loadBackupDashboard(NOW, { env: { [JSON_VAR]: "   ", [FOLDER_VAR]: "\n" } });
+    expect(result).toMatchObject({ configured: false, missing: [JSON_VAR, FOLDER_VAR] });
+  });
+
+  it("names only the folder id when the key is set, and shows only the client_email of the key", async () => {
+    const result = await loadBackupDashboard(NOW, { env: { [JSON_VAR]: FAKE_JSON } });
+    expect(result).toEqual({ configured: false, missing: [FOLDER_VAR], serviceAccountEmail: FAKE_EMAIL });
+    const text = JSON.stringify(result);
+    for (const secret of ["FAKEKEYMATERIAL", "PRIVATE KEY", "fake-project-id-9f3a", "fakeprivatekeyid", "123456789012345678901"]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it("reads the client_email from a base64 encoded key too", async () => {
+    const result = await loadBackupDashboard(NOW, { env: { [JSON_VAR]: Buffer.from(FAKE_JSON).toString("base64") } });
+    expect(result).toEqual({ configured: false, missing: [FOLDER_VAR], serviceAccountEmail: FAKE_EMAIL });
+  });
+
+  it("names only the key when just the folder id is set", async () => {
+    const result = await loadBackupDashboard(NOW, { env: { [FOLDER_VAR]: "folder-main-123" } });
+    expect(result).toEqual({ configured: false, missing: [JSON_VAR], serviceAccountEmail: null });
+  });
+
+  it("gives no email, and does not throw, when the key is not JSON, is an array, or has no client_email", async () => {
+    for (const bad of ["{not json " + FAKE_PRIVATE_KEY, "[1,2,3]", JSON.stringify({ private_key: FAKE_PRIVATE_KEY }), JSON.stringify({ client_email: 42 })]) {
+      const result = await loadBackupDashboard(NOW, { env: { [JSON_VAR]: bad } });
+      expect(result).toEqual({ configured: false, missing: [FOLDER_VAR], serviceAccountEmail: null });
+      expect(JSON.stringify(result)).not.toContain("FAKEKEYMATERIAL");
+    }
+  });
+
+  it("answers with a fixed sentence, not an exception, when both are set but wrong", async () => {
+    const result = await loadBackupDashboard(NOW, { env: { [JSON_VAR]: FAKE_JSON, [FOLDER_VAR]: "https://drive.google.com/drive/folders/abc" } });
+    expect(result).toEqual({ configured: true, loadError: expect.any(String) });
+    const text = JSON.stringify(result);
+    expect(text).not.toContain("drive.google.com");
+    expect(text).not.toContain("FAKEKEYMATERIAL");
+  });
+});
+
+describe("loadBackupDashboard on a healthy vault", () => {
+  async function healthyVault() {
+    const store = new MemoryDriveStore({ canTrash: false });
+    const mirror = new MemoryDriveStore();
+    const masterKey = randomBytes(32);
+    await addDailies(store, 31, { encrypt: true, masterKey });
+    await buildRun({
+      store,
+      runId: dayId(0),
+      encrypt: true,
+      masterKey,
+      tables: { teamMembers: [{ id: "a" }, { id: "b" }, { id: "c" }], clients: [{ id: "x" }] },
+      blobs: [{ store: "main", pathname: "uploads/one.txt", bytes: Buffer.from("hello") }],
+    });
+    // Checked: the newest run fine, the third one with a failed check.
+    await putFile(store, `daily/${dayId(0)}/verified.json`, verifiedJson("2026-12-03T09:31:00.000Z"));
+    await putFile(store, `daily/${dayId(2)}/verified.json`, verifiedJson("2026-12-01T09:31:00.000Z", { ok: false, problemCount: 2 }));
+    // A second copy of the two newest runs.
+    await addDailies(mirror, 2, { encrypt: true, masterKey });
+    await buildRun({ store, runId: "2026-10-01", folder: "monthly", encrypt: true, masterKey });
+    await buildRun({ store, runId: "2026-11-01", folder: "monthly", encrypt: true, masterKey });
+    await buildRun({ store: mirror, runId: "2026-11-01", folder: "monthly", encrypt: true, masterKey });
+    return { store, mirror, masterKey };
+  }
+
+  const keyEnv = (key: Buffer): Env => ({ BACKUP_ENCRYPTION_KEY: key.toString("base64"), GOOGLE_DRIVE_MIRROR_FOLDER_ID: "folder-mirror-456" });
+
+  it("lists the 30 newest daily runs with their facts", async () => {
+    const { store, mirror, masterKey } = await healthyVault();
+    const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
+
+    expect(data.rows).toHaveLength(30);
+    expect(data.rows.map((r) => r.runId)).toEqual(Array.from({ length: 30 }, (_, i) => dayId(i)));
+    expect(data.rows.every((r) => r.kind === "daily")).toBe(true);
+
+    const [newest, second, third] = data.rows;
+    expect(newest).toMatchObject({
+      runId: dayId(0),
+      ageDays: 0,
+      status: "complete",
+      tables: 2,
+      records: 4,
+      files: 1,
+      skippedFiles: 0,
+      locked: true,
+      checkedAt: "2026-12-03T09:31:00.000Z",
+      checkOk: true,
+      onSecondCopy: true,
+    });
+    expect(newest.totalBytes).toBeGreaterThan(0);
+    expect(newest.completedAt).toBe(`${dayId(0)}T06:04:30.000Z`);
+    expect(second).toMatchObject({ runId: dayId(1), checkedAt: null, checkOk: null, onSecondCopy: true });
+    expect(third).toMatchObject({ runId: dayId(2), checkedAt: "2026-12-01T09:31:00.000Z", checkOk: false, onSecondCopy: false });
+  });
+
+  it("lists the monthly copies, each with its own facts and second copy flag", async () => {
+    const { store, mirror, masterKey } = await healthyVault();
+    const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
+    expect(data.monthly.map((m) => m.runId)).toEqual(["2026-11", "2026-10"]);
+    expect(data.monthly[0]).toMatchObject({ kind: "monthly", status: "complete", locked: true, onSecondCopy: true, tables: 2, records: 4 });
+    expect(data.monthly[1].onSecondCopy).toBe(false);
+  });
+
+  it("counts every complete copy kept, not just the rows shown", async () => {
+    const { store, mirror, masterKey } = await healthyVault();
+    const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
+    expect(data.copiesKept).toEqual({ daily: 31, monthly: 2 });
+    expect(data.lastCompleteAt).toBe(`${dayId(0)}T06:04:30.000Z`);
+  });
+
+  it("reports ok health and all five knowable layers in place, the watcher as unknown", async () => {
+    const { store, mirror, masterKey } = await healthyVault();
+    const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
+    expect(data.health).toEqual({ status: "ok", lastCompleteRunId: dayId(0), reasons: [] });
+    expect(data.layers.map((l) => [l.id, l.state])).toEqual([
+      ["locked", "on"],
+      ["secondCopy", "on"],
+      ["addOnly", "on"],
+      ["checked", "on"],
+      ["watcher", "unknown"],
+      ["tidy", "on"],
+    ]);
+    for (const layer of data.layers) {
+      expect(layer.title.length).toBeGreaterThan(5);
+      expect(layer.detail).toMatch(/\.$/);
+    }
+  });
+
+  it("gives the vault, second vault and service account as set, and the key and practice database states", async () => {
+    const { store, mirror, masterKey } = await healthyVault();
+    const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
+    expect(data.where).toEqual({ folderId: "folder-main-123", mirrorFolderId: "folder-mirror-456", serviceAccountEmail: FAKE_EMAIL });
+    expect(data.encryptionKeyMissing).toBe(false);
+    expect(data.scratchRestoreReady).toBe(false);
+    expect(data.generatedAt).toBe(NOW.toISOString());
+  });
+
+  it("serializes to plain JSON with nothing secret in it", async () => {
+    const { store, mirror, masterKey } = await healthyVault();
+    const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
+    const text = JSON.stringify(data);
+    expect(JSON.parse(text)).toEqual(data);
+    expect(text).not.toContain(masterKey.toString("base64"));
+    expect(text).not.toContain("FAKEKEYMATERIAL");
+    expect(text).not.toContain("PRIVATE KEY");
+    expect(text).not.toContain("uploads/one.txt");
+  });
+
+  it("uses no en dash or em dash in any sentence it produces", async () => {
+    const { store, mirror, masterKey } = await healthyVault();
+    const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
+    const sentences = [...data.layers.map((l) => l.title + l.detail), ...data.health.reasons];
+    for (const text of sentences) expect(text).not.toMatch(DASHES);
+  });
+
+  it("looks up the check records with at most five reads at once", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 12);
+    for (let i = 0; i < 12; i++) await putFile(store, `daily/${dayId(i)}/verified.json`, verifiedJson("2026-12-02T09:30:00.000Z"));
+
+    let inFlight = 0;
+    let peak = 0;
+    const slow = new Proxy(store, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop !== "download") return typeof value === "function" ? value.bind(target) : value;
+        return async (id: string) => {
+          const bytes = await target.download(id);
+          if (!bytes.toString("utf8").includes('"verifiedAt"')) return bytes;
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          inFlight--;
+          return bytes;
+        };
+      },
+    }) as DriveStore;
+
+    const data = await loadData(slow);
+    expect(data.rows.filter((r) => r.checkedAt !== null)).toHaveLength(12);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(5);
+  });
+
+  it("treats a check record it cannot read as not checked, and still loads", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 3);
+    await putFile(store, `daily/${dayId(0)}/verified.json`, verifiedJson("2026-12-03T09:31:00.000Z"));
+    await putFile(store, `daily/${dayId(1)}/verified.json`, Buffer.from("{ not json"));
+    await putFile(store, `daily/${dayId(2)}/verified.json`, verifiedJson("not a date"));
+
+    const failing = new Proxy(store, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop !== "download") return typeof value === "function" ? value.bind(target) : value;
+        return async (id: string) => {
+          const bytes = await target.download(id);
+          if (bytes.toString("utf8").includes("2026-12-03T09:31")) throw new Error("drive said no https://x/upload?upload_id=SECRET");
+          return bytes;
+        };
+      },
+    }) as DriveStore;
+
+    const data = await loadData(failing);
+    expect(data.rows.map((r) => r.checkedAt)).toEqual([null, null, null]);
+    expect(JSON.stringify(data)).not.toContain("SECRET");
+  });
+});
+
+describe("loadBackupDashboard run statuses", () => {
+  it("tells complete, partial, unfinished and unreadable apart, and surfaces the unreadable ones", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1); // dayId(0): complete
+    const partial = await buildRun({ store, runId: dayId(1), encrypt: false, status: "partial" });
+    await rewriteManifest(partial, (m) => {
+      m.blobs.skipped = [{ pathname: "client-assets/secret-name.mp4", reason: "raw error text boom" }];
+    });
+    await buildRun({ store, runId: dayId(2), encrypt: false, skipManifest: true }); // unfinished: no manifest at all
+    await buildRun({ store, runId: dayId(3), encrypt: false, skipManifest: true });
+    await putFile(store, `daily/${dayId(3)}/manifest.json`, Buffer.from("this is not a manifest")); // unreadable
+    await buildRun({ store, runId: "2026-09-01", folder: "monthly", encrypt: false, skipManifest: true });
+    await putFile(store, "monthly/2026-09/manifest.json", Buffer.from("{}")); // an unreadable monthly copy
+
+    const data = await loadData(store);
+    expect(data.rows.map((r) => [r.runId, r.status])).toEqual([
+      [dayId(0), "complete"],
+      [dayId(1), "partial"],
+      [dayId(2), "unfinished"],
+      [dayId(3), "unreadable"],
+    ]);
+    expect(data.rows[1].skippedFiles).toBe(1);
+    expect(data.rows[2]).toMatchObject({ locked: false, tables: 0, records: 0, files: 0, totalBytes: 0, completedAt: null });
+    expect(data.keptUnreadable).toEqual([dayId(3), "2026-09"]);
+    expect(data.monthly).toEqual([]);
+
+    const text = JSON.stringify(data);
+    expect(text).not.toContain("secret-name");
+    expect(text).not.toContain("raw error text");
+  });
+
+  it("marks a run not locked when its manifest says encryption none", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1, { encrypt: false });
+    const data = await loadData(store);
+    expect(data.rows[0].locked).toBe(false);
+  });
+
+  it("does not count an unfinished run among the complete copies", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 2);
+    await buildRun({ store, runId: dayId(2), encrypt: false, skipManifest: true });
+    const data = await loadData(store);
+    expect(data.copiesKept).toEqual({ daily: 2, monthly: 0 });
+    expect(data.health.lastCompleteRunId).toBe(dayId(0));
+  });
+});
+
+describe("loadBackupDashboard protection layers", () => {
+  const layer = (data: Awaited<ReturnType<typeof loadData>>, id: string) => data.layers.find((l) => l.id === id)!;
+
+  it("locked: on only with a key set and the newest backup locked", async () => {
+    const store = new MemoryDriveStore();
+    const masterKey = randomBytes(32);
+    await addDailies(store, 1, { encrypt: true, masterKey });
+    const data = await loadData(store, { env: { BACKUP_ENCRYPTION_KEY: masterKey.toString("base64") } });
+    expect(layer(data, "locked").state).toBe("on");
+    expect(data.encryptionKeyMissing).toBe(false);
+  });
+
+  it("locked: off, and the key reported missing, when no key is set", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1, { encrypt: false });
+    const data = await loadData(store);
+    expect(layer(data, "locked").state).toBe("off");
+    expect(data.encryptionKeyMissing).toBe(true);
+    expect(data.health.reasons.join(" ")).toContain("not locked");
+  });
+
+  it("locked: off when the key is set but the newest backup was made before it", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1, { encrypt: false });
+    const data = await loadData(store, { env: { BACKUP_ENCRYPTION_KEY: randomBytes(32).toString("base64") } });
+    expect(layer(data, "locked").state).toBe("off");
+    expect(data.encryptionKeyMissing).toBe(false);
+  });
+
+  it("locked: off, and not called missing, when the key is set but unusable; the key never appears", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1, { encrypt: true });
+    const bad = "this-is-not-a-real-key-but-it-is-long-enough-to-notice";
+    const data = await loadData(store, { env: { BACKUP_ENCRYPTION_KEY: bad } });
+    expect(layer(data, "locked").state).toBe("off");
+    expect(data.encryptionKeyMissing).toBe(false);
+    expect(JSON.stringify(data)).not.toContain(bad);
+  });
+
+  it("locked: unknown while there is no finished backup to look at", async () => {
+    const data = await loadData(new MemoryDriveStore(), { env: { BACKUP_ENCRYPTION_KEY: randomBytes(32).toString("base64") } });
+    expect(layer(data, "locked").state).toBe("unknown");
+    expect(data.rows).toEqual([]);
+    expect(data.health.status).toBe("failing");
+  });
+
+  it("second copy: off when there is no second vault", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1);
+    const data = await loadData(store);
+    expect(layer(data, "secondCopy").state).toBe("off");
+    expect(data.rows[0].onSecondCopy).toBe(false);
+    expect(data.where.mirrorFolderId).toBeNull();
+  });
+
+  it("second copy: off, with the gap named, when the second vault is days behind", async () => {
+    const store = new MemoryDriveStore();
+    const mirror = new MemoryDriveStore();
+    await addDailies(store, 5);
+    await addDailies(mirror, 1, { first: 4 });
+    const data = await loadData(store, { mirror, env: { GOOGLE_DRIVE_MIRROR_FOLDER_ID: "folder-mirror-456" } });
+    expect(layer(data, "secondCopy").state).toBe("off");
+    expect(layer(data, "secondCopy").detail).toContain("4 days behind");
+    expect(data.health.reasons.join(" ")).toContain("second copy");
+  });
+
+  it("second copy: off when the second vault is empty", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1);
+    const data = await loadData(store, { mirror: new MemoryDriveStore() });
+    expect(layer(data, "secondCopy").state).toBe("off");
+  });
+
+  it("second copy: unknown, and no false health warning, when the second vault cannot be read", async () => {
+    const store = new MemoryDriveStore();
+    const mirror = new MemoryDriveStore();
+    await addDailies(store, 1, { encrypt: true });
+    mirror.failNth("list", 1, new Error("mirror exploded with token ya29.FAKE_TOKEN_VALUE_FAKE_TOKEN"));
+    const data = await loadData(store, { mirror, env: { BACKUP_ENCRYPTION_KEY: randomBytes(32).toString("base64") } });
+    expect(layer(data, "secondCopy").state).toBe("unknown");
+    expect(data.health.reasons.join(" ")).not.toContain("second copy");
+    expect(JSON.stringify(data)).not.toContain("FAKE_TOKEN");
+  });
+
+  it("add-only: on without the right to trash, off with it", async () => {
+    const addOnly = new MemoryDriveStore({ canTrash: false });
+    const trashing = new MemoryDriveStore({ canTrash: true });
+    await addDailies(addOnly, 1);
+    await addDailies(trashing, 1);
+    expect(layer(await loadData(addOnly), "addOnly").state).toBe("on");
+    expect(layer(await loadData(trashing), "addOnly").state).toBe("off");
+  });
+
+  it("add-only: unknown when the permission cannot be asked", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    await addDailies(store, 1);
+    store.failNth("capabilities", 1, new Error("nope"));
+    expect(layer(await loadData(store), "addOnly").state).toBe("unknown");
+  });
+
+  it("checked: off before any check, on after a good one, off after one that found problems", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 2);
+    expect(layer(await loadData(store), "checked").state).toBe("off");
+
+    await putFile(store, `daily/${dayId(0)}/verified.json`, verifiedJson("2026-12-02T09:30:00.000Z", { checked: 214 }));
+    const good = layer(await loadData(store), "checked");
+    expect(good.state).toBe("on");
+    expect(good.detail).toContain("214");
+
+    await putFile(store, `daily/${dayId(0)}/verified.json`, verifiedJson("2026-12-02T09:30:00.000Z", { ok: false, problemCount: 3 }));
+    expect(layer(await loadData(store), "checked").state).toBe("off");
+  });
+
+  it("checked: off when the last check is more than 8 days old", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1);
+    await putFile(store, `daily/${dayId(0)}/verified.json`, verifiedJson("2026-11-20T09:30:00.000Z"));
+    const data = await loadData(store);
+    expect(layer(data, "checked").state).toBe("off");
+    expect(data.health.reasons.join(" ")).toContain("not been checked");
+  });
+
+  it("watcher: always unknown, and never claims the script is installed", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1);
+    const watcher = layer(await loadData(store), "watcher");
+    expect(watcher.state).toBe("unknown");
+    expect(watcher.detail).not.toMatch(/is installed|is running|saw a backup/i);
+  });
+
+  it("tidy: on at 40 complete daily backups, off at 41, and never claims the guardian exists", async () => {
+    const forty = new MemoryDriveStore();
+    await addDailies(forty, 40);
+    const at40 = layer(await loadData(forty), "tidy");
+    expect(at40.state).toBe("on");
+    expect(at40.detail).not.toMatch(/guardian|script/i);
+
+    const fortyOne = new MemoryDriveStore();
+    await addDailies(fortyOne, 41);
+    const at41 = layer(await loadData(fortyOne), "tidy");
+    expect(at41.state).toBe("off");
+    expect(at41.detail).toContain("41");
+  });
+});
+
+describe("loadBackupDashboard practice database", () => {
+  const env = (scratch: string | undefined, live: string | undefined): Env => ({ BACKUP_SCRATCH_DATABASE_URL: scratch, DATABASE_URL: live });
+  const live = "postgresql://user:livepass@ep-live-abc.us-east-2.aws.neon.tech/neondb";
+
+  async function ready(extra: Env): Promise<boolean> {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1);
+    return (await loadData(store, { env: extra })).scratchRestoreReady;
+  }
+
+  it("is ready with a different database, and not ready when unset, the same, or the same through the pooler", async () => {
+    expect(await ready(env("postgresql://user:p@ep-scratch-xyz.us-east-2.aws.neon.tech/scratch", live))).toBe(true);
+    expect(await ready(env(undefined, live))).toBe(false);
+    expect(await ready(env(live, live))).toBe(false);
+    expect(await ready(env("postgresql://user:other@ep-live-abc-pooler.us-east-2.aws.neon.tech/neondb", live))).toBe(false);
+    expect(await ready(env("postgresql://user:p@ep-scratch-xyz.us-east-2.aws.neon.tech/scratch", undefined))).toBe(false);
+  });
+});
+
+describe("loadBackupDashboard when Google Drive fails", () => {
+  it("answers with a fixed sentence that holds none of the error", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 2);
+    store.failNth("list", 1, new Error("Drive broke at https://www.googleapis.com/upload/drive/v3/files?upload_id=SECRETUPLOADID file-id-1AbCdEfGhIjKlMnOpQrStUvWx"));
+    const result: BackupDashboard = await loadBackupDashboard(NOW, { env: BASE_ENV, primary: store, mirror: null });
+    expect(result).toEqual({ configured: true, loadError: expect.any(String) });
+    const text = JSON.stringify(result);
+    for (const leak of ["SECRETUPLOADID", "googleapis", "file-id-1AbC", "Drive broke"]) expect(text).not.toContain(leak);
+    expect((result as { loadError: string }).loadError).not.toMatch(DASHES);
+  });
+});

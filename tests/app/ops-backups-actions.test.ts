@@ -1,0 +1,590 @@
+import { randomBytes } from "node:crypto";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { RestoreCountError } from "@/lib/restore-snapshot";
+
+import { buildRun, changeFile, flipByte, type Fixture } from "../lib/drive/restore-fixtures";
+
+// The admin actions of the Backups page (src/app/(app)/ops/backups/actions.ts). Everything that
+// reaches outside is replaced: the permission check, Next's `after`, the Google store, the
+// practice database client and the database restore. Prisma is replaced with something that
+// records every touch, so "never touches the database" is a thing the tests can see.
+
+const m = vi.hoisted(() => ({
+  requireAdmin: vi.fn(),
+  after: vi.fn(),
+  advanceBackup: vi.fn(),
+  createGoogleDriveStore: vi.fn(),
+  createScratchClient: vi.fn(),
+  restoreSnapshot: vi.fn(),
+  prismaTouched: vi.fn(),
+  prismaClientBuilt: vi.fn(),
+}));
+
+vi.mock("@/lib/permissions", () => {
+  class PermissionError extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.name = "PermissionError";
+      this.status = status;
+    }
+  }
+  return { requireAdmin: (...args: unknown[]) => m.requireAdmin(...args), PermissionError };
+});
+vi.mock("next/server", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/server")>()), after: m.after }));
+vi.mock("@/lib/drive/advance", () => ({ advanceBackup: m.advanceBackup }));
+vi.mock("@/lib/drive/google-store", () => ({ createGoogleDriveStore: m.createGoogleDriveStore }));
+vi.mock("@/lib/drive/scratch-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/drive/scratch-client")>()),
+  createScratchClient: m.createScratchClient,
+}));
+vi.mock("@/lib/restore-snapshot", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/restore-snapshot")>()),
+  restoreSnapshot: m.restoreSnapshot,
+}));
+vi.mock("@/lib/prisma", () => ({
+  prisma: new Proxy(
+    {},
+    {
+      get() {
+        m.prismaTouched();
+        throw new Error("The database was touched");
+      },
+    }
+  ),
+}));
+vi.mock("@neondatabase/serverless", () => ({ neonConfig: {} }));
+vi.mock("@prisma/adapter-neon", () => ({
+  PrismaNeon: class {
+    kind = "neon";
+    constructor(public options: unknown) {}
+  },
+}));
+vi.mock("@prisma/adapter-pg", () => ({
+  PrismaPg: class {
+    kind = "pg";
+    constructor(public options: unknown) {}
+  },
+}));
+vi.mock("ws", () => ({ default: class {} }));
+vi.mock("@/generated/prisma/client", () => ({
+  PrismaClient: class {
+    constructor(public options: unknown) {
+      m.prismaClientBuilt(options);
+    }
+  },
+}));
+
+const actions = await import("@/app/(app)/ops/backups/actions");
+const { PermissionError } = await import("@/lib/permissions");
+const { redactProblems } = await import("@/lib/drive/backup-admin");
+
+// Everything below that looks like a secret is invented for these tests.
+const MASTER = randomBytes(32);
+const MASTER_B64 = MASTER.toString("base64");
+const KEY_BODY = "FAKEPRIVATEKEYMATERIALABCDEFGHIJKLMNOP";
+const FAKE_SA = JSON.stringify({
+  client_email: "vp-backup@fake-project.iam.gserviceaccount.com",
+  private_key: `-----BEGIN PRIVATE KEY-----\n${KEY_BODY}\n-----END PRIVATE KEY-----\n`,
+});
+const SCRATCH_URL = "postgresql://scratch_user:SCRATCHPASSWORD123@ep-scratch-abc.us-east-2.aws.neon.tech/scratchdb";
+const LIVE_URL = "postgresql://live_user:LIVEPASSWORD456@ep-live-xyz.us-east-2.aws.neon.tech/livedb";
+const SECRETS = [MASTER_B64, KEY_BODY, "PRIVATE KEY", "SCRATCHPASSWORD123", "LIVEPASSWORD456", SCRATCH_URL, LIVE_URL];
+const DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
+
+const ENV_NAMES = [
+  "GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON",
+  "GOOGLE_DRIVE_BACKUP_FOLDER_ID",
+  "BACKUP_ENCRYPTION_KEY",
+  "BACKUP_SCRATCH_DATABASE_URL",
+  "DATABASE_URL",
+];
+const saved: Record<string, string | undefined> = {};
+
+function setEnv(values: Record<string, string | undefined>): void {
+  for (const [name, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+}
+
+/** Drive set up, the key set, a practice database that is not the live one. */
+function fullEnv(over: Record<string, string | undefined> = {}): void {
+  setEnv({
+    GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON: FAKE_SA,
+    GOOGLE_DRIVE_BACKUP_FOLDER_ID: "folder-main-123",
+    BACKUP_ENCRYPTION_KEY: MASTER_B64,
+    BACKUP_SCRATCH_DATABASE_URL: SCRATCH_URL,
+    DATABASE_URL: LIVE_URL,
+    ...over,
+  });
+}
+
+/** Asserts the value holds no secret, and no dash. Returns it so it reads inline. */
+function clean<T>(value: T): T {
+  const text = JSON.stringify(value);
+  for (const secret of SECRETS) expect(text).not.toContain(secret);
+  expect(text).not.toMatch(DASHES);
+  return value;
+}
+
+let fixture: Fixture;
+const prisma = { $disconnect: vi.fn() };
+let warn: ReturnType<typeof vi.spyOn>;
+
+beforeEach(async () => {
+  for (const name of ENV_NAMES) saved[name] = process.env[name];
+  for (const name of ENV_NAMES) delete process.env[name];
+  for (const fn of Object.values(m)) fn.mockReset();
+  m.requireAdmin.mockResolvedValue({ userId: "admin-1", isAdmin: true });
+  fixture = await buildRun({ runId: "2026-12-03", masterKey: MASTER });
+  m.createGoogleDriveStore.mockImplementation(() => fixture.store);
+  prisma.$disconnect.mockReset().mockResolvedValue(undefined);
+  m.createScratchClient.mockResolvedValue(prisma);
+  m.restoreSnapshot.mockResolvedValue({ restored: {}, mismatches: [], warnings: [] });
+  warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  for (const name of ENV_NAMES) {
+    if (saved[name] === undefined) delete process.env[name];
+    else process.env[name] = saved[name];
+  }
+  warn.mockRestore();
+});
+
+/** Nothing outside the permission check was used. */
+function expectNothingElseHappened(): void {
+  expect(m.createGoogleDriveStore).not.toHaveBeenCalled();
+  expect(m.createScratchClient).not.toHaveBeenCalled();
+  expect(m.restoreSnapshot).not.toHaveBeenCalled();
+  expect(m.advanceBackup).not.toHaveBeenCalled();
+  expect(m.after).not.toHaveBeenCalled();
+  expect(m.prismaTouched).not.toHaveBeenCalled();
+  expect(m.prismaClientBuilt).not.toHaveBeenCalled();
+}
+
+async function corruptAPart(): Promise<string> {
+  const file = fixture.manifest.tables.teamMembers.parts[0].file;
+  await changeFile(fixture.store, `${fixture.runPath}/tables/${file}`, (bytes) => flipByte(bytes, 5));
+  return file;
+}
+
+describe("every action needs an admin", () => {
+  const calls: [string, () => Promise<unknown>][] = [
+    ["runBackupNowAction", () => actions.runBackupNowAction()],
+    ["verifyBackupAction", () => actions.verifyBackupAction("2026-12-03")],
+    ["scratchRestoreAction", () => actions.scratchRestoreAction("2026-12-03")],
+  ];
+
+  it.each(calls)("%s rejects a non-admin and touches nothing else", async (_name, call) => {
+    fullEnv();
+    m.requireAdmin.mockRejectedValue(new PermissionError(403, "This action is for admins only."));
+    await expect(call()).rejects.toBeInstanceOf(PermissionError);
+    expect(m.requireAdmin).toHaveBeenCalledTimes(1);
+    expectNothingElseHappened();
+  });
+
+  it.each(calls)("%s rejects a signed-out caller and touches nothing else", async (_name, call) => {
+    fullEnv();
+    m.requireAdmin.mockRejectedValue(new PermissionError(401, "You need to be signed in."));
+    await expect(call()).rejects.toBeInstanceOf(PermissionError);
+    expectNothingElseHappened();
+  });
+
+  it.each(calls)("%s checks the admin before it does anything", async (_name, call) => {
+    fullEnv();
+    const order: string[] = [];
+    m.requireAdmin.mockImplementation(async () => {
+      order.push("requireAdmin");
+      return { userId: "admin-1", isAdmin: true };
+    });
+    m.createGoogleDriveStore.mockImplementation(() => {
+      order.push("store");
+      return fixture.store;
+    });
+    m.after.mockImplementation(() => order.push("after"));
+    await call();
+    expect(order[0]).toBe("requireAdmin");
+  });
+});
+
+describe("runBackupNowAction", () => {
+  it("says no, with a fixed sentence, when Drive is not set up", async () => {
+    const result = clean(await actions.runBackupNowAction());
+    expect(result).toEqual({ ok: false, message: expect.stringContaining("GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON") });
+    expectNothingElseHappened();
+  });
+
+  it("says no when only one of the two settings is set", async () => {
+    setEnv({ GOOGLE_DRIVE_BACKUP_FOLDER_ID: "folder-main-123" });
+    const result = clean(await actions.runBackupNowAction());
+    expect(result.ok).toBe(false);
+    expect(m.after).not.toHaveBeenCalled();
+    expect(m.advanceBackup).not.toHaveBeenCalled();
+  });
+
+  it("says no, without repeating the setting, when the settings are wrong", async () => {
+    fullEnv({ GOOGLE_DRIVE_BACKUP_FOLDER_ID: "https://drive.google.com/drive/folders/abc" });
+    const result = clean(await actions.runBackupNowAction());
+    expect(result.ok).toBe(false);
+    expect(result.message).not.toContain("drive.google.com");
+    expect(m.after).not.toHaveBeenCalled();
+  });
+
+  it("answers at once and schedules the backup through after()", async () => {
+    fullEnv();
+    const result = clean(await actions.runBackupNowAction());
+    expect(result).toEqual({ ok: true, message: expect.any(String) });
+    expect(m.after).toHaveBeenCalledTimes(1);
+    expect(m.advanceBackup).not.toHaveBeenCalled();
+
+    const callback = m.after.mock.calls[0][0] as () => Promise<void>;
+    m.advanceBackup.mockResolvedValue({ runId: "2026-12-03", status: "complete" });
+    await callback();
+    expect(m.advanceBackup).toHaveBeenCalledTimes(1);
+    expect(m.advanceBackup).toHaveBeenCalledWith({ chain: 0, verify: false });
+  });
+
+  it("swallows a failing backup inside after() and logs only the kind of error", async () => {
+    fullEnv();
+    await actions.runBackupNowAction();
+    const callback = m.after.mock.calls[0][0] as () => Promise<void>;
+    class DriveBlewUp extends Error {}
+    m.advanceBackup.mockRejectedValue(Object.assign(new DriveBlewUp(`failed at https://x/upload?upload_id=SECRETUPLOADID with key ${MASTER_B64}`), { name: "DriveBlewUp" }));
+    await expect(callback()).resolves.toBeUndefined();
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("DriveBlewUp");
+    expect(logged).not.toContain("SECRETUPLOADID");
+    expect(logged).not.toContain(MASTER_B64);
+  });
+});
+
+describe("verifyBackupAction", () => {
+  it("reports an intact run as ok and checked with the key", async () => {
+    fullEnv();
+    const result = clean(await actions.verifyBackupAction("2026-12-03"));
+    expect(result).toEqual({ ok: true, keyChecked: true, problems: [] });
+    expect(m.prismaTouched).not.toHaveBeenCalled();
+    expect(m.prismaClientBuilt).not.toHaveBeenCalled();
+    expect(m.createScratchClient).not.toHaveBeenCalled();
+  });
+
+  it("returns the problem list of a corrupted run, naming the file, and never touches the database", async () => {
+    fullEnv();
+    const file = await corruptAPart();
+    const result = clean(await actions.verifyBackupAction("2026-12-03"));
+    expect(result.ok).toBe(false);
+    expect(result.problems.length).toBeGreaterThan(0);
+    expect(result.problems.join(" ")).toContain(file);
+    expect(m.prismaTouched).not.toHaveBeenCalled();
+    expect(m.prismaClientBuilt).not.toHaveBeenCalled();
+    expect(m.createScratchClient).not.toHaveBeenCalled();
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("checks a monthly copy by its month", async () => {
+    fullEnv();
+    await buildRun({ store: fixture.store, runId: "2026-11-01", folder: "monthly", masterKey: MASTER });
+    expect(clean(await actions.verifyBackupAction("2026-11"))).toEqual({ ok: true, keyChecked: true, problems: [] });
+  });
+
+  it("checks by size and checksum only, and says so, when the key is not set", async () => {
+    fullEnv({ BACKUP_ENCRYPTION_KEY: undefined });
+    const result = clean(await actions.verifyBackupAction("2026-12-03"));
+    expect(result).toEqual({ ok: true, keyChecked: false, problems: [] });
+  });
+
+  it.each([["" as unknown], ["latest"], ["2026-13-01"], ["2026-02-30"], ["../../etc"], ["2026-12-03 "], ["2026-12-03/../2026-12-02"], [5], [null], [undefined], [{ toString: () => "2026-12-03" }]])(
+    "refuses the run id %j without reading Drive",
+    async (bad) => {
+      fullEnv();
+      const result = clean(await actions.verifyBackupAction(bad as string));
+      expect(result.ok).toBe(false);
+      expect(result.keyChecked).toBe(false);
+      expect(result.problems).toHaveLength(1);
+      expect(m.createGoogleDriveStore).not.toHaveBeenCalled();
+    }
+  );
+
+  it("says Drive is not set up, in a fixed sentence, without reading anything", async () => {
+    const result = clean(await actions.verifyBackupAction("2026-12-03"));
+    expect(result.ok).toBe(false);
+    expect(result.problems).toHaveLength(1);
+    expect(m.createGoogleDriveStore).not.toHaveBeenCalled();
+  });
+
+  it("says the key is wrong, without showing either key", async () => {
+    fullEnv({ BACKUP_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
+    const result = clean(await actions.verifyBackupAction("2026-12-03"));
+    expect(result.ok).toBe(false);
+    expect(result.problems.join(" ")).toContain("BACKUP_ENCRYPTION_KEY");
+  });
+
+  it("says the key is unusable, without showing it", async () => {
+    const bad = "not-a-key-but-quite-a-long-piece-of-text-indeed";
+    fullEnv({ BACKUP_ENCRYPTION_KEY: bad });
+    const result = await actions.verifyBackupAction("2026-12-03");
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(bad);
+  });
+
+  it("says there is no such backup in a fixed sentence", async () => {
+    fullEnv();
+    const result = clean(await actions.verifyBackupAction("2020-01-01"));
+    expect(result.ok).toBe(false);
+    expect(result.problems).toHaveLength(1);
+  });
+
+  it("says Drive could not be read, with none of the error, when Drive fails", async () => {
+    fullEnv();
+    fixture.store.failNth("list", 1, new Error("Drive broke at https://www.googleapis.com/upload/drive/v3/files?upload_id=SECRETUPLOADID1234567890"));
+    const result = clean(await actions.verifyBackupAction("2026-12-03"));
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("SECRETUPLOADID");
+    expect(JSON.stringify(result)).not.toContain("googleapis");
+  });
+
+  it("strips URLs, tokens and keys from a problem sentence that quotes Drive's own error", async () => {
+    fullEnv();
+    // The first download is the manifest; the second is a table part, which verifyRun turns into a problem sentence.
+    fixture.store.failNth(
+      "download",
+      2,
+      new Error(`Request to https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=SECRETUPLOADID1234567890 failed, token ya29.SECRETACCESSTOKENSECRETACCESSTOKEN, key ${MASTER_B64}`)
+    );
+    const result = clean(await actions.verifyBackupAction("2026-12-03"));
+    expect(result.ok).toBe(false);
+    expect(result.problems.length).toBeGreaterThan(0);
+    const text = JSON.stringify(result);
+    for (const leak of ["SECRETUPLOADID", "googleapis", "SECRETACCESSTOKEN", "https://"]) expect(text).not.toContain(leak);
+  });
+});
+
+describe("scratchRestoreAction refuses", () => {
+  const refused = async (runId = "2026-12-03") => {
+    const result = clean(await actions.scratchRestoreAction(runId));
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.any(String) });
+    expect(result.message.length).toBeGreaterThan(10);
+    // No Drive read, no database connection, nothing restored.
+    expect(m.createGoogleDriveStore).not.toHaveBeenCalled();
+    expect(m.createScratchClient).not.toHaveBeenCalled();
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+    expect(m.prismaClientBuilt).not.toHaveBeenCalled();
+    expect(m.prismaTouched).not.toHaveBeenCalled();
+    return result;
+  };
+
+  it("when the practice database is not set", async () => {
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: undefined });
+    expect((await refused()).message).toContain("BACKUP_SCRATCH_DATABASE_URL");
+  });
+
+  it("when it is only whitespace", async () => {
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: "  \n" });
+    await refused();
+  });
+
+  it("when it is the live database", async () => {
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: LIVE_URL });
+    await refused();
+  });
+
+  it("when it is the live database with a different password", async () => {
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: "postgresql://other_user:ANOTHERPASSWORD999@ep-live-xyz.us-east-2.aws.neon.tech/livedb?sslmode=require" });
+    const result = await refused();
+    expect(JSON.stringify(result)).not.toContain("ANOTHERPASSWORD999");
+  });
+
+  it("when it is the live database through the pooler address", async () => {
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: "postgresql://live_user:LIVEPASSWORD456@ep-live-xyz-pooler.us-east-2.aws.neon.tech/livedb" });
+    await refused();
+  });
+
+  it("when the live database address is not set, so nothing can be told apart", async () => {
+    fullEnv({ DATABASE_URL: undefined });
+    expect((await refused()).message).toContain("DATABASE_URL is not set");
+  });
+
+  it("when either address is not an address", async () => {
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: "this is not a url, password hunter2" });
+    const result = await refused();
+    expect(JSON.stringify(result)).not.toContain("hunter2");
+  });
+
+  it.each([[""], ["latest"], ["2026-13-01"], ["../x"], [7 as unknown as string], [null as unknown as string]])("a bad run id %j", async (bad) => {
+    fullEnv();
+    await refused(bad);
+  });
+});
+
+describe("scratchRestoreAction restores", () => {
+  it("into the practice database only after the backup checks out, and lets go of the connection", async () => {
+    fullEnv();
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result).toEqual({ ok: true, mismatches: [], message: expect.any(String) });
+    expect(m.createScratchClient).toHaveBeenCalledTimes(1);
+    expect(m.createScratchClient).toHaveBeenCalledWith(SCRATCH_URL);
+    expect(m.restoreSnapshot).toHaveBeenCalledTimes(1);
+    const [client, snapshot] = m.restoreSnapshot.mock.calls[0];
+    expect(client).toBe(prisma);
+    expect(Object.keys(snapshot.counts).sort()).toEqual(["clients", "teamMembers"]);
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
+    expect(m.prismaTouched).not.toHaveBeenCalled();
+  });
+
+  it("returns the tables that did not come back with the right number of rows", async () => {
+    fullEnv();
+    m.restoreSnapshot.mockResolvedValue({ restored: {}, mismatches: [["clients", 1, 0]], warnings: [] });
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result).toEqual({ ok: false, mismatches: [["clients", 1, 0]], message: expect.any(String) });
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not restore a damaged backup, and builds no database client", async () => {
+    fullEnv();
+    await corruptAPart();
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.any(String) });
+    expect(m.createScratchClient).not.toHaveBeenCalled();
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("does not restore a locked backup without the key", async () => {
+    fullEnv({ BACKUP_ENCRYPTION_KEY: undefined });
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result.ok).toBe(false);
+    expect(m.createScratchClient).not.toHaveBeenCalled();
+  });
+
+  it("answers with a fixed sentence, and lets go of the connection, when the database refuses", async () => {
+    fullEnv();
+    m.restoreSnapshot.mockRejectedValue(new Error(`insert failed for ${SCRATCH_URL} with password SCRATCHPASSWORD123`));
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.any(String) });
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the data may have been written when only the final count failed", async () => {
+    fullEnv();
+    m.restoreSnapshot.mockRejectedValue(new RestoreCountError(new Error(`secret ${SCRATCH_URL}`)));
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("count");
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers with a fixed sentence when the connection cannot be made", async () => {
+    fullEnv();
+    m.createScratchClient.mockRejectedValue(new Error(`cannot connect to ${SCRATCH_URL}`));
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.any(String) });
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("does not fail the answer when letting go of the connection fails", async () => {
+    fullEnv();
+    prisma.$disconnect.mockRejectedValue(new Error(`bye ${SCRATCH_URL}`));
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe("the practice database client", () => {
+  const real = async () => await vi.importActual<typeof import("@/lib/drive/scratch-client")>("@/lib/drive/scratch-client");
+
+  it("uses the Neon driver for a Neon address", async () => {
+    const { createScratchClient } = await real();
+    const client = (await createScratchClient(SCRATCH_URL)) as unknown as { options: { adapter: { kind: string } } };
+    expect(m.prismaClientBuilt).toHaveBeenCalledTimes(1);
+    expect(client.options.adapter.kind).toBe("neon");
+  });
+
+  it("uses the plain Postgres driver for any other address", async () => {
+    const { createScratchClient } = await real();
+    const client = (await createScratchClient("postgresql://u:p@localhost:5432/scratch")) as unknown as { options: { adapter: { kind: string } } };
+    expect(client.options.adapter.kind).toBe("pg");
+  });
+});
+
+describe("redactProblems", () => {
+  it("leaves an ordinary problem sentence as it is", () => {
+    const sentence = "teamMembers-0001.json.gz is 12 bytes but the manifest says 20: it was cut short or changed";
+    expect(redactProblems([sentence])).toEqual([sentence]);
+  });
+
+  it("drops any problem that holds a private key marker", () => {
+    expect(redactProblems(["-----BEGIN PRIVATE KEY----- MIIEvQIBADANBg", "fine one", "has a private key in it"])).toEqual(["fine one"]);
+  });
+
+  it("strips a URL, including an upload id", () => {
+    const out = redactProblems(["could not be read (PUT https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=ABC123 failed)"]);
+    expect(out).toHaveLength(1);
+    for (const leak of ["https", "googleapis", "upload_id", "ABC123"]) expect(out[0]).not.toContain(leak);
+    expect(out[0]).toContain("could not be read");
+  });
+
+  it("replaces a run of 24 or more token characters, whichever alphabet", () => {
+    const token40 = "abcDEF0123456789abcDEF0123456789abcDEF01";
+    const hex = "0123456789abcdef0123456789abcdef";
+    const urlSafe = "AAAA_BBBB-CCCC_DDDD-EEEE_FFFF-GGGG";
+    const out = redactProblems([`a ${token40} b`, `c ${hex} d`, `e ${urlSafe} f`, `g ${MASTER_B64} h`]);
+    expect(out).toEqual(["a [removed] b", "c [removed] d", "e [removed] f", "g [removed] h"]);
+  });
+
+  it("keeps a run of 23 characters", () => {
+    expect(redactProblems(["x abcdefghijklmnopqrstuvw y"])).toEqual(["x abcdefghijklmnopqrstuvw y"]);
+  });
+
+  it("caps a problem at 200 characters", () => {
+    const [out] = redactProblems(["word ".repeat(100)]);
+    expect(out.length).toBeLessThanOrEqual(200);
+    expect(out.startsWith("word word")).toBe(true);
+  });
+
+  it("caps the list at 20 entries and says how many more there were", () => {
+    const out = redactProblems(Array.from({ length: 25 }, (_, i) => `problem number ${i}`));
+    expect(out).toHaveLength(20);
+    expect(out[0]).toBe("problem number 0");
+    expect(out[18]).toBe("problem number 18");
+    expect(out[19]).toContain("6 more");
+  });
+
+  it("drops a problem that is nothing but a URL", () => {
+    expect(redactProblems(["https://example.com/secret?upload_id=abc", "real problem"])).toEqual(["real problem"]);
+  });
+});
+
+describe("no answer holds a secret", () => {
+  it("across every action and every way they can fail", async () => {
+    const answers: unknown[] = [];
+    const run = async () => {
+      answers.push(await actions.runBackupNowAction());
+      answers.push(await actions.verifyBackupAction("2026-12-03"));
+      answers.push(await actions.verifyBackupAction("nonsense"));
+      answers.push(await actions.scratchRestoreAction("2026-12-03"));
+      answers.push(await actions.scratchRestoreAction("nonsense"));
+    };
+
+    await run(); // nothing set
+    fullEnv();
+    await run(); // everything set
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: LIVE_URL });
+    await run(); // practice database is the live one
+    fullEnv({ BACKUP_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
+    await run(); // wrong key
+    fullEnv();
+    await corruptAPart();
+    await run(); // damaged backup
+    m.restoreSnapshot.mockRejectedValue(new Error(`${SCRATCH_URL} ${MASTER_B64} ${KEY_BODY}`));
+    fullEnv();
+    fixture = await buildRun({ runId: "2026-12-03", masterKey: MASTER });
+    await run(); // database refuses
+
+    expect(answers.length).toBe(30);
+    for (const answer of answers) clean(answer);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(MASTER_B64);
+  });
+});
