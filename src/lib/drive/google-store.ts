@@ -46,6 +46,8 @@ export type DriveRawRequest = {
   params?: Record<string, string | number | boolean>;
   headers?: Record<string, string>;
   body?: Buffer | string;
+  /** Give up on this request after this many milliseconds. A timeout counts as a retryable failure. */
+  timeoutMs?: number;
 };
 /** `data` is the parsed JSON body when there is one, else the text ("" for an empty body). */
 export type DriveRawResponse = { status: number; headers: Headers; data: unknown };
@@ -59,15 +61,23 @@ export type GoogleDriveStoreDeps = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-/** A raw (resumable upload) request that Drive answered with an error status. */
+/**
+ * Every way a raw (resumable upload) request can fail, and the ONLY error such a
+ * request ever throws. It carries a status (0 when Drive never answered), Drive's
+ * reason and a short error code, and nothing else: the library's own error holds
+ * the request's URL, which for a resumable upload is the session address, and
+ * whoever has that address can finish the upload. No cause, no config, no URL.
+ */
 class DriveHttpError extends Error {
   readonly status: number;
   readonly reason: string | undefined;
-  constructor(status: number, reason: string | undefined) {
-    super(`Google Drive answered HTTP ${status}${reason ? ` (${reason})` : ""}.`);
+  readonly code: string | undefined;
+  constructor(status: number, reason: string | undefined, code?: string) {
+    super(status > 0 ? `Google Drive answered HTTP ${status}${reason ? ` (${reason})` : ""}.` : `Google Drive could not be reached${code ? ` (${code})` : ""}.`);
     this.name = "DriveHttpError";
     this.status = status;
     this.reason = reason;
+    this.code = code;
   }
 }
 
@@ -92,9 +102,16 @@ const MAX_ATTEMPTS = 3;
 const BASE_DELAY_MS = 500;
 const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
 const RATE_LIMIT_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
+/** A request that ran out of time ("TimeoutError" from the library's own timeout, "ETIMEDOUT" from the socket). */
+const TIMEOUT_CODES = new Set(["TimeoutError", "ETIMEDOUT"]);
 
-/** Passed to every googleapis call: this file's retry is the only one. */
-const NO_LIBRARY_RETRY = { retry: false } as const;
+/** How long a request may take before it is given up on (and retried). */
+const API_TIMEOUT_MS = 30_000;
+/** A chunk (up to 8 MiB) and a streamed download carry far more than an API call, so they get longer. */
+const TRANSFER_TIMEOUT_MS = 120_000;
+
+/** Passed to every googleapis call: this file's retry is the only one, and no call may hang. */
+const API_OPTIONS = { retry: false, timeout: API_TIMEOUT_MS } as const;
 
 const CANNOT_REPLACE_HINT =
   "A file with this name is already in the destination with different content, and this role can add files but not trash them. Remove or rename the old file by hand, or give the service account the Content manager role.";
@@ -128,7 +145,7 @@ class GoogleDriveStore implements DriveStore {
       const drive = await this.api();
       const created = await drive.files.create(
         { requestBody: { name, mimeType: FOLDER_MIME, parents: [parentId] }, fields: "id", supportsAllDrives: true },
-        NO_LIBRARY_RETRY
+        API_OPTIONS
       );
       return created.data;
     });
@@ -151,7 +168,7 @@ class GoogleDriveStore implements DriveStore {
             supportsAllDrives: true,
             includeItemsFromAllDrives: true,
           },
-          NO_LIBRARY_RETRY
+          API_OPTIONS
         );
       });
       for (const file of page.data.files ?? []) entries.push(toEntry(file));
@@ -186,7 +203,7 @@ class GoogleDriveStore implements DriveStore {
   async openStream(fileId: string): Promise<Readable> {
     const response = await this.call(async () => {
       const drive = await this.api();
-      return drive.files.get({ fileId, alt: "media", supportsAllDrives: true }, { responseType: "stream", ...NO_LIBRARY_RETRY });
+      return drive.files.get({ fileId, alt: "media", supportsAllDrives: true }, { ...API_OPTIONS, responseType: "stream", timeout: TRANSFER_TIMEOUT_MS });
     });
     return response.data as unknown as Readable;
   }
@@ -194,7 +211,7 @@ class GoogleDriveStore implements DriveStore {
   async copy(fileId: string, folderId: string, name: string): Promise<DriveEntry> {
     const source = await this.call(async () => {
       const drive = await this.api();
-      return (await drive.files.get({ fileId, fields: ENTRY_FIELDS, supportsAllDrives: true }, NO_LIBRARY_RETRY)).data;
+      return (await drive.files.get({ fileId, fields: ENTRY_FIELDS, supportsAllDrives: true }, API_OPTIONS)).data;
     });
     const file = await this.call(async () => {
       // Looked up again on every attempt, so a copy whose answer was lost is found instead of repeated.
@@ -207,7 +224,7 @@ class GoogleDriveStore implements DriveStore {
       const drive = await this.api();
       const response = await drive.files.copy(
         { fileId, requestBody: { name, parents: [folderId], appProperties: source.appProperties ?? {} }, fields: ENTRY_FIELDS, supportsAllDrives: true },
-        NO_LIBRARY_RETRY
+        API_OPTIONS
       );
       return response.data;
     });
@@ -256,7 +273,7 @@ class GoogleDriveStore implements DriveStore {
             fields: ENTRY_FIELDS,
             supportsAllDrives: true,
           },
-          NO_LIBRARY_RETRY
+          API_OPTIONS
         );
         return response.data;
       }
@@ -267,7 +284,7 @@ class GoogleDriveStore implements DriveStore {
           fields: ENTRY_FIELDS,
           supportsAllDrives: true,
         },
-        NO_LIBRARY_RETRY
+        API_OPTIONS
       );
       return response.data;
     });
@@ -290,39 +307,50 @@ class GoogleDriveStore implements DriveStore {
     body: Buffer | Readable,
     opts?: { mimeType?: string; appProperties?: Record<string, string> }
   ): Promise<{ file: DriveFile; md5: string }> {
+    const size = Buffer.isBuffer(body) ? body.length : undefined;
     const session = await this.call(async () => {
       const existing = await this.findByName(folderId, name, false);
-      return this.openSession(existing, folderId, name, opts);
+      return this.openSession(existing, folderId, name, size, opts);
     });
 
     const hash = createHash("md5");
     const blocks = chunksOf(body)[Symbol.asyncIterator]();
     let file: DriveFile | null = null;
     let offset = 0;
-    let current = await blocks.next();
-    if (current.done) file = await this.sendChunk(session, name, Buffer.alloc(0), 0, 0);
-    while (!current.done) {
-      const block = current.value;
-      hash.update(block);
-      // Reading one block ahead is how the last chunk is known, and it is the only chunk that states the total.
-      const next = await blocks.next();
-      file = await this.sendChunk(session, name, block, offset, next.done ? offset + block.length : null);
-      offset += block.length;
-      current = next;
+    try {
+      let current = await blocks.next();
+      if (current.done) file = await this.sendChunk(session, name, Buffer.alloc(0), 0, 0);
+      while (!current.done) {
+        const block = current.value;
+        hash.update(block);
+        // Reading one block ahead is how the last chunk is known, and it is the only chunk that states the total.
+        const next = await blocks.next();
+        file = await this.sendChunk(session, name, block, offset, next.done ? offset + block.length : null);
+        offset += block.length;
+        current = next;
+      }
+    } catch (error) {
+      // Chunk failures get the same plain-English explanation as every other Drive call (a stream's own error passes through).
+      throw explainAccess(error);
     }
     if (!file) throw new Error(`Google Drive did not confirm the upload of "${name}".`);
     return { file, md5: hash.digest("hex") };
   }
 
-  /** Asks Drive for an upload address for this file (a new one, or an edit of `existing`). */
+  /** Asks Drive for an upload address for this file (a new one, or an edit of `existing`). `size` is the body's length when known. */
   private async openSession(
     existing: DriveFile | null,
     folderId: string,
     name: string,
+    size: number | undefined,
     opts?: { mimeType?: string; appProperties?: Record<string, string> }
   ): Promise<string> {
     const mimeType = opts?.mimeType;
-    const headers = { "Content-Type": "application/json; charset=UTF-8", "X-Upload-Content-Type": mimeType ?? "application/octet-stream" };
+    const headers = {
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": mimeType ?? "application/octet-stream",
+      ...(size !== undefined ? { "X-Upload-Content-Length": String(size) } : {}),
+    };
     const params = { uploadType: "resumable", supportsAllDrives: true, fields: ENTRY_FIELDS };
     const response = existing?.id
       ? await this.raw({
@@ -331,6 +359,7 @@ class GoogleDriveStore implements DriveStore {
           params,
           headers,
           body: JSON.stringify({ appProperties: replacementProperties(existing, opts?.appProperties), ...(mimeType ? { mimeType } : {}) }),
+          timeoutMs: API_TIMEOUT_MS,
         })
       : await this.raw({
           method: "POST",
@@ -338,6 +367,7 @@ class GoogleDriveStore implements DriveStore {
           params,
           headers,
           body: JSON.stringify({ name, parents: [folderId], ...(mimeType ? { mimeType } : {}), ...(opts?.appProperties ? { appProperties: opts.appProperties } : {}) }),
+          timeoutMs: API_TIMEOUT_MS,
         });
     const location = response.headers.get("location");
     if (!location) throw new Error("Google Drive did not give an upload address.");
@@ -356,12 +386,12 @@ class GoogleDriveStore implements DriveStore {
       let answer: DriveRawResponse;
       try {
         const range = block.length === 0 ? `bytes */${total}` : `bytes ${from}-${end - 1}/${total ?? "*"}`;
-        answer = await this.raw({ method: "PUT", url: session, headers: { "Content-Range": range }, body: block.subarray(from - offset) });
+        answer = await this.raw({ method: "PUT", url: session, headers: { "Content-Range": range }, body: block.subarray(from - offset), timeoutMs: TRANSFER_TIMEOUT_MS });
       } catch (error) {
         if (attempt >= MAX_ATTEMPTS - 1 || !isRetryable(error)) throw error;
         await this.sleep(BASE_DELAY_MS * 2 ** attempt);
         // Did Drive keep any of it (or all of it)? A failure here is not retried: the upload fails and the caller starts over.
-        answer = await this.raw({ method: "PUT", url: session, headers: { "Content-Range": `bytes */${total ?? "*"}` } });
+        answer = await this.raw({ method: "PUT", url: session, headers: { "Content-Range": `bytes */${total ?? "*"}` }, timeoutMs: API_TIMEOUT_MS });
       }
       if (answer.status === 200 || answer.status === 201) return answer.data as DriveFile;
 
@@ -380,14 +410,14 @@ class GoogleDriveStore implements DriveStore {
     const drive = await this.api();
     const response = await drive.files.get(
       { fileId: this.rootId, fields: "capabilities(canAddChildren,canTrashChildren)", supportsAllDrives: true },
-      NO_LIBRARY_RETRY
+      API_OPTIONS
     );
     return { canAdd: response.data.capabilities?.canAddChildren === true, canTrash: response.data.capabilities?.canTrashChildren === true };
   }
 
   private async trashFile(id: string): Promise<void> {
     const drive = await this.api();
-    await drive.files.update({ fileId: id, requestBody: { trashed: true }, fields: "id", supportsAllDrives: true }, NO_LIBRARY_RETRY);
+    await drive.files.update({ fileId: id, requestBody: { trashed: true }, fields: "id", supportsAllDrives: true }, API_OPTIONS);
   }
 
   /** The oldest live file (or folder) called exactly `name` in `parentId`, or null. */
@@ -402,7 +432,7 @@ class GoogleDriveStore implements DriveStore {
         supportsAllDrives: true,
         includeItemsFromAllDrives: true,
       },
-      NO_LIBRARY_RETRY
+      API_OPTIONS
     );
     return (response.data.files ?? []).find((file) => file.name === name) ?? null;
   }
@@ -429,27 +459,43 @@ class GoogleDriveStore implements DriveStore {
     return this.deps.drive ?? (await this.signedIn()).drive;
   }
 
-  /** One raw HTTP request. 4xx and 5xx become errors; 308 (resume incomplete) is an ordinary answer. */
+  /**
+   * The one place a raw HTTP request is made (session start, chunk, status question).
+   * 4xx and 5xx become errors; 308 (resume incomplete) is an ordinary answer. The
+   * ONLY error that leaves here is a fresh DriveHttpError holding a status, a
+   * reason and a code: the library's error is never passed on, because it carries
+   * the request URL (the upload session address) and request headers.
+   */
   private async raw(req: DriveRawRequest): Promise<DriveRawResponse> {
-    const response = this.deps.request ? await this.deps.request(req) : await this.signedInRequest(req);
-    if (response.status >= 400) throw new DriveHttpError(response.status, reasonOf({ response: { data: response.data } }));
+    const send = this.deps.request ?? (await this.signedInSender());
+    let response: DriveRawResponse;
+    try {
+      response = await send(req);
+    } catch (error) {
+      throw new DriveHttpError(statusOf(error) ?? 0, safeToken(reasonOf(error)), safeToken(codeOf(error)));
+    }
+    if (response.status >= 400) throw new DriveHttpError(response.status, safeToken(reasonOf({ response: { data: response.data } })));
     return response;
   }
 
-  private async signedInRequest(req: DriveRawRequest): Promise<DriveRawResponse> {
+  /** Raw HTTP over the service account's own client (set up first, so a setup problem shows as itself). */
+  private async signedInSender(): Promise<(req: DriveRawRequest) => Promise<DriveRawResponse>> {
     const { auth } = await this.signedIn();
-    const response = await auth.request<string>({
-      url: req.url,
-      method: req.method,
-      params: req.params,
-      headers: req.headers,
-      data: req.body,
-      responseType: "text",
-      // Status codes are read here, not thrown by the library: 308 is the normal answer to a chunk.
-      validateStatus: () => true,
-      retry: false,
-    });
-    return { status: response.status, headers: response.headers, data: parseJson(response.data) };
+    return async (req) => {
+      const response = await auth.request<string>({
+        url: req.url,
+        method: req.method,
+        params: req.params,
+        headers: req.headers,
+        data: req.body,
+        timeout: req.timeoutMs,
+        responseType: "text",
+        // Status codes are read here, not thrown by the library: 308 is the normal answer to a chunk.
+        validateStatus: () => true,
+        retry: false,
+      });
+      return { status: response.status, headers: response.headers, data: parseJson(response.data) };
+    };
   }
 
   // ---- retry, error translation, integrity ---------------------------------
@@ -480,7 +526,16 @@ class GoogleDriveStore implements DriveStore {
     }
   }
 
-  /** Compares the checksum Drive reports with the one of the bytes that were sent. A bad file is trashed if the role allows it. */
+  /**
+   * Compares the checksum Drive reports with the one of the bytes that were sent.
+   *
+   * On a mismatch the file is trashed even when this upload edited an EXISTING
+   * file in place: by then that file holds the bad bytes, so leaving it would
+   * leave a corrupt file under a good name (the previous version is gone). This is
+   * best effort and its failure is ignored: a Contributor cannot trash, so there
+   * the bad file stays until the caller's retry edits it again. Either way the
+   * caller gets the DriveIntegrityError, never a quiet success.
+   */
   private async verify(file: DriveFile, name: string, expectedMd5: string): Promise<void> {
     if (file.md5Checksum === expectedMd5) return;
     if (file.id) await this.trash(file.id).catch(() => undefined);
@@ -555,6 +610,7 @@ function toEntry(file: DriveFile): DriveEntry {
 
 type ErrorShape = {
   status?: unknown;
+  code?: unknown;
   reason?: unknown;
   response?: { status?: unknown; data?: { error?: { errors?: { reason?: unknown }[] } } };
   errors?: { reason?: unknown }[];
@@ -576,7 +632,21 @@ function reasonOf(error: unknown): string | undefined {
   return typeof reason === "string" ? reason : undefined;
 }
 
+/** The short error code of a failed call ("TimeoutError", "ECONNRESET"), if it has one. */
+function codeOf(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const code = (error as ErrorShape).code;
+  return typeof code === "string" ? code : undefined;
+}
+
+/** A value that is safe to keep in an error we throw: a short plain word, never a URL or anything with punctuation. */
+function safeToken(value: string | undefined): string | undefined {
+  return value !== undefined && /^[A-Za-z0-9_]{1,64}$/.test(value) ? value : undefined;
+}
+
 function isRetryable(error: unknown): boolean {
+  const code = codeOf(error);
+  if (code !== undefined && TIMEOUT_CODES.has(code)) return true;
   const status = statusOf(error);
   if (status === undefined) return false;
   if (RETRY_STATUSES.has(status)) return true;

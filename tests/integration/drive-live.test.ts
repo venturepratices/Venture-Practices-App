@@ -15,10 +15,26 @@ import { createGoogleDriveStore } from "@/lib/drive/google-store";
  * Point the test folder at a scratch folder, not the real vault: the test adds
  * one uniquely named subfolder, and removes it only when the account is allowed
  * to trash (a Contributor cannot, so its subfolder stays; delete it by hand).
+ *
+ * It writes about 10 MiB in total. The big stream is the point: about 9 MiB is
+ * two resumable chunks, so a real non-final chunk (`Content-Range: bytes a-b/*`)
+ * and Google's 308 answer to it are exercised, not just the final chunk.
  */
 const live = Boolean(process.env.GOOGLE_DRIVE_TEST_FOLDER_ID && process.env.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON);
 
 const md5Hex = (b: Buffer): string => createHash("md5").update(b).digest("hex");
+const sha256Hex = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+
+const MIB = 1024 * 1024;
+
+/** The bytes handed out in odd-sized pieces, as a real stream would. */
+function streamOf(bytes: Buffer, pieceSize: number): Readable {
+  return Readable.from(
+    (function* () {
+      for (let i = 0; i < bytes.length; i += pieceSize) yield bytes.subarray(i, i + pieceSize);
+    })()
+  );
+}
 
 describe.skipIf(!live)("Google Drive store, live", () => {
   it(
@@ -49,17 +65,27 @@ describe.skipIf(!live)("Google Drive store, live", () => {
         expect(replaced.id).toBe(written.id);
         expect((await store.download(replaced.id)).equals(replacement)).toBe(true);
 
-        // A stream goes through Google's resumable upload.
-        const streamed = randomBytes(300_000);
-        const viaStream = await store.upload(folderId, "streamed.bin", Readable.from([streamed.subarray(0, 100_000), streamed.subarray(100_000)]));
-        expect(viaStream.md5).toBe(md5Hex(streamed));
-        expect((await store.download(viaStream.id)).equals(streamed)).toBe(true);
+        // About 9 MiB through a stream: the resumable upload sends one full 8 MiB chunk (non-final, answered 308), then the rest.
+        const big = randomBytes(9 * MIB + 12_345);
+        const viaStream = await store.upload(folderId, "streamed.bin", streamOf(big, 1_000_003));
+        expect(viaStream.size).toBe(big.length);
+        expect(viaStream.md5).toBe(md5Hex(big));
+        expect(sha256Hex(await store.download(viaStream.id))).toBe(sha256Hex(big));
+
+        // The same name again, with 1 MiB, through the resumable path in place: the same file, new content, no second file.
+        const smaller = randomBytes(1 * MIB);
+        const edited = await store.upload(folderId, "streamed.bin", streamOf(smaller, 64 * 1024));
+        expect(edited.id).toBe(viaStream.id);
+        expect(sha256Hex(await store.download(edited.id))).toBe(sha256Hex(smaller));
+        const named = (await store.list(folderId)).filter((entry) => entry.name === "streamed.bin");
+        expect(named).toHaveLength(1);
+        expect(named[0]).toMatchObject({ id: viaStream.id, size: smaller.length, md5: md5Hex(smaller) });
 
         expect((await store.list(folderId)).map((entry) => entry.name).sort()).toEqual(["probe.bin", "streamed.bin"]);
       } finally {
         if (caps.canTrash) await store.trash(folderId);
       }
     },
-    120_000
+    300_000
   );
 });

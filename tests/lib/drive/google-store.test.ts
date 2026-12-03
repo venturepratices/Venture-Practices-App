@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -133,6 +136,23 @@ describe("GoogleDriveStore basics", () => {
 
     expect(fake.calls.length).toBeGreaterThan(10);
     for (const call of fake.calls) expect(call.options?.retry, call.method).toBe(false);
+  });
+
+  it("gives every googleapis call a 30 s timeout, and a streamed download 120 s since it carries the whole file", async () => {
+    const { fake, store } = setup();
+    const folder = await store.ensureFolder(store.rootId, "daily");
+    const created = await store.upload(folder, "a.txt", Buffer.from("one"));
+    await store.upload(folder, "a.txt", Buffer.from("two"));
+    await store.list(folder);
+    await readAll(await store.openStream(created.id));
+    await store.copy(created.id, store.rootId, "a-copy.txt");
+    await store.capabilities();
+    await store.trash(created.id);
+
+    expect(fake.calls.length).toBeGreaterThan(10);
+    for (const call of fake.calls) {
+      expect(call.options?.timeout, `${call.method} ${String(call.params.alt ?? "")}`).toBe(call.params.alt === "media" ? 120_000 : 30_000);
+    }
   });
 
   it("never calls files.delete, even when it trashes", async () => {
@@ -433,6 +453,22 @@ describe("GoogleDriveStore retry", () => {
     await expect(store.list(store.rootId)).rejects.toThrow("socket hang up");
     expect(fake.callsTo("files.list")).toHaveLength(1);
     expect(sleeps).toEqual([]);
+  });
+
+  it("does not retry a network error such as ECONNRESET either", async () => {
+    const { fake, store, sleeps } = setup();
+    fake.failNext("files.list", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+    await expect(store.list(store.rootId)).rejects.toThrow("ECONNRESET");
+    expect(fake.callsTo("files.list")).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it.each(["TimeoutError", "ETIMEDOUT"])("retries a call that timed out (%s)", async (code) => {
+    const { fake, store, sleeps } = setup();
+    fake.failNext("files.list", Object.assign(new Error("The operation timed out"), { code }));
+    await expect(store.list(store.rootId)).resolves.toEqual([]);
+    expect(fake.callsTo("files.list")).toHaveLength(2);
+    expect(sleeps).toEqual([500]);
   });
 
   it("reads the status and reason from older googleapis error shapes too", async () => {
@@ -1006,5 +1042,230 @@ describe("GoogleDriveStore with the real client library (mocked)", () => {
 
     expect(error).toBeInstanceOf(DriveAccessError);
     expect(String((error as Error).stack)).not.toContain(FAKE_KEY_BODY);
+  });
+
+  it("passes the request timeout on to the signed-in client: 30 s to start a session, 120 s per chunk", async () => {
+    const fake = makeFakeDrive({ rootId: ROOT_ID });
+    mocks.respond = async (options) => {
+      const answer = await fake.request({ method: options.method, url: options.url, params: options.params, headers: options.headers, body: options.data });
+      return { status: answer.status, headers: answer.headers, data: typeof answer.data === "string" ? answer.data : JSON.stringify(answer.data) };
+    };
+    const store = createGoogleDriveStore(makeConfig(), { drive: fake.drive, sleep: async () => undefined });
+    await store.upload(store.rootId, "a.bin", streamOf(payload(300_000)));
+    expect(mocks.authRequests.map((r) => r.timeout)).toEqual([30_000, 120_000]);
+  });
+
+  describe("the upload session address never leaves the store in an error", () => {
+    const SESSION = "https://fake-upload.example/session-1?upload_id=SECRET";
+    const MUST_NOT_APPEAR = ["SECRET", "upload_id", "fake-upload.example", "googleapis.com/upload", "ya29.FAKE-BEARER"];
+
+    /** What a failed gaxios call carries: the URL in the message, config, response config, request and cause, plus an auth header. */
+    function nasty(url: string, code: string = "ECONNRESET"): Error {
+      return Object.assign(new Error(`request to ${url} failed, reason: socket hang up`), {
+        code,
+        reason: url,
+        config: { url, method: "PUT", headers: { authorization: "Bearer ya29.FAKE-BEARER" } },
+        response: { config: { url } },
+        request: { url },
+        cause: new Error(`fetch failed for ${url}`),
+      });
+    }
+
+    /** Every place a caller or a logger could read text from an error. */
+    function everythingAbout(error: Error): string {
+      return [error.message, error.stack ?? "", JSON.stringify(error), inspect(error, { depth: 10, showHidden: true })].join("\n");
+    }
+
+    function expectClean(error: unknown): void {
+      expect(error).toBeInstanceOf(Error);
+      const text = everythingAbout(error as Error);
+      for (const secret of MUST_NOT_APPEAR) expect(text, secret).not.toContain(secret);
+      expect((error as { cause?: unknown }).cause).toBeUndefined();
+    }
+
+    const fail = (store: ReturnType<typeof createGoogleDriveStore>): Promise<unknown> =>
+      store.upload(store.rootId, "a.bin", streamOf(payload(300_000))).catch((e: unknown) => e);
+
+    /** Answers the session start like Drive, with an address that carries a secret, and lets `onChunk` decide what a PUT does. */
+    function answerLikeDrive(fake: ReturnType<typeof makeFakeDrive>, onPut: (options: Params) => Promise<unknown>) {
+      mocks.respond = async (options) => {
+        if (options.params?.uploadType === "resumable") {
+          const answer = await fake.request({ method: options.method, url: options.url, params: options.params, headers: options.headers, body: options.data });
+          return { status: answer.status, headers: new Headers({ location: SESSION }), data: "" };
+        }
+        return onPut(options);
+      };
+    }
+
+    it("when the session cannot be started", async () => {
+      const fake = makeFakeDrive({ rootId: ROOT_ID });
+      mocks.respond = async (options) => {
+        throw nasty(`${String(options.url)}?upload_id=SECRET`);
+      };
+      const error = await fail(createGoogleDriveStore(makeConfig(), { drive: fake.drive, sleep: async () => undefined }));
+      expectClean(error);
+      expect(error).toMatchObject({ status: 0, code: "ECONNRESET" });
+    });
+
+    it("when a chunk cannot be sent", async () => {
+      const fake = makeFakeDrive({ rootId: ROOT_ID });
+      answerLikeDrive(fake, async (options) => {
+        throw nasty(String(options.url));
+      });
+      const error = await fail(createGoogleDriveStore(makeConfig(), { drive: fake.drive, sleep: async () => undefined }));
+      expectClean(error);
+      expect(error).toMatchObject({ status: 0, code: "ECONNRESET" });
+    });
+
+    it("when Drive cannot be asked how much of a chunk it has", async () => {
+      const fake = makeFakeDrive({ rootId: ROOT_ID });
+      answerLikeDrive(fake, async (options) => {
+        const question = String((options.headers as Record<string, string>)["Content-Range"]).startsWith("bytes */");
+        // The chunk times out (worth retrying), then the question fails for good.
+        throw nasty(String(options.url), question ? "ECONNRESET" : "TimeoutError");
+      });
+      expectClean(await fail(createGoogleDriveStore(makeConfig(), { drive: fake.drive, sleep: async () => undefined })));
+    });
+
+    it("when the library puts the address in the error's code or reason", async () => {
+      const fake = makeFakeDrive({ rootId: ROOT_ID });
+      answerLikeDrive(fake, async (options) => {
+        throw nasty(String(options.url), SESSION);
+      });
+      const error = await fail(createGoogleDriveStore(makeConfig(), { drive: fake.drive, sleep: async () => undefined }));
+      expectClean(error);
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("when the raw request is injected rather than signed in", async () => {
+      const { store } = setup({
+        wrapRequest: (inner) => async (req) => {
+          if (req.method === "PUT") throw nasty(`${req.url}?upload_id=SECRET`);
+          return inner(req);
+        },
+      });
+      expectClean(await fail(store));
+    });
+
+    it("and nothing is logged on the way", async () => {
+      const spies = (["log", "info", "warn", "error", "debug"] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+      try {
+        const fake = makeFakeDrive({ rootId: ROOT_ID });
+        answerLikeDrive(fake, async (options) => {
+          throw nasty(String(options.url));
+        });
+        expectClean(await fail(createGoogleDriveStore(makeConfig(), { drive: fake.drive, sleep: async () => undefined })));
+        for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    });
+
+    it("and the store's source has no logging call at all", () => {
+      const source = readFileSync(fileURLToPath(new URL("../../../src/lib/drive/google-store.ts", import.meta.url)), "utf8");
+      expect(source).not.toMatch(/\bconsole\s*\./);
+      expect(source).not.toMatch(/process\.(stdout|stderr)/);
+    });
+  });
+});
+
+describe("GoogleDriveStore resumable details", () => {
+  it("states the file's size when the body is a Buffer, and leaves it out for a stream", async () => {
+    const { fake, store } = setup();
+    await store.upload(store.rootId, "buffer.bin", payload(6 * MiB));
+    await store.upload(store.rootId, "stream.bin", streamOf(payload(1000)));
+
+    const inits = fake.rawCalls.filter((c) => c.kind === "init").map((c) => c.request.headers);
+    expect(inits[0]?.["X-Upload-Content-Length"]).toBe(String(6 * MiB));
+    expect(inits[1]).not.toHaveProperty("X-Upload-Content-Length");
+  });
+
+  it("explains a quota or role refusal on a chunk as a DriveAccessError with the fix", async () => {
+    const { fake, store } = setup();
+    fake.failNextRaw("put", { status: 403, reason: "storageQuotaExceeded" });
+    const error = await store.upload(store.rootId, "a.bin", streamOf(payload(300_000))).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DriveAccessError);
+    expect((error as DriveAccessError).hint).toBe(sharedErrors.HINT_SHARED_DRIVE);
+  });
+
+  it("explains a refusal when Drive is asked how much of a chunk it has", async () => {
+    const { fake, store } = setup();
+    fake.failNextRaw("put", { status: 503 });
+    fake.failNextRaw("status", { status: 403, reason: "forbidden" });
+    const error = await store.upload(store.rootId, "a.bin", streamOf(payload(300_000))).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DriveAccessError);
+    expect((error as DriveAccessError).hint).toBe(sharedErrors.HINT_CONTRIBUTOR);
+  });
+
+  it("leaves a stream's own failure alone, not as an access error", async () => {
+    const { store } = setup();
+    const broken = new Readable({
+      read() {
+        this.destroy(new Error("source went away"));
+      },
+    });
+    const error = await store.upload(store.rootId, "a.bin", broken).catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(DriveAccessError);
+    expect((error as Error).message).toBe("source went away");
+  });
+
+  it("sends two full chunks and a partial third as /* ranges, with the total only on the last, however the stream is cut into pieces", async () => {
+    const { fake, store } = setup();
+    const bytes = payload(17 * MiB);
+
+    const entry = await store.upload(store.rootId, "pieces.bin", streamOf(bytes, 5 * MiB));
+
+    expect(putRanges(fake)).toEqual([`bytes 0-${8 * MiB - 1}/*`, `bytes ${8 * MiB}-${16 * MiB - 1}/*`, `bytes ${16 * MiB}-${17 * MiB - 1}/${17 * MiB}`]);
+    expect(entry.md5).toBe(md5Hex(bytes));
+  });
+});
+
+describe("GoogleDriveStore resumable timeouts", () => {
+  const timeout = (): Error => Object.assign(new Error("The operation was aborted due to timeout"), { code: "TimeoutError" });
+
+  it("allows 30 s to start a session and to ask what Drive has, and 120 s for each chunk", async () => {
+    const { fake, store } = setup();
+    fake.failNextRaw("put", { status: 503 });
+    await store.upload(store.rootId, "a.bin", streamOf(payload(300_000)));
+    expect(fake.rawCalls.map((c) => [c.kind, c.request.timeoutMs])).toEqual([
+      ["init", 30_000],
+      ["put", 120_000],
+      ["status", 30_000],
+      ["put", 120_000],
+    ]);
+  });
+
+  it("retries a session start that timed out", async () => {
+    let first = true;
+    const { fake, store, sleeps } = setup({
+      wrapRequest: (inner) => async (req) => {
+        if (req.params?.uploadType === "resumable" && first) {
+          first = false;
+          throw timeout();
+        }
+        return inner(req);
+      },
+    });
+    await store.upload(store.rootId, "a.bin", streamOf(payload(1000)));
+    expect(sleeps).toEqual([500]);
+    expect(fake.liveFiles()).toHaveLength(1);
+  });
+
+  it("retries a chunk that timed out by asking Drive what it has, then sending the rest", async () => {
+    let first = true;
+    const { fake, store, sleeps } = setup({
+      wrapRequest: (inner) => async (req) => {
+        if (req.method === "PUT" && req.headers?.["Content-Range"]?.startsWith("bytes 0-") && first) {
+          first = false;
+          throw timeout();
+        }
+        return inner(req);
+      },
+    });
+    const bytes = payload(300_000);
+    const entry = await store.upload(store.rootId, "a.bin", streamOf(bytes));
+    expect(sleeps).toEqual([500]);
+    expect(fake.rawCalls.map((c) => c.kind)).toEqual(["init", "status", "put"]);
+    expect(entry.md5).toBe(md5Hex(bytes));
   });
 });
