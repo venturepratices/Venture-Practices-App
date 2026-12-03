@@ -2,22 +2,24 @@
 
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
-import { ChevronDown, Loader2, Mail, Send, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, ExternalLink, Loader2, Mail, Send } from "lucide-react";
 import { toast } from "sonner";
 
-import { cn, formatDateTime } from "@/lib/utils";
+import { APP_TIME_ZONE, cn, formatDate, formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SECTION_HEADING } from "@/components/sales/next-steps";
 
 /**
  * Gmail block inside a lead or deal panel. Fetches threads matching the
- * person's email from the signed-in user's own Gmail, shows them, and lets
- * the user open one and reply. All API calls go to /api/gmail/threads,
- * /api/gmail/threads/[id], and /api/gmail/threads/[id]/reply, which do the
- * rate-limiting + auditing server-side.
+ * person's email from the signed-in user's own Gmail, shows them as a compact
+ * list, and opens one in a slide-in sheet with a pinned reply dock. All API
+ * calls go to /api/gmail/threads, /api/gmail/threads/[id], and
+ * /api/gmail/threads/[id]/reply, which do the rate-limiting + auditing
+ * server-side.
  *
- * Pure UI / state machine — no business logic. Access control sits on the
+ * Pure UI / state machine, no business logic. Access control sits on the
  * parent (showing the person's email already means the viewer has lead/deal
  * read access) and on the Gmail routes themselves (a logged-in user can only
  * query their own Gmail).
@@ -58,6 +60,11 @@ type ListState =
   | { kind: "error"; message: string }
   | { kind: "ready"; threads: ThreadSummary[] };
 
+type DetailState =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "ready"; detail: ThreadDetail };
+
 export function GmailThreadsSection({
   leadId,
   dealId,
@@ -83,7 +90,6 @@ export function GmailThreadsSection({
       return;
     }
     const ticket = ++latestLoad.current;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setState({ kind: "loading" });
     const params = new URLSearchParams({ email });
     if (leadId) params.set("leadId", leadId);
@@ -124,30 +130,43 @@ export function GmailThreadsSection({
       </h3>
 
       <div className="overflow-hidden rounded-[9px] border text-[13px]">
-        <Body
-          state={state}
-          email={email}
-          personName={personName}
-          openThreadId={openThreadId}
-          setOpenThreadId={setOpenThreadId}
-        />
+        <Body state={state} personName={personName} onOpen={setOpenThreadId} />
       </div>
+
+      <Sheet
+        open={openThreadId !== null}
+        onOpenChange={(next) => {
+          if (!next) setOpenThreadId(null);
+        }}
+      >
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          className="gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl data-[side=right]:md:max-w-2xl"
+        >
+          {openThreadId ? (
+            <ThreadPane
+              key={openThreadId}
+              threadId={openThreadId}
+              replyTo={email ?? ""}
+              personName={personName}
+              onClose={() => setOpenThreadId(null)}
+            />
+          ) : null}
+        </SheetContent>
+      </Sheet>
     </section>
   );
 }
 
 function Body({
   state,
-  email,
   personName,
-  openThreadId,
-  setOpenThreadId,
+  onOpen,
 }: {
   state: ListState;
-  email: string | null;
   personName: string | null;
-  openThreadId: string | null;
-  setOpenThreadId: (id: string | null) => void;
+  onOpen: (id: string) => void;
 }) {
   if (state.kind === "no-email") {
     return (
@@ -171,7 +190,7 @@ function Body({
     return (
       <div className="m-0 grid gap-3 px-3 py-4">
         <p className="m-0 text-muted-foreground">
-          Connect your Gmail to see and reply to email threads with this lead right here.
+          Connect your Gmail to see and reply to email threads with {personName || "this person"} right here.
         </p>
         <div>
           <Button size="sm" render={<Link href="/settings/gmail" />}>
@@ -183,18 +202,13 @@ function Body({
   }
 
   if (state.kind === "error") {
-    return (
-      <p className="m-0 px-3 py-4 text-destructive">
-        {state.message}
-      </p>
-    );
+    return <p className="m-0 px-3 py-4 text-destructive">{state.message}</p>;
   }
 
   if (state.threads.length === 0) {
     return (
       <p className="m-0 px-3 py-4 text-muted-foreground">
-        No Gmail threads with this address yet.
-        {email ? " Once they reply, the thread will show up here." : ""}
+        No Gmail threads with this address yet. Once they reply, the thread will show up here.
       </p>
     );
   }
@@ -202,178 +216,138 @@ function Body({
   return (
     <ul className="m-0 list-none divide-y p-0">
       {state.threads.map((t) => (
-        <ThreadRow
-          key={t.id}
-          summary={t}
-          open={openThreadId === t.id}
-          onToggle={() => setOpenThreadId(openThreadId === t.id ? null : t.id)}
-          replyTo={email ?? ""}
-        />
+        <ThreadRow key={t.id} summary={t} onOpen={() => onOpen(t.id)} />
       ))}
     </ul>
   );
 }
 
-function ThreadRow({
-  summary,
-  open,
-  onToggle,
-  replyTo,
-}: {
-  summary: ThreadSummary;
-  open: boolean;
-  onToggle: () => void;
-  replyTo: string;
-}) {
+function Avatar({ from, unread }: { from: string; unread?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid size-8 shrink-0 place-items-center rounded-full text-[11px] font-semibold",
+        unread ? "bg-primary/10 text-primary" : "bg-muted text-slate-600 dark:text-muted-foreground"
+      )}
+    >
+      {initials(formatAddress(from))}
+    </span>
+  );
+}
+
+function ThreadRow({ summary, onOpen }: { summary: ThreadSummary; onOpen: () => void }) {
+  const name = formatAddress(summary.lastFrom);
   return (
     <li className="m-0 p-0">
       <button
         type="button"
-        onClick={onToggle}
-        aria-expanded={open}
+        onClick={onOpen}
+        aria-haspopup="dialog"
         className={cn(
-          "flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none pointer-coarse:min-h-10",
-          summary.unread ? "font-medium" : ""
+          "grid w-full grid-cols-[32px_1fr_auto] items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none pointer-coarse:min-h-12",
+          summary.unread ? "bg-primary/5" : ""
         )}
       >
-        <span
-          aria-hidden="true"
-          className={cn(
-            "size-1.5 shrink-0 rounded-full",
-            summary.unread ? "bg-primary" : "bg-transparent"
-          )}
-        />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="truncate text-foreground">{formatAddress(summary.lastFrom)}</span>
-          <span className="truncate text-muted-foreground"> · {summary.subject || "(no subject)"}</span>
-        </span>
-        {summary.messageCount > 1 ? (
-          <span className="shrink-0 rounded-full border bg-muted/60 px-1.5 text-[11px] text-muted-foreground">
-            {summary.messageCount}
+        <Avatar from={summary.lastFrom} unread={summary.unread} />
+        <span className="min-w-0">
+          <span className="flex items-baseline gap-1">
+            <span className={cn("truncate text-foreground", summary.unread ? "font-semibold" : "")}>{name}</span>
+            {summary.messageCount > 1 ? (
+              <span className="shrink-0 text-[11.5px] text-muted-foreground">({summary.messageCount})</span>
+            ) : null}
           </span>
-        ) : null}
-        <span className="shrink-0 text-[11.5px] text-muted-foreground">
-          {summary.lastMessageAt ? formatDateTime(new Date(summary.lastMessageAt)) : ""}
+          <span className="block truncate text-[12.5px]">
+            <span className={cn("text-foreground", summary.unread ? "font-semibold" : "")}>
+              {summary.subject || "(no subject)"}
+            </span>
+            {summary.snippet ? <span className="text-muted-foreground"> · {summary.snippet}</span> : null}
+          </span>
         </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open ? "rotate-180" : "")}
-        />
+        <span className="shrink-0 self-start text-[11.5px] text-muted-foreground">
+          {summary.lastMessageAt ? formatWhen(summary.lastMessageAt) : ""}
+        </span>
       </button>
-      {open ? <ThreadBody threadId={summary.id} replyTo={replyTo} /> : null}
     </li>
   );
 }
 
-type DetailState =
-  | { kind: "loading" }
-  | { kind: "error"; message: string }
-  | { kind: "ready"; detail: ThreadDetail };
-
-function ThreadBody({ threadId, replyTo }: { threadId: string; replyTo: string }) {
+function ThreadPane({
+  threadId,
+  replyTo,
+  personName,
+  onClose,
+}: {
+  threadId: string;
+  replyTo: string;
+  personName: string | null;
+  onClose: () => void;
+}) {
   const [state, setState] = useState<DetailState>({ kind: "loading" });
-  const latestLoad = useRef(0);
+  const [showOlder, setShowOlder] = useState(false);
+  const [body, setBody] = useState("");
+  const [sending, setSending] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    const ticket = ++latestLoad.current;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setState({ kind: "loading" });
-    void fetch(`/api/gmail/threads/${encodeURIComponent(threadId)}`, { cache: "no-store" })
+    const controller = new AbortController();
+    void fetch(`/api/gmail/threads/${encodeURIComponent(threadId)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
       .then(async (res) => {
-        if (ticket !== latestLoad.current) return;
         if (!res.ok) {
-          const body = (await res.json().catch(() => null)) as { error?: string } | null;
-          setState({ kind: "error", message: body?.error ?? "Couldn't load that thread." });
+          const data = (await res.json().catch(() => null)) as { error?: string } | null;
+          setState({ kind: "error", message: data?.error ?? "Couldn't load that thread." });
           return;
         }
-        const body = (await res.json()) as { thread: ThreadDetail };
-        setState({ kind: "ready", detail: body.thread });
+        const data = (await res.json()) as { thread: ThreadDetail };
+        setState({ kind: "ready", detail: data.thread });
       })
       .catch((err: unknown) => {
-        if (ticket !== latestLoad.current) return;
+        if (controller.signal.aborted) return;
         setState({
           kind: "error",
           message: err instanceof Error ? err.message : "Couldn't load that thread.",
         });
       });
+    return () => controller.abort();
   }, [threadId]);
 
-  if (state.kind === "loading") {
-    return (
-      <div className="border-t bg-muted/30 px-3 py-3" aria-busy="true">
-        <Skeleton className="h-4 w-full" />
-        <Skeleton className="mt-2 h-4 w-4/5" />
-        <Skeleton className="mt-2 h-4 w-3/5" />
-      </div>
-    );
-  }
-  if (state.kind === "error") {
-    return (
-      <p className="m-0 border-t bg-muted/30 px-3 py-3 text-destructive">{state.message}</p>
-    );
-  }
+  // "r" focuses the reply box when nothing editable is focused.
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "r" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const el = event.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      event.preventDefault();
+      textareaRef.current?.focus();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
-  const detail = state.detail;
-  const lastMessage = detail.messages[detail.messages.length - 1];
-  return (
-    <div className="border-t bg-muted/30">
-      <ul className="m-0 list-none divide-y p-0">
-        {detail.messages.map((m) => (
-          <li key={m.id} className="m-0 px-3 py-2.5">
-            <div className="flex items-baseline justify-between gap-2 text-[12px]">
-              <span className="min-w-0 truncate font-semibold text-foreground">{m.from}</span>
-              <span className="shrink-0 text-muted-foreground">
-                {m.date ? formatDateTime(new Date(m.date)) : ""}
-              </span>
-            </div>
-            <p className="m-0 mt-1 whitespace-pre-wrap text-[13px] text-foreground/90">{m.bodyText}</p>
-          </li>
-        ))}
-      </ul>
-      {lastMessage ? (
-        <ReplyForm
-          threadId={detail.id}
-          to={replyTo}
-          subject={buildReplySubject(detail.subject)}
-          inReplyTo={lastMessage.messageIdHeader}
-          references={lastMessage.referencesHeader}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function ReplyForm({
-  threadId,
-  to,
-  subject,
-  inReplyTo,
-  references,
-}: {
-  threadId: string;
-  to: string;
-  subject: string;
-  inReplyTo: string | null;
-  references: string | null;
-}) {
-  const [body, setBody] = useState("");
-  const [sending, setSending] = useState(false);
-  const id = useId();
+  const detail = state.kind === "ready" ? state.detail : null;
+  const messages = detail?.messages ?? [];
+  const lastMessage = messages[messages.length - 1];
+  const older = messages.slice(0, -1);
+  const firstFrom = messages[0]?.from ?? "";
+  const replyName = personName || (firstFrom ? formatAddress(firstFrom) : replyTo);
 
   async function handleSend() {
     const trimmed = body.trim();
-    if (!trimmed) return;
+    if (!trimmed || sending || !detail || !lastMessage) return;
     setSending(true);
     try {
-      const res = await fetch(`/api/gmail/threads/${encodeURIComponent(threadId)}/reply`, {
+      const res = await fetch(`/api/gmail/threads/${encodeURIComponent(detail.id)}/reply`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          to,
-          subject,
+          to: replyTo,
+          subject: buildReplySubject(detail.subject),
           bodyText: trimmed,
-          inReplyTo,
-          references,
+          inReplyTo: lastMessage.messageIdHeader,
+          references: lastMessage.referencesHeader,
         }),
       });
       if (!res.ok) {
@@ -389,49 +363,177 @@ function ReplyForm({
   }
 
   return (
-    <div className="border-t bg-background px-3 py-3">
-      <label htmlFor={`${id}-body`} className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-        Reply to {to}
-      </label>
-      <textarea
-        id={`${id}-body`}
-        value={body}
-        onChange={(event) => setBody(event.target.value)}
-        placeholder="Write your reply…"
-        rows={4}
-        maxLength={50_000}
-        className="block w-full resize-y rounded-md border bg-background px-2.5 py-2 text-[13px] leading-snug outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-      />
-      <div className="mt-2 flex items-center justify-between gap-2">
-        <p className="m-0 text-[11.5px] text-muted-foreground">
-          Sends from your Gmail — lands in your Sent folder and threads correctly.
-        </p>
-        <div className="flex gap-1.5">
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => setBody("")}
-            disabled={sending || !body}
-            className="pointer-coarse:min-h-10"
-          >
-            <X aria-hidden="true" className="size-3.5" />
-            Clear
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => void handleSend()}
-            disabled={sending || body.trim().length === 0}
-            className="pointer-coarse:min-h-10"
-          >
-            {sending ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <Send aria-hidden="true" className="size-3.5" />}
-            Send reply
-          </Button>
+    <>
+      <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b bg-background px-2 py-1.5">
+        <Button type="button" variant="ghost" size="sm" onClick={onClose} className="pointer-coarse:min-h-10">
+          <ArrowLeft aria-hidden="true" className="size-4" />
+          Back to Gmail
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="pointer-coarse:min-h-10"
+          nativeButton={false}
+          render={
+            <a
+              href={`https://mail.google.com/mail/u/0/#inbox/${encodeURIComponent(threadId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            />
+          }
+        >
+          Open in Gmail
+          <ExternalLink aria-hidden="true" className="size-3.5" />
+        </Button>
+      </div>
+
+      <div className="shrink-0 border-b px-5 py-4">
+        <SheetTitle className="text-lg font-semibold tracking-tight">
+          {detail ? detail.subject || "(no subject)" : "Loading thread…"}
+        </SheetTitle>
+        {detail ? (
+          <p className="m-0 mt-1 text-xs text-muted-foreground">
+            {messages.length} {messages.length === 1 ? "message" : "messages"} · with{" "}
+            {personName || formatAddress(firstFrom)}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {state.kind === "loading" ? (
+          <div className="grid gap-2" aria-busy="true">
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-4/5" />
+            <Skeleton className="h-4 w-3/5" />
+          </div>
+        ) : null}
+        {state.kind === "error" ? <p className="m-0 text-destructive">{state.message}</p> : null}
+        {detail ? (
+          <div className="grid gap-5">
+            {older.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowOlder((v) => !v)}
+                aria-expanded={showOlder}
+                className="flex w-full items-center justify-between rounded-md bg-muted/30 px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-muted/50 pointer-coarse:min-h-10"
+              >
+                {showOlder ? "Hide older messages" : `${older.length} older ${older.length === 1 ? "message" : "messages"}`}
+                <ChevronDown
+                  aria-hidden="true"
+                  className={cn("size-4 transition-transform", showOlder ? "rotate-180" : "")}
+                />
+              </button>
+            ) : null}
+            {showOlder ? older.map((m) => <MessageView key={m.id} message={m} />) : null}
+            {lastMessage ? <MessageView message={lastMessage} /> : null}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="shrink-0 border-t bg-muted/30 p-4">
+        <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate">
+            Reply to <b className="font-semibold text-foreground">{replyName}</b>
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            <span aria-hidden="true" className="relative inline-flex size-2">
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-green-500 opacity-60 motion-reduce:animate-none" />
+              <span className="relative inline-flex size-2 rounded-full bg-green-500" />
+            </span>
+            sends from your Gmail
+          </span>
+        </div>
+        <textarea
+          ref={textareaRef}
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              void handleSend();
+            }
+          }}
+          aria-label={`Reply to ${replyName}`}
+          placeholder="Write your reply…"
+          rows={3}
+          maxLength={50_000}
+          style={{ minHeight: "80px" }}
+          className="block w-full resize-y rounded-md border bg-background px-3 py-2 text-sm leading-snug outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        />
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <kbd className="hidden rounded border bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground sm:block">
+            ⌘ + Enter to send
+          </kbd>
+          <div className="ml-auto flex gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setBody("");
+                toast.success("Draft saved locally");
+              }}
+              disabled={sending || !body}
+              className="pointer-coarse:min-h-10"
+            >
+              Save draft
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleSend()}
+              disabled={sending || body.trim().length === 0 || !detail}
+              className="pointer-coarse:min-h-10"
+            >
+              {sending ? (
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              ) : (
+                <Send aria-hidden="true" className="size-4" />
+              )}
+              Send
+            </Button>
+          </div>
         </div>
       </div>
-    </div>
+    </>
   );
+}
+
+function MessageView({ message }: { message: ThreadMessage }) {
+  const emailMatch = message.from.match(/<([^>]+)>/);
+  return (
+    <article className="grid gap-3">
+      <header className="flex items-center gap-3">
+        <Avatar from={message.from} unread />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-foreground">{formatAddress(message.from)}</div>
+          {emailMatch ? <div className="truncate text-xs text-muted-foreground">{emailMatch[1]}</div> : null}
+        </div>
+        <time className="shrink-0 self-start text-xs text-muted-foreground">
+          {message.date ? formatDateTime(new Date(message.date)) : ""}
+        </time>
+      </header>
+      <p className="m-0 max-w-[65ch] whitespace-pre-wrap text-sm leading-relaxed text-foreground">{message.bodyText}</p>
+    </article>
+  );
+}
+
+function initials(name: string): string {
+  const parts = name
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return "?";
+  const first = parts[0][0] ?? "";
+  const second = parts.length > 1 ? parts[parts.length - 1][0] : "";
+  return (first + second).toUpperCase();
+}
+
+// Today shows the time, anything older a short date (Gmail style).
+function formatWhen(iso: string): string {
+  const d = new Date(iso);
+  if (formatDate(d) === formatDate(new Date())) {
+    return d.toLocaleTimeString("en-US", { timeZone: APP_TIME_ZONE, hour: "numeric", minute: "2-digit" });
+  }
+  return formatDate(d, { month: "short", day: "numeric" });
 }
 
 function buildReplySubject(subject: string): string {

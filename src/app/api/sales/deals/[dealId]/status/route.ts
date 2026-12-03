@@ -1,9 +1,7 @@
-import { NextResponse } from "next/server";
-
 import { toErrorResponse } from "@/lib/permissions";
 import { requireSalesActor } from "@/lib/sales/actor";
 import { requestMeta } from "@/lib/sales/audit";
-import { failResponse, readJson } from "@/lib/sales/http";
+import { failResponse, readJson, respondOk } from "@/lib/sales/http";
 import { setDealStatus, statusSchema } from "@/lib/sales/stage-moves";
 
 type Context = { params: Promise<{ dealId: string }> };
@@ -19,7 +17,7 @@ export async function POST(request: Request, { params }: Context) {
 
     const result = await setDealStatus(actor, dealId, body.data, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json(result);
+    return respondOk(result);
   } catch (error) {
     return toErrorResponse(error);
   }

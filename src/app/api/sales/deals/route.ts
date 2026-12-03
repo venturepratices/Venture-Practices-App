@@ -6,7 +6,7 @@ import { requestMeta } from "@/lib/sales/audit";
 import { loadDealListPage } from "@/lib/sales/board";
 import { parseBoardQuery } from "@/lib/sales/board-query";
 import { createDeal, createDealSchema } from "@/lib/sales/deals";
-import { failResponse, readJson, searchParamsRecord } from "@/lib/sales/http";
+import { failResponse, readJson, respondOk, searchParamsRecord } from "@/lib/sales/http";
 
 /**
  * One page of the Deals list view, for "Show more": the same pipeline, scope
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
 
     const result = await createDeal(actor, body.data, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ deal: result.deal }, { status: 201 });
+    return respondOk({ deal: result.deal }, 201);
   } catch (error) {
     return toErrorResponse(error);
   }

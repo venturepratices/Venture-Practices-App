@@ -5,7 +5,7 @@ import { requireSalesActor } from "@/lib/sales/actor";
 import { requestMeta } from "@/lib/sales/audit";
 import { loadMergePreview, mergeBodySchema, mergeContacts } from "@/lib/sales/contact-merge";
 import { contactKindFromPath } from "@/lib/sales/contacts-query";
-import { fail, failResponse, readJson } from "@/lib/sales/http";
+import { fail, failResponse, readJson, respondOk } from "@/lib/sales/http";
 
 type Context = { params: Promise<{ kind: string; contactId: string }> };
 
@@ -49,7 +49,7 @@ export async function POST(request: Request, { params }: Context) {
 
     const result = await mergeContacts(actor, kind, contactId, body.data.dropId, requestMeta(request));
     if (!result.ok) return failResponse(result);
-    return NextResponse.json({ kept: result.kept });
+    return respondOk({ kept: result.kept });
   } catch (error) {
     return toErrorResponse(error);
   }

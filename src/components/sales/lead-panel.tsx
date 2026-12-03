@@ -25,6 +25,7 @@ import { ConvertDialog, type ConvertLead, type ConvertResult } from "@/component
 import { PanelCloseButton } from "@/components/sales/deal-panel-header";
 import { NoticeBar, PANEL_BODY } from "@/components/sales/deal-panel";
 import { GmailThreadsSection } from "@/components/sales/gmail-threads-section";
+import { HotHundredAddButton } from "@/components/sales/hot-100-add-button";
 import { LeadDetails } from "@/components/sales/lead-details";
 import { NextSteps } from "@/components/sales/next-steps";
 import { OwnerAvatar } from "@/components/sales/sales-pills";
@@ -484,11 +485,14 @@ function LeadPanelHeader({
         )}
 
         {canEdit ? (
-          <span className="ml-auto flex max-sm:ml-0 max-sm:w-full">
-            <Button size="sm" onClick={onConvert} className="max-sm:flex-1 pointer-coarse:min-h-10">
-              Convert to deal
-            </Button>
-          </span>
+          <>
+            {open ? <HotHundredAddButton leadId={lead.id} className="ml-auto max-sm:ml-0 max-sm:w-full" /> : null}
+            <span className={open ? "flex gap-1.5 max-sm:w-full" : "ml-auto flex gap-1.5 max-sm:ml-0 max-sm:w-full"}>
+              <Button size="sm" onClick={onConvert} className="max-sm:flex-1 pointer-coarse:min-h-10">
+                Convert to deal
+              </Button>
+            </span>
+          </>
         ) : null}
       </div>
 

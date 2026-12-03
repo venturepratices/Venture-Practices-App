@@ -179,6 +179,8 @@ model TeamMember {
   // email-lookup result — whichever set it first, it's the source of truth
   // for where this person's notifications get DMed.
   slackUserId             String?
+  // This person's HighLevel user id, for assigning synced contacts, opportunities and tasks. Set by an admin.
+  ghlUserId               String?
   // Self-service notification preferences (Slack master switch, per-category
   // mutes, ambient-digest toggle) — see src/lib/notification-preferences.ts
   // for the shape + parsing. Null means "use defaults," which is identical
@@ -341,6 +343,7 @@ model TeamMember {
   timelinePins                 SalesTimelinePin[]
   salesFiles                   SalesFile[]                    @relation("SalesFileUploader")
   botTokens                    BotToken[]                     @relation("BotTokenActingFor")
+  hotListEntries               HotListEntry[]                 @relation("HotListEntryUser")
 }
 
 /**
@@ -2050,6 +2053,8 @@ model SalesPerson {
   mergedIntoId   String?
   // Id of the person in Pipedrive, for the one-time import.
   pipedriveId    Int?               @unique
+  // HighLevel contact this person is synced to, stored after the first outbound touch.
+  ghlContactId   String?            @unique
   archivedAt     DateTime?
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
@@ -2097,6 +2102,7 @@ model SalesLead {
   files        SalesFile[]
   customValues SalesCustomFieldValue[]
   history      SalesHistoryEntry[]
+  hotEntries   HotListEntry[]
 
   @@index([status, createdAt])
   @@index([ownerId, status, createdAt])
@@ -2132,6 +2138,9 @@ model SalesDeal {
   expectedCloseDate DateTime?
   // Id of the deal in Pipedrive, for the one-time import.
   pipedriveId       Int?               @unique
+  // HighLevel opportunity this deal is synced to, and the contact it hangs under there.
+  ghlOpportunityId  String?            @unique
+  ghlContactId      String?
   archivedAt        DateTime?
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
@@ -2142,6 +2151,7 @@ model SalesDeal {
   files             SalesFile[]
   customValues      SalesCustomFieldValue[]
   history           SalesHistoryEntry[]
+  hotEntries        HotListEntry[]
 
   @@index([pipelineId, status, stageId])
   @@index([pipelineId, status, updatedAt])
@@ -2180,6 +2190,8 @@ model SalesActivity {
   // booking events). Unique so a repeat of the same booking can never make a
   // second meeting.
   ghlAppointmentId String? @unique
+  // HighLevel task this activity is synced to, so a done tick can update it.
+  ghlTaskId        String? @unique
 
   @@index([ownerId, doneAt, dueAt])
   @@index([doneAt, dueAt])
@@ -2204,6 +2216,8 @@ model SalesNote {
   pinned         Boolean            @default(false)
   // Id of the note in Pipedrive, for the one-time import.
   pipedriveId    Int?               @unique
+  // HighLevel contact note this note is synced to, so an edit can update it.
+  ghlNoteId      String?            @unique
   archivedAt     DateTime?
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
@@ -2491,7 +2505,38 @@ model SalesSettings {
   roundRobinMemberIds String[]            @default([])
   singleAssigneeId    String?
   rrCursor            Int                 @default(0)
+  // Hot 100: days of silence before an entry is suggested for dropping,
+  // who may see a rep's list ("only_me" | "team"), and the Monday Slack digest.
+  hotAutoDropDays     Int                 @default(30)
+  hotVisibility       String              @default("only_me")
+  hotMondayDigest     Boolean             @default(false)
   updatedAt           DateTime            @updatedAt
+}
+
+// A rep's personal Hot 100 list: up to 100 leads or deals they are working
+// hardest. Exactly one of leadId / dealId is set. Dropping is soft (droppedAt);
+// re-adding revives the same row. Prisma treats null as distinct in these
+// unique indexes, so one rep can hold many rows with a null leadId.
+model HotListEntry {
+  id              String     @id @default(cuid())
+  userId          String
+  user            TeamMember @relation("HotListEntryUser", fields: [userId], references: [id], onDelete: Restrict)
+  leadId          String?
+  lead            SalesLead? @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  dealId          String?
+  deal            SalesDeal? @relation(fields: [dealId], references: [id], onDelete: Restrict)
+  rank            Int
+  pinnedForWeekAt DateTime?
+  addedAt         DateTime   @default(now())
+  droppedAt       DateTime?
+  note            String?
+
+  @@unique([userId, leadId])
+  @@unique([userId, dealId])
+  @@index([userId, rank])
+  @@index([userId, droppedAt])
+  @@index([leadId])
+  @@index([dealId])
 }
 
 // ---------------------------------------------------------------------------
@@ -2544,4 +2589,47 @@ model SalesImportUserMap {
   memberId        String
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+}
+
+// One queued push of a Sales change to HighLevel. Written in the same
+// transaction as the change and its audit row (src/lib/sales/audit.ts), drained
+// by src/lib/ghl/. Kept forever as the sync history.
+model GhlSyncOutbox {
+  id             String    @id @default(cuid())
+  kind           String
+  entityType     String
+  entityId       String
+  auditLogId     String?   @unique
+  payload        Json
+  idempotencyKey String    @unique
+  // pending | in_flight | succeeded | failed | skipped
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  lastError      String?
+  lastAttemptAt  DateTime?
+  ghlRequest     Json?
+  ghlResponse    Json?
+  succeededAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([entityType, entityId, createdAt(sort: Desc)])
+  @@index([createdAt])
+}
+
+// The single settings row for the HighLevel sync: how our pipelines, stages,
+// lost reasons and custom fields map to HighLevel ids. Edited without a deploy.
+model GhlSyncConfig {
+  id             String    @id @default("singleton")
+  locationId     String?
+  pipelineMap    Json      @default("{}")
+  stageMap       Json      @default("{}")
+  lostReasonMap  Json      @default("{}")
+  customFieldMap Json      @default("{}")
+  tagForArchived String?   @default("sales-archived")
+  // Set by an admin to pause the drain without touching env vars.
+  pausedAt       DateTime?
+  updatedAt      DateTime  @updatedAt
 }

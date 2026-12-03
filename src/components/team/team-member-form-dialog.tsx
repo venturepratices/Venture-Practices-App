@@ -40,6 +40,7 @@ type EditDefaults = {
   defaultCaps: Record<Capability, boolean>;
   defaultClientIds: string[];
   defaultSlackUserId: string | null;
+  defaultGhlUserId: string | null;
 };
 
 type Props = (
@@ -103,6 +104,15 @@ export function TeamMemberFormDialog(props: Props) {
               <Input id="email" name="email" type="email" required defaultValue={isEdit ? props.defaultEmail : undefined} />
             </div>
             <SlackMemberIdField defaultValue={isEdit ? (props.defaultSlackUserId ?? undefined) : undefined} />
+            <div className="space-y-2">
+              <Label htmlFor="ghlUserId">HighLevel user ID (optional)</Label>
+              <Input
+                id="ghlUserId"
+                name="ghlUserId"
+                defaultValue={isEdit ? (props.defaultGhlUserId ?? undefined) : undefined}
+              />
+              <p className="text-xs text-muted-foreground">GHL user id for sync assignedTo (optional)</p>
+            </div>
             <div className="space-y-2">
               <Label htmlFor="password">{props.mode === "create" ? "Temporary password" : "Temporary password (reset)"}</Label>
               <div className="relative">

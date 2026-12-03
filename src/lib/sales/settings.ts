@@ -305,3 +305,76 @@ export async function updateStageRotting(
     return { ok: true as const, stages: input.stages.map(({ id, rottingDays: days }) => ({ id, rottingDays: days })) };
   });
 }
+
+// --- Hot 100 ---
+
+export const HOT_VISIBILITIES = ["only_me", "team"] as const;
+export type HotVisibility = (typeof HOT_VISIBILITIES)[number];
+
+/** The three Hot 100 choices the admin makes in Sales settings. */
+export type HotSettings = { hotAutoDropDays: number; hotVisibility: HotVisibility; hotMondayDigest: boolean };
+
+export const HOT_SETTINGS_DEFAULTS: HotSettings = { hotAutoDropDays: 30, hotVisibility: "only_me", hotMondayDigest: false };
+
+const HOT_SELECT = { hotAutoDropDays: true, hotVisibility: true, hotMondayDigest: true } as const;
+const HOT_DAYS_ERROR = "Use a whole number of days from 1 to 365.";
+
+type HotRow = { hotAutoDropDays: number; hotVisibility: string; hotMondayDigest: boolean };
+
+/** No row yet means the defaults; a stored value outside the two known ones reads as "only me". */
+function toHotSettings(row: HotRow | null): HotSettings {
+  if (!row) return HOT_SETTINGS_DEFAULTS;
+  return {
+    hotAutoDropDays: row.hotAutoDropDays,
+    hotVisibility: row.hotVisibility === "team" ? "team" : "only_me",
+    hotMondayDigest: row.hotMondayDigest,
+  };
+}
+
+/** The saved Hot 100 choices (or the defaults before anyone has saved). */
+export async function loadHotSettings(db: Pick<typeof prisma, "salesSettings"> = prisma): Promise<HotSettings> {
+  return toHotSettings(await db.salesSettings.findUnique({ where: { id: "singleton" }, select: HOT_SELECT }));
+}
+
+/** A save of the Hot 100 card: only what changed. Unknown keys are refused. */
+export const hotSettingsSchema = z
+  .strictObject(
+    {
+      hotAutoDropDays: z
+        .number({ error: HOT_DAYS_ERROR })
+        .int({ error: HOT_DAYS_ERROR })
+        .min(1, { error: HOT_DAYS_ERROR })
+        .max(365, { error: HOT_DAYS_ERROR })
+        .optional(),
+      hotVisibility: z.enum(HOT_VISIBILITIES, { error: "Pick who can see a Hot 100 list." }).optional(),
+      hotMondayDigest: z.boolean({ error: INVALID_INPUT }).optional(),
+    },
+    { error: INVALID_INPUT },
+  )
+  .refine((data) => Object.values(data).some((value) => value !== undefined), { error: "Nothing to change." });
+
+export type HotSettingsInput = z.infer<typeof hotSettingsSchema>;
+
+/** Saves the Hot 100 choices, with one history row when something really changed. */
+export async function updateHotSettings(
+  admin: SalesActor,
+  input: HotSettingsInput,
+  meta: SalesRequestMeta,
+): Promise<HotSettings> {
+  return prisma.$transaction(async (tx) => {
+    const before = toHotSettings(await tx.salesSettings.findUnique({ where: { id: "singleton" }, select: HOT_SELECT }));
+    const after = toHotSettings(
+      await tx.salesSettings.upsert({
+        where: { id: "singleton" },
+        create: { id: "singleton", roundRobinMemberIds: [], ...input },
+        update: input,
+        select: HOT_SELECT,
+      }),
+    );
+    const diff = auditDiff(before, after);
+    if (Object.keys(diff.after).length > 0) {
+      await recordSalesAudit(tx, admin, { entityType: "SalesSettings", entityId: "singleton", action: "updated", ...diff }, meta);
+    }
+    return after;
+  });
+}

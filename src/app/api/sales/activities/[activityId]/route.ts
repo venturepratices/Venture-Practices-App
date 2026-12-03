@@ -1,10 +1,8 @@
-import { NextResponse } from "next/server";
-
 import { toErrorResponse } from "@/lib/permissions";
 import { requireSalesActor } from "@/lib/sales/actor";
 import { activityDoneSchema, setActivityDone } from "@/lib/sales/activities";
 import { requestMeta } from "@/lib/sales/audit";
-import { failResponse, readJson } from "@/lib/sales/http";
+import { failResponse, readJson, respondOk } from "@/lib/sales/http";
 
 type Context = { params: Promise<{ activityId: string }> };
 
@@ -23,7 +21,7 @@ export async function PATCH(request: Request, { params }: Context) {
 
     const result = await setActivityDone(actor, activityId, body.data.done, requestMeta(request), new Date());
     if (!result.ok) return failResponse(result);
-    return NextResponse.json(result);
+    return respondOk(result);
   } catch (error) {
     return toErrorResponse(error);
   }
