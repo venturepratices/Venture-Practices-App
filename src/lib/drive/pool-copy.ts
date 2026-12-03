@@ -204,8 +204,9 @@ export async function hasLockedPoolFiles(store: DriveStore, root: DriveEntry[]):
  * settled: for a Blob store that cannot be listed this tick, those entries are kept (when
  * their pool file is still there and current), so a late listing failure never drops files
  * the run already copied from its index and refs. The store is still skipped (partial run).
+ * `finish` (the day's last tick): files not tried are skipped as "not copied yet" and the run is settled.
  */
-export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Timing, earlier: BlobIndexEntry[] = []) {
+export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Timing, earlier: BlobIndexEntry[] = [], finish = false) {
   const [listed, pool] = await Promise.all([listBlobs(blobs), listPool(ctx.store)]);
   const entries: BlobIndexEntry[] = [];
   const skipped: Skipped[] = [...listed.skipped];
@@ -232,29 +233,85 @@ export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Tim
     const place = placeInPool(item, chosen, pool, keyed);
     if (!place) skipped.push({ pathname: item.pathname, reason: "every pool name it could use holds another or a damaged copy, which is never overwritten" });
     else if (place.found) entries.push(indexEntry(item, place.name, place.found.id, place.found.appProperties));
-    else missing.push({ item, name: place.name });
+    else {
+      missing.push({ item, name: place.name });
+      // Reserve the name: another blob of this tick whose name collides (a/b and a__b with the same etag start) must pick another.
+      pool.files.set(`${item.store}/${place.name}`, RESERVED);
+    }
   }
 
   // Smallest first: a file too big to finish in time then comes last and cannot starve the rest.
   missing.sort((a, b) => a.item.size - b.item.size);
-  let next = 0;
+  const copyFrom = Date.now();
+  const { tried, results } = await copyMissing(ctx, blobs, pool, missing, timing);
   let copied = 0;
-  for (; next < missing.length && Date.now() - timing.start < timing.budgetMs; next++) {
-    const result = await copyWithRetry(ctx, blobs, pool, missing[next], timing);
+  results.forEach((result, i) => {
     if ("entry" in result) {
       entries.push(result.entry);
       copied += 1;
     } else {
-      skipped.push({ pathname: missing[next].item.pathname, reason: result.reason });
+      skipped.push({ pathname: missing[i].item.pathname, reason: result.reason });
     }
-  }
+  });
 
-  // Everything tried failed and time ran out: finish as partial now, or a chain of ticks would never end.
-  const gaveUp = next > 0 && copied === 0;
-  if (gaveUp) {
-    for (const { item } of missing.slice(next)) skipped.push({ pathname: item.pathname, reason: "not copied: every file tried before it failed, so the backup stopped" });
+  // The day's last tick: what was not tried is listed, and the run finalizes so its database is restorable.
+  if (finish) {
+    for (const { item } of missing.slice(tried)) skipped.push({ pathname: item.pathname, reason: "not copied yet" });
+    return { entries, skipped, remaining: missing.length - copied, finished: true };
   }
-  return { entries, skipped, remaining: missing.length - copied, finished: next >= missing.length || gaveUp };
+  // Everything tried failed and time ran out: finish as partial now, or a chain of ticks would never end. Not when the
+  // copy phase only began late in the tick: then a first failure says little, and the next tick tries again.
+  const gaveUp = tried > 0 && copied === 0 && copyFrom - timing.start < timing.budgetMs / 2;
+  if (gaveUp) {
+    for (const { item } of missing.slice(tried)) skipped.push({ pathname: item.pathname, reason: "not copied: every file tried before it failed, so the backup stopped" });
+  }
+  return { entries, skipped, remaining: missing.length - copied, finished: tried >= missing.length || gaveUp };
+}
+
+/** Stands in the pool listing for a name this tick will copy to: never current, so nothing else reuses or takes it. */
+const RESERVED: DriveEntry = { id: "", name: "", isFolder: false, size: null, md5: null, modifiedTime: "", appProperties: {} };
+
+/** Files copied at once. Each goes through /tmp, so the total held there is also capped (TEMP_BYTES_LIMIT). */
+const COPY_WORKERS = 2;
+/** Vercel's /tmp is 512 MB: two copies at once never hold more than this between them (one file alone may, up to MAX_BLOB_BYTES). */
+export const TEMP_BYTES_LIMIT = 300 * MB;
+
+/**
+ * Copies `missing` in order, up to COPY_WORKERS at a time, starting a new file only while
+ * the budget lasts and only when it fits beside the ones in flight. `results[i]` belongs to
+ * `missing[i]`; `tried` is how many were started (always a prefix). A Drive access error
+ * stops new starts, waits for the ones in flight, then is thrown.
+ */
+async function copyMissing(ctx: PoolCtx, blobs: BlobSource, pool: Pool, missing: Candidate[], timing: Timing) {
+  const results: ({ entry: BlobIndexEntry } | { reason: string })[] = [];
+  const running = new Set<Promise<void>>();
+  let inFlightBytes = 0;
+  let failure: unknown = null;
+  let tried = 0;
+  while (tried < missing.length && failure === null && Date.now() - timing.start < timing.budgetMs) {
+    const candidate = missing[tried];
+    if (running.size >= COPY_WORKERS || (running.size > 0 && inFlightBytes + candidate.item.size > TEMP_BYTES_LIMIT)) {
+      await Promise.race(running);
+      continue;
+    }
+    const index = tried++;
+    inFlightBytes += candidate.item.size;
+    const job: Promise<void> = copyWithRetry(ctx, blobs, pool, candidate, timing)
+      .then((result) => {
+        results[index] = result;
+      })
+      .catch((error: unknown) => {
+        failure ??= error;
+      })
+      .finally(() => {
+        inFlightBytes -= candidate.item.size;
+        running.delete(job);
+      });
+    running.add(job);
+  }
+  await Promise.all(running);
+  if (failure !== null) throw failure;
+  return { tried, results };
 }
 
 /** The Blob files. A store that cannot be listed becomes a skipped entry for that whole store instead of stopping the run. */

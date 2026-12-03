@@ -105,10 +105,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Opening sales-files/a.pdf takes longer than a 50 ms budget, so a tick copies it and stops (in progress) before the next file. */
+/**
+ * Pool files copy two at a time, so this adds sales-files/b.pdf beside the test's a.pdf: opening
+ * either takes longer than a 50 ms budget, so a tick copies those two (the smallest) and stops
+ * (in progress) before the test's longer zz.pdf.
+ */
+const COMPANION = "sales-files/b.pdf";
 function slowFirstCopy(blobs: FakeBlobSource) {
+  blobs.add(COMPANION, "copied on tick one, too");
   blobs.onOpen = async (item, content) => {
-    if (item.pathname === "sales-files/a.pdf") await new Promise((resolve) => setTimeout(resolve, 120));
+    if (item.pathname === "sales-files/a.pdf" || item.pathname === COMPANION) await new Promise((resolve) => setTimeout(resolve, 120));
     return Readable.from([content]);
   };
 }
@@ -478,19 +484,23 @@ describe("runBackupTick: resuming and failing", () => {
   });
 
   it("finishes as partial at once when the tick ran out of time and every file it tried failed", async () => {
+    // An injected clock: each failed read "takes" 300 ms of it, no real waiting, so the outcome does not depend on the machine.
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
     const blobs = new FakeBlobSource();
     for (const name of ["a", "b", "c"]) blobs.add(`sales-files/${name}.pdf`, `content ${name}`);
     blobs.onOpen = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      clock += 300;
       throw new Error("slow failure");
     };
     const { store, deps } = setup({ blobs });
 
-    const result = await runBackupTick(deps, { budgetMs: 500 });
+    const result = await runBackupTick(deps, { budgetMs: 500, graceMs: 100_000, startedAt: clock });
 
+    // Two files are tried at once, each fails twice (1,200 ms of clock); the budget is gone, so the third is never tried.
     expect(result.status).toBe("partial");
     expect(result.skipped.map((s) => s.pathname).sort()).toEqual(["sales-files/a.pdf", "sales-files/b.pdf", "sales-files/c.pdf"]);
-    expect(result.skipped.filter((s) => /not copied/.test(s.reason))).toHaveLength(2);
+    expect(result.skipped.filter((s) => /^not copied/.test(s.reason)).map((s) => s.pathname)).toEqual(["sales-files/c.pdf"]);
     expect(paths(store)).toContain(`daily/${RUN1}/manifest.json`);
     expect(manifestOf(store, RUN1).status).toBe("partial");
   });
@@ -774,6 +784,7 @@ describe("runBackupTick: Drive refusing the writes", () => {
     const blobs = new FakeBlobSource();
     blobs.add("sales-files/a.pdf", "alpha");
     blobs.add("sales-files/b.pdf", "bravo");
+    blobs.add("sales-files/c.pdf", "charlie, the longest one");
     const memory = new MemoryDriveStore();
     const thrown = new DriveAccessError("Google Drive would not store the file.", HINT_SHARED_DRIVE);
     const { deps } = setup({ store: memory, blobs });
@@ -781,8 +792,10 @@ describe("runBackupTick: Drive refusing the writes", () => {
 
     await expect(runBackupTick(deps)).rejects.toBe(thrown);
 
-    expect(blobs.opened.size).toBe(1);
-    expect([...blobs.opened.values()]).toEqual([1]);
+    // Two copies run at once, so both may have started; neither is tried a second time, and no new one starts.
+    expect(blobs.opened.size).toBeLessThanOrEqual(2);
+    expect(blobs.opened.has("sales-files/c.pdf")).toBe(false);
+    expect([...blobs.opened.values()].every((n) => n === 1)).toBe(true);
     expect(paths(memory)).not.toContain(`daily/${RUN1}/manifest.json`);
   });
 
@@ -1414,11 +1427,13 @@ describe("runBackupTick: a Blob store that cannot be listed", () => {
       expect(second.skipped.map((s) => s.pathname)).toEqual(skippedStores);
       const manifest = manifestOf(store, RUN1);
       expect(manifest.status).toBe("partial");
-      expect(manifest.blobs.count).toBe(1);
+      // Tick one copied a.pdf and the helper's companion b.pdf; zz.pdf was never reached.
+      expect(manifest.blobs.count).toBe(2);
       const entries = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN1}/blobs-index.json.gz`));
-      expect(entries).toHaveLength(1);
+      expect(entries.map((e) => e.pathname)).toEqual(["sales-files/a.pdf", COMPANION]);
       expect(entries[0]).toMatchObject({ pathname: "sales-files/a.pdf", driveFileName: poolFileName(a), sha256: sha256Hex("copied on tick one!") });
-      expect(JSON.parse(read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8"))).toEqual([`main/${poolFileName(a)}`]);
+      expect(JSON.parse(read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8"))).toContain(`main/${poolFileName(a)}`);
+      expect(JSON.parse(read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8"))).toHaveLength(2);
       expect((await verifyRun(store, RUN1, { masterKey: null, sampleBlobs: 10 })).problems).toEqual([]);
     }
   );
@@ -1446,7 +1461,7 @@ describe("runBackupTick: a Blob store that cannot be listed", () => {
     const dataKey = openVaultKey(masterKey, manifest.encryption as EncryptionInfo);
     const stored = read(store, `daily/${RUN1}/blobs-index.json.gz`);
     const entries = gunzipJson<BlobIndexEntry[]>(decryptBuffer(dataKey, stored, manifest.blobs.index!.crypt!, aadBlobIndex(RUN1)));
-    expect(entries.map((e) => e.pathname)).toEqual(["sales-files/a.pdf"]);
+    expect(entries.map((e) => e.pathname)).toEqual(["sales-files/a.pdf", COMPANION]);
     expect((await verifyRun(store, RUN1, { masterKey, sampleBlobs: 10 })).problems).toEqual([]);
   });
 
@@ -1464,8 +1479,11 @@ describe("runBackupTick: a Blob store that cannot be listed", () => {
     blobs.listError = new Error("blob outage");
     await runBackupTick(deps);
 
-    expect(manifestOf(store, RUN1).blobs.count).toBe(0);
-    expect(JSON.parse(read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8"))).toEqual([]);
+    // Only the companion b.pdf, whose copy is fine, comes back; a.pdf does not.
+    expect(manifestOf(store, RUN1).blobs.count).toBe(1);
+    const refs: string[] = JSON.parse(read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8"));
+    expect(refs).toHaveLength(1);
+    expect(refs).not.toContain(`main/${poolFileName(a)}`);
   });
 
   it("still throws when the DRIVE pool cannot be listed", async () => {
@@ -1857,7 +1875,7 @@ describe("runBackupTick: wave 2 hardening", () => {
       const result = await runBackupTick(deps);
 
       expect(result.status).toBe("partial");
-      expect(manifestOf(store, RUN1).blobs.count).toBe(1);
+      expect(manifestOf(store, RUN1).blobs.count).toBe(2); // a.pdf and the helper's companion, both from tick one
     });
 
     it("keyed, a newer readable copy that the lock cannot reach stops the tick", async () => {
@@ -1971,7 +1989,7 @@ describe("runBackupTick: wave 2 hardening", () => {
     blobs.onOpen = null;
     const second = await runBackupTick(deps);
     expect(second).toMatchObject({ status: "complete", skipped: [] });
-    expect(manifestOf(memory, RUN1).blobs.count).toBe(2);
+    expect(manifestOf(memory, RUN1).blobs.count).toBe(3); // a.pdf, the helper's companion b.pdf, and zz.pdf
   });
 });
 
@@ -2204,5 +2222,144 @@ describe("runBackupTick: the database half, fast and time-boxed", () => {
 
     expect(error).toBeInstanceOf(DatabaseHalfTooSlowError);
     expect(paths(memory)).not.toContain(`daily/${RUN1}/db-index.json`);
+  });
+});
+
+describe("runBackupTick: copying pool files two at a time", () => {
+  /** open() takes `delayMs` and records how many opens overlap. */
+  function overlapping(blobs: FakeBlobSource, delayMs: number) {
+    const seen = { now: 0, max: 0 };
+    blobs.onOpen = async (_item, content) => {
+      seen.now += 1;
+      seen.max = Math.max(seen.max, seen.now);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      seen.now -= 1;
+      return Readable.from([content]);
+    };
+    return seen;
+  }
+
+  it("copies two small files at once", async () => {
+    const blobs = new FakeBlobSource();
+    for (const name of ["a", "b", "c", "d"]) blobs.add(`sales-files/${name}.pdf`, `bytes of ${name}`);
+    const seen = overlapping(blobs, 40);
+    const { store, deps } = setup({ blobs });
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    expect(seen.max).toBe(2);
+    expect(manifestOf(store, RUN1).blobs.count).toBe(4);
+  });
+
+  it("never holds two files in /tmp at once when together they pass the temp-bytes limit", async () => {
+    const blobs = new FakeBlobSource();
+    // Declared sizes of 160 MB each (the bytes do not match, so each copy fails its size check: only the overlap matters here).
+    blobs.add("sales-files/big-1.mov", "x", { size: 160 * 1024 * 1024 });
+    blobs.add("sales-files/big-2.mov", "y", { size: 160 * 1024 * 1024 });
+    const seen = overlapping(blobs, 40);
+    const { deps } = setup({ blobs });
+
+    await runBackupTick(deps);
+
+    expect(seen.max).toBe(1);
+  });
+
+  it("a copy phase that began late does not give the run up when its first files fail (M1)", async () => {
+    const blobs = new FakeBlobSource();
+    for (const name of ["a", "b", "c"]) blobs.add(`sales-files/${name}.pdf`, `bytes of ${name}`);
+    blobs.onOpen = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      throw new Error("blob read failed");
+    };
+    const { deps } = setup({ blobs });
+    expect((await runBackupTick(deps, { budgetMs: 0 })).status).toBe("in-progress"); // the database half first
+
+    const result = await runBackupTick(deps, { budgetMs: 40_000, startedAt: Date.now() - 39_900 });
+
+    expect(result.status).toBe("in-progress");
+    expect(result.remaining).toBe(3);
+  });
+
+  it("an early copy phase whose every tried file fails still gives up and finishes partial", async () => {
+    const blobs = new FakeBlobSource();
+    for (const name of ["a", "b", "c"]) blobs.add(`sales-files/${name}.pdf`, `bytes of ${name}`);
+    blobs.onOpen = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      throw new Error("blob read failed");
+    };
+    const { deps } = setup({ blobs });
+
+    const result = await runBackupTick(deps, { budgetMs: 100 });
+
+    expect(result.status).toBe("partial");
+  });
+
+  it("two plaintext blobs whose pool names collide in one tick get different names (M5)", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.add("a/b.pdf", "first file", { etag: '"abcdef12-one"' });
+    blobs.add("a__b.pdf", "second file", { etag: '"abcdef12-two"' });
+    const { store, deps } = setup({ blobs });
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    const entries = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN1}/blobs-index.json.gz`));
+    expect(new Set(entries.map((e) => e.driveFileName)).size).toBe(2);
+    for (const entry of entries) {
+      expect(sha256Hex(read(store, `blobs/main/${entry.driveFileName}`))).toBe(entry.sha256);
+    }
+    expect((await verifyRun(store, RUN1, { masterKey: null, sampleBlobs: 10 })).problems).toEqual([]);
+  });
+});
+
+describe("runBackupTick: finish (the day's last tick)", () => {
+  function threeFiles() {
+    const blobs = new FakeBlobSource();
+    for (const name of ["a", "b", "c"]) blobs.add(`clients/acme/${name}.pdf`, `bytes of ${name}`);
+    return blobs;
+  }
+
+  it("lists every file it could not copy as \"not copied yet\" and finalizes a partial, restorable run", async () => {
+    const { store, deps } = setup({ blobs: threeFiles() });
+    expect((await runBackupTick(deps, { budgetMs: 0 })).status).toBe("in-progress");
+
+    const result = await runBackupTick(deps, { budgetMs: 0, finish: true });
+
+    expect(result.status).toBe("partial");
+    expect(result.skipped.map((s) => [s.pathname, s.reason])).toEqual(["a", "b", "c"].map((n) => [`clients/acme/${n}.pdf`, "not copied yet"]));
+    const manifest = manifestOf(store, RUN1);
+    expect(manifest.status).toBe("partial");
+    expect(manifest.blobs.count).toBe(0);
+    expect((await verifyRun(store, RUN1, { masterKey: null })).problems).toEqual([]);
+    // Tomorrow's run reuses nothing it did not copy, and copies them then.
+  });
+
+  it("keeps what this tick did copy, and hides the names of the rest when keyed", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = threeFiles();
+    const { store, deps } = setup({ blobs, masterKey, tables: { teamMembers: rows(1, "member") } });
+    expect((await runBackupTick(deps, { budgetMs: 0 })).status).toBe("in-progress");
+    // Two copy at once and take longer than the budget, so the third is never tried.
+    blobs.onOpen = async (_item, content) => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return Readable.from([content]);
+    };
+
+    const result = await runBackupTick(deps, { budgetMs: 50, finish: true });
+
+    expect(result.status).toBe("partial");
+    const manifest = manifestOf(store, RUN1);
+    expect(manifest.blobs.count).toBe(2);
+    expect(manifest.blobs.skipped).toEqual([{ pathname: expect.stringMatching(/^hidden:[0-9a-f]{16}$/), reason: "not copied yet" }]);
+    expect(read(store, `daily/${RUN1}/manifest.json`).toString("utf8")).not.toContain("acme");
+    expect((await verifyRun(store, RUN1, { masterKey, sampleBlobs: 10 })).problems).toEqual([]);
+  });
+
+  it("without finish, the same tick stays in progress as before", async () => {
+    const { deps } = setup({ blobs: threeFiles() });
+    expect((await runBackupTick(deps, { budgetMs: 0 })).status).toBe("in-progress");
+    const result = await runBackupTick(deps, { budgetMs: 0 });
+    expect(result).toMatchObject({ status: "in-progress", remaining: 3, skipped: [] });
   });
 });

@@ -155,7 +155,7 @@ export async function runBackupTick(deps: BackupTickDeps, opts: BackupTickOption
   // (3) The files, until the time budget is spent. What earlier ticks settled is kept for a store that cannot be listed now.
   const progress = await readProgress(store, runFolder, runId, dataKey);
   if (progress.mustLock && dataKey) await lockForeignProgress(ctx, dataKey);
-  const files = await copyBlobFiles(ctx, deps.blobs, timing, progress.entries);
+  const files = await copyBlobFiles(ctx, deps.blobs, timing, progress.entries, opts.finish === true);
   if (!files.finished) {
     if (files.entries.length > 0) await writeProgress(ctx, files.entries);
     return { runId, status: "in-progress", uploaded: ctx.uploaded, remaining: files.remaining, skipped: files.skipped, encrypted };
