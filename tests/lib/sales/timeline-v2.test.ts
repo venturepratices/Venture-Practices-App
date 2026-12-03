@@ -94,6 +94,13 @@ describe("loadTimelineV2", () => {
     expect(page!.team).toBeNull();
   });
 
+  it("next-up query for a lead excludes activities already moved to a deal", async () => {
+    const findMany = vi.fn(async () => []);
+    const db = { ...(fakeDb() as object), salesActivity: { findMany } } as never;
+    await loadTimelineV2(actor, { kind: "lead", id: "L1" }, null, db);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ leadId: "L1", dealId: null }) }));
+  });
+
   it("groups auto rows under role auto in the team row", async () => {
     const auto = { id: null, name: "Webhook", role: "auto" as const };
     seed({ auditEvents: [ev("a", 1, { actor: auto }), ev("b", 2, { actor: auto })] });
@@ -130,6 +137,10 @@ describe("buildNextUp", () => {
   it("picks the earliest open activity by dueAt", () => {
     const next = buildNextUp([], [act("b", "TASK", 48), act("a", "CALL", 5, "Call Bob")], NOW);
     expect(next).toMatchObject({ kind: "call", title: "Call Bob", whenLabel: "In 5 hours", subtitle: "", actionLink: null });
+  });
+
+  it("says Due now for an activity due within the next hour", () => {
+    expect(buildNextUp([], [act("a", "TASK", 0.5)], NOW)!.whenLabel).toBe("Due now");
   });
 
   it("returns null when there are no open activities", () => {

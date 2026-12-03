@@ -96,7 +96,7 @@ export function buildNextUp(_events: TimelineEventV2[], openActivities: PanelAct
   const due = new Date(next.dueAt);
   const diff = due.getTime() - now.getTime();
   let whenLabel: string;
-  if (Math.abs(diff) < HOUR && diff <= 0) whenLabel = "Due now";
+  if (Math.abs(diff) < HOUR) whenLabel = "Due now";
   else if (diff < 0) whenLabel = `Overdue by ${shortDuration(-diff)}`;
   else if (diff < 30 * DAY) whenLabel = `In ${shortDuration(diff)}`;
   else whenLabel = formatDate(due, { month: "long", day: "numeric" });
@@ -147,7 +147,8 @@ async function resolveTarget(db: TimelineDb, actor: SalesActor, target: Timeline
 
 async function loadOpenActivities(db: TimelineDb, target: TimelineV2Target): Promise<PanelActivity[]> {
   const rows = await db.salesActivity.findMany({
-    where: { ...(target.kind === "lead" ? { leadId: target.id } : { dealId: target.id }), doneAt: null, archivedAt: null },
+    // dealId: null on the lead branch: an activity moved to the deal on convert belongs to the deal now.
+    where: { ...(target.kind === "lead" ? { leadId: target.id, dealId: null } : { dealId: target.id }), doneAt: null, archivedAt: null },
     orderBy: [{ dueAt: "asc" }, { id: "asc" }],
     take: NEXT_UP_ACTIVITIES_MAX,
     select: { id: true, type: true, subject: true, dueAt: true, hasTime: true },
