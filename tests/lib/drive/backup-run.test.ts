@@ -228,7 +228,7 @@ describe("runBackupTick: a complete plaintext run", () => {
 
     const [file] = await poolEntries(store, "main");
     expect(file.name).toBe(poolFileName(pdf));
-    expect(file.appProperties).toEqual({ sha256: sha256Hex("alpha bytes"), etag: pdf.etag });
+    expect(file.appProperties).toEqual({ sha256: sha256Hex("alpha bytes"), etag: pdf.etag, md5: file.md5 });
   });
 
   it("uploads README-HOW-TO-READ-THIS-BACKUP.txt once, in plain English, pointing at the runbook", async () => {
@@ -598,6 +598,34 @@ describe("runBackupTick: resuming and failing", () => {
     expect(read(store, `blobs/main/${entry.driveFileName}`).toString("utf8")).toBe("the real bytes");
   });
 
+  it.each([
+    ["plaintext", null],
+    ["locked", randomBytes(32)],
+  ])("does not trust a %s pool file whose stored checksum is not the one recorded when it was copied (same size)", async (_label, masterKey) => {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "the real bytes");
+    const { store, deps, clock } = setup({ blobs, masterKey });
+    await runBackupTick(deps);
+    const folder = await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main");
+    const [before] = await poolEntries(store, "main");
+    expect(before.appProperties.md5).toBe(before.md5);
+    // Same size, same properties, different bytes: what a flipped byte on the way in looks like.
+    const flipped = Buffer.from(read(store, `blobs/main/${before.name}`));
+    flipped[0] ^= 0xff;
+    await store.upload(folder, before.name, flipped, { appProperties: before.appProperties });
+
+    clock.now = DAY2;
+    await runBackupTick(deps);
+
+    expect(blobs.opened.get("sales-files/a.pdf")).toBe(2);
+    const day2 = gunzipJson<BlobIndexEntry[]>(
+      masterKey ? decryptBuffer(openVaultKey(masterKey, manifestOf(store, RUN2).encryption as EncryptionInfo), read(store, `daily/${RUN2}/blobs-index.json.gz`), manifestOf(store, RUN2).blobs.index!.crypt!, aadBlobIndex(RUN2)) : read(store, `daily/${RUN2}/blobs-index.json.gz`)
+    );
+    expect(day2[0].driveFileName).not.toBe(before.name);
+    expect(read(store, `blobs/main/${before.name}`).equals(flipped)).toBe(true);
+    expect((await verifyRun(store, RUN2, { masterKey, sampleBlobs: 10 })).problems).toEqual([]);
+  });
+
   it("skips the file (partial run) rather than overwrite when every name it may use holds a damaged copy", async () => {
     const blobs = new FakeBlobSource();
     const item = blobs.add("sales-files/a.pdf", "the real bytes", { etag: '"abcdef12-first"' });
@@ -829,7 +857,8 @@ describe("runBackupTick: encryption", () => {
     const dataKey = openVaultKey(masterKey, manifestOf(store, RUN1).encryption as EncryptionInfo);
     expect(file.name).toBe(poolStoredName(pdf, dataKey));
     expect(file.name.endsWith(".enc")).toBe(true);
-    expect(Object.keys(file.appProperties).sort()).toEqual(["etag", "nonce", "sha256", "tag"]);
+    expect(Object.keys(file.appProperties).sort()).toEqual(["etag", "md5", "nonce", "sha256", "tag"]);
+    expect(file.appProperties.md5).toBe(file.md5);
     expect(file.appProperties.sha256).toBe(sha256Hex("payload bytes"));
     expect(file.appProperties.etag).toBe(pdf.etag);
     for (const [key, value] of Object.entries(file.appProperties)) expect(Buffer.byteLength(key) + Buffer.byteLength(value)).toBeLessThan(124);

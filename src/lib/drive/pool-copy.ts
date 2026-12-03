@@ -72,11 +72,17 @@ function placeInPool(item: BlobItem, chosen: string, pool: Pool, keyed: boolean)
   return null;
 }
 
-/** Present: same size, same etag (or its hash), a plaintext hash on record, and locked exactly when this run is. */
+/**
+ * Present: same size, same etag (or its hash), a plaintext hash on record, locked exactly
+ * when this run is, and holding the bytes that were sent: the md5 recorded at copy time
+ * equals the md5 Drive reports now (a store that reports none is judged by size alone).
+ * A copy that failed its checksum check therefore never counts as present.
+ */
 function isCurrent(found: DriveEntry, item: BlobItem, keyed: boolean): boolean {
   const props = found.appProperties;
   const locked = Boolean(props.nonce && props.tag);
-  return found.size === item.size && props.etag === etagProperty(item.etag) && /^[0-9a-f]{64}$/.test(props.sha256 ?? "") && locked === keyed;
+  const intact = /^[0-9a-f]{32}$/.test(props.md5 ?? "") && (found.md5 === null || found.md5 === props.md5);
+  return found.size === item.size && props.etag === etagProperty(item.etag) && /^[0-9a-f]{64}$/.test(props.sha256 ?? "") && locked === keyed && intact;
 }
 
 /** Drive limits an appProperty to 124 bytes with its key, so a long etag is stored as its sha256. */
@@ -303,7 +309,9 @@ async function copyOnce(ctx: PoolCtx, blobs: BlobSource, pool: Pool, { item, nam
     if (plain.bytes() !== item.size) throw new CopyFailure("changed while it was being copied", true);
 
     const crypt = encrypt?.crypt();
-    const appProperties = { sha256: plain.digest(), etag: etagProperty(item.etag), ...(crypt && { nonce: crypt.nonce, tag: crypt.tag }) };
+    const md5 = stored.digest();
+    // md5 is of the stored bytes (ciphertext when locked), so a later tick can tell a good copy from a damaged one.
+    const appProperties = { sha256: plain.digest(), etag: etagProperty(item.etag), md5, ...(crypt && { nonce: crypt.nonce, tag: crypt.tag }) };
     const body = createReadStream(file);
     body.on("error", () => undefined); // a stream nobody reads (a hung upload) must not crash on the destroy below; real readers still get the error
     signal.addEventListener("abort", () => body.destroy(new Error("The copy took too long")), { once: true });
@@ -318,7 +326,7 @@ async function copyOnce(ctx: PoolCtx, blobs: BlobSource, pool: Pool, { item, nam
     } finally {
       body.destroy();
     }
-    if (!storedIntact(entry, item.size, stored.digest())) throw new CopyFailure("was not stored correctly in Google Drive", true);
+    if (!storedIntact(entry, item.size, md5)) throw new CopyFailure("was not stored correctly in Google Drive", true);
 
     ctx.uploaded += 1;
     return indexEntry(item, name, entry.id, appProperties);
