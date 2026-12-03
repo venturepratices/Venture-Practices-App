@@ -22,8 +22,12 @@ import type { BlobIndexEntry, BlobItem, BlobSource, DriveEntry, DriveStore } fro
 export const MAX_BLOB_BYTES = 200 * 1024 * 1024;
 export const TEMP_PREFIX = "drive-backup-";
 
-/** A tick's function limit is 60 seconds; no single file may keep copying past this, so the run can always finish its indexes and manifest. */
-const HARD_LIMIT_MS = 44_000;
+/**
+ * A tick's function limit is 60 seconds, counted from when the function started (the lease
+ * and the writable check come first). No copy may keep going past 42 seconds of that, so the
+ * finalize (pool-refs, blob index, manifest: a few seconds on a slow day) always fits.
+ */
+export const HARD_LIMIT_MS = 42_000;
 const STALE_TEMP_MS = 10 * 60 * 1000;
 const MB = 1024 * 1024;
 

@@ -122,10 +122,10 @@ describe("explainDriveError", () => {
 });
 
 describe("fileDeadline", () => {
-  it("is the budget plus the grace, but never later than 44 seconds after the tick started", () => {
+  it("is the budget plus the grace, but never later than 42 seconds after the function started", () => {
     expect(fileDeadline({ start: 1000, budgetMs: 10_000, graceMs: 4_000 })).toBe(15_000);
-    expect(fileDeadline({ start: 1000, budgetMs: 40_000, graceMs: 4_000 })).toBe(45_000);
-    expect(fileDeadline({ start: 1000, budgetMs: 40_000, graceMs: 30_000 })).toBe(45_000);
+    expect(fileDeadline({ start: 1000, budgetMs: 40_000, graceMs: 4_000 })).toBe(43_000);
+    expect(fileDeadline({ start: 1000, budgetMs: 40_000, graceMs: 30_000 })).toBe(43_000);
   });
 });
 

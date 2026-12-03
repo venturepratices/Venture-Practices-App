@@ -2064,3 +2064,34 @@ describe("runBackupTick: options for the chain (startedAt, finish)", () => {
     expect(error.message).toMatch(/database copy did not finish/i);
   });
 });
+
+describe("runBackupTick: the function-time contract", () => {
+  it("cuts a never-answering copy at 42 s of function time (counted from startedAt) and finalizes right after, leaving room before the 60 s kill", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "alpha");
+    blobs.onOpen = () => new Promise<never>(() => undefined);
+    const memory = new MemoryDriveStore();
+    const { deps } = setup({ store: memory, blobs });
+    const startedAt = Date.now() - 41_800; // the lease and the writable check took 41.8 s (an extreme case)
+    let manifestAt = 0;
+    deps.store = new Proxy(memory, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === "upload") {
+          return (...args: Parameters<MemoryDriveStore["upload"]>) => {
+            if (args[1] === "manifest.json") manifestAt = Date.now();
+            return target.upload(...args);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as DriveStore;
+
+    const result = await runBackupTick(deps, { budgetMs: 60_000, graceMs: 0, startedAt });
+
+    expect(result.status).toBe("partial");
+    expect(result.skipped).toEqual([{ pathname: "sales-files/a.pdf", reason: "took too long to copy" }]);
+    expect(manifestAt - startedAt).toBeGreaterThanOrEqual(42_000);
+    expect(manifestAt - startedAt).toBeLessThan(42_000 + 1_500);
+  });
+});
