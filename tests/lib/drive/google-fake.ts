@@ -81,6 +81,8 @@ export function makeFakeDrive(opts: { rootId?: string; maxPageSize?: number } = 
   const rawFailures: Record<"init" | "put" | "status", (RawFailure | null)[]> = { init: [], put: [], status: [] };
   const sessions = new Map<string, Session>();
   const state = { seq: 1, corruptNext: false, hideMd5: false };
+  /** What the next streamed downloads do instead of answering at once. */
+  const downloadPlans: ({ kind: "hold"; rejectWith: () => Error } | { kind: "slow"; delayMs: number })[] = [];
 
   nodes.set(rootId, { id: rootId, parentId: null, name: "", mimeType: FOLDER_MIME, bytes: null, appProperties: {}, modifiedTime: new Date().toISOString(), seq: 0, trashed: false });
 
@@ -286,7 +288,33 @@ export function makeFakeDrive(opts: { rootId?: string; maxPageSize?: number } = 
       if (params.alt === "media") {
         if (isFolder(node)) throw driveError(403, "fileNotDownloadable", "Only files with binary content can be downloaded.");
         if (options?.responseType !== "stream") throw new Error("fake Drive: the store must ask for responseType stream when it downloads");
-        return { data: Readable.from([Buffer.from(node.bytes ?? Buffer.alloc(0))]) };
+        const plan = downloadPlans.shift();
+        if (plan?.kind === "hold") {
+          // Drive never sends headers: the call stays open until the caller's AbortSignal fires, like a real fetch.
+          await new Promise<never>((_, reject) => {
+            const signal = options?.signal as AbortSignal | undefined;
+            if (!signal) return;
+            if (signal.aborted) reject(plan.rejectWith());
+            else signal.addEventListener("abort", () => reject(plan.rejectWith()), { once: true });
+          });
+        }
+        const bytes = Buffer.from(node.bytes ?? Buffer.alloc(0));
+        if (plan?.kind === "slow") {
+          // Headers arrive at once, then the body trickles in, three parts, `delayMs` apart.
+          const third = Math.ceil(bytes.length / 3);
+          const parts = [bytes.subarray(0, third), bytes.subarray(third, 2 * third), bytes.subarray(2 * third)];
+          return {
+            data: Readable.from(
+              (async function* () {
+                for (const part of parts) {
+                  await new Promise((resolve) => setTimeout(resolve, plan.delayMs));
+                  yield part;
+                }
+              })()
+            ),
+          };
+        }
+        return { data: Readable.from([bytes]) };
       }
       return { data: project(node, params.fields) };
     },
@@ -466,6 +494,17 @@ export function makeFakeDrive(opts: { rootId?: string; maxPageSize?: number } = 
     /** The next stored file keeps different bytes than were sent. */
     corruptNextStoredFile(): void {
       state.corruptNext = true;
+    },
+    /**
+     * The next streamed download never gets its headers: it stays open until the AbortSignal the store passed fires, then
+     * rejects with `rejectWith()` (by default an AbortError like a real fetch's).
+     */
+    holdNextDownloadHeaders(rejectWith: () => Error = () => new DOMException("This operation was aborted", "AbortError")): void {
+      downloadPlans.push({ kind: "hold", rejectWith });
+    },
+    /** The next streamed download answers at once, then delivers its body in three parts, `delayMs` apart. */
+    slowNextDownloadBody(delayMs: number): void {
+      downloadPlans.push({ kind: "slow", delayMs });
     },
     /** From now on Drive leaves md5Checksum out of every file. */
     hideMd5(): void {

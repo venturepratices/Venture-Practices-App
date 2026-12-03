@@ -102,12 +102,12 @@ const MAX_ATTEMPTS = 3;
 const BASE_DELAY_MS = 500;
 const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
 const RATE_LIMIT_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
-/** A request that ran out of time ("TimeoutError" from the library's own timeout, "ETIMEDOUT" from the socket). */
+/** Error codes that mean a request ran out of time: the library's own "TimeoutError" and the socket's "ETIMEDOUT". */
 const TIMEOUT_CODES = new Set(["TimeoutError", "ETIMEDOUT"]);
 
-/** How long a request may take before it is given up on (and retried). */
+/** How long a request may take before it is given up on (and retried), and how long a download may wait for its headers. */
 const API_TIMEOUT_MS = 30_000;
-/** A chunk (up to 8 MiB) and a streamed download carry far more than an API call, so they get longer. */
+/** A chunk (up to 8 MiB) and a server-side copy of a big file carry or do far more than an API call, so they get longer. */
 const TRANSFER_TIMEOUT_MS = 120_000;
 
 /** Passed to every googleapis call: this file's retry is the only one, and no call may hang. */
@@ -200,10 +200,29 @@ class GoogleDriveStore implements DriveStore {
     return Buffer.concat(chunks);
   }
 
+  /**
+   * The download is bounded by the time to HEADERS (30 s), not by the whole transfer: gaxios's `timeout` also cuts
+   * the body read, so it would truncate a big file on a slow link. A timer aborts the call and is cleared the moment
+   * the headers arrive; reading the body then has no total cap. A header timeout is a timeout error, and is retried
+   * like any other (nothing has been consumed yet).
+   */
   async openStream(fileId: string): Promise<Readable> {
     const response = await this.call(async () => {
       const drive = await this.api();
-      return drive.files.get({ fileId, alt: "media", supportsAllDrives: true }, { ...API_OPTIONS, responseType: "stream", timeout: TRANSFER_TIMEOUT_MS });
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, API_TIMEOUT_MS);
+      try {
+        return await drive.files.get({ fileId, alt: "media", supportsAllDrives: true }, { retry: false, responseType: "stream", signal: controller.signal });
+      } catch (error) {
+        // Whatever the library throws for an aborted call, it was OUR timer, so it is a timeout.
+        throw timedOut ? timeoutError() : error;
+      } finally {
+        clearTimeout(timer);
+      }
     });
     return response.data as unknown as Readable;
   }
@@ -214,7 +233,9 @@ class GoogleDriveStore implements DriveStore {
       return (await drive.files.get({ fileId, fields: ENTRY_FIELDS, supportsAllDrives: true }, API_OPTIONS)).data;
     });
     const file = await this.call(async () => {
-      // Looked up again on every attempt, so a copy whose answer was lost is found instead of repeated.
+      // Looked up again on every attempt, so a copy that Drive finished but whose answer was lost (or that timed out
+      // on our side) is found by the same-md5 rule instead of repeated. One gap remains: if the first copy only lands
+      // AFTER this lookup, a second identical file can appear; later lookups take the oldest, so it does no harm.
       const existing = await this.findByName(folderId, name, false);
       if (existing?.id) {
         if (existing.md5Checksum && existing.md5Checksum === source.md5Checksum) return existing;
@@ -224,7 +245,8 @@ class GoogleDriveStore implements DriveStore {
       const drive = await this.api();
       const response = await drive.files.copy(
         { fileId, requestBody: { name, parents: [folderId], appProperties: source.appProperties ?? {} }, fields: ENTRY_FIELDS, supportsAllDrives: true },
-        API_OPTIONS
+        // A server-side copy of a big file can take longer than an ordinary call.
+        { ...API_OPTIONS, timeout: TRANSFER_TIMEOUT_MS }
       );
       return response.data;
     });
@@ -472,7 +494,8 @@ class GoogleDriveStore implements DriveStore {
     try {
       response = await send(req);
     } catch (error) {
-      throw new DriveHttpError(statusOf(error) ?? 0, safeToken(reasonOf(error)), safeToken(codeOf(error)));
+      // Decide whether it was a timeout BEFORE the original error (and its cause) is thrown away.
+      throw new DriveHttpError(statusOf(error) ?? 0, safeToken(reasonOf(error)), isTimeout(error) ? "TimeoutError" : safeToken(codeOf(error)));
     }
     if (response.status >= 400) throw new DriveHttpError(response.status, safeToken(reasonOf({ response: { data: response.data } })));
     return response;
@@ -644,9 +667,27 @@ function safeToken(value: string | undefined): string | undefined {
   return value !== undefined && /^[A-Za-z0-9_]{1,64}$/.test(value) ? value : undefined;
 }
 
-function isRetryable(error: unknown): boolean {
+/** The error a timed-out download raises: a plain TimeoutError with no URL or request in it. */
+function timeoutError(): Error {
+  return Object.assign(new Error("Google Drive did not start answering in time."), { code: "TimeoutError" });
+}
+
+/**
+ * Whether a failed call ran out of time. gaxios 7 reports a timeout (checked on Node 24, against a server that never
+ * answers) as an error with NO code and NO status, whose `cause` is a node-fetch AbortError (`name: "AbortError"`,
+ * `type: "aborted"`): so, besides the codes, the name and type of the error and of its cause are read too.
+ */
+function isTimeout(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
   const code = codeOf(error);
   if (code !== undefined && TIMEOUT_CODES.has(code)) return true;
+  const shape = error as { name?: unknown; type?: unknown; cause?: { name?: unknown; type?: unknown } | null };
+  const named = (name: unknown): boolean => name === "AbortError" || name === "TimeoutError";
+  return named(shape.name) || named(shape.cause?.name) || shape.type === "aborted" || shape.cause?.type === "aborted";
+}
+
+function isRetryable(error: unknown): boolean {
+  if (isTimeout(error)) return true;
   const status = statusOf(error);
   if (status === undefined) return false;
   if (RETRY_STATUSES.has(status)) return true;

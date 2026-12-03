@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getDriveConfig, type DriveConfig } from "@/lib/drive/config";
 import * as sharedErrors from "@/lib/drive/errors";
@@ -87,6 +87,15 @@ function setup(
   return { fake, store, sleeps };
 }
 
+/**
+ * What gaxios 7 really throws when a request times out (checked on Node 24 against a server that never answers):
+ * no code, no status, the message "The operation was aborted.", and a cause that is an AbortError, not a DOMException.
+ */
+function realTimeoutError(): Error {
+  const cause = Object.assign(new Error("The operation was aborted."), { name: "AbortError", type: "aborted" });
+  return Object.assign(new Error("The operation was aborted.", { cause }), { code: undefined, status: undefined });
+}
+
 async function readAll(stream: Readable): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array));
@@ -138,7 +147,7 @@ describe("GoogleDriveStore basics", () => {
     for (const call of fake.calls) expect(call.options?.retry, call.method).toBe(false);
   });
 
-  it("gives every googleapis call a 30 s timeout, and a streamed download 120 s since it carries the whole file", async () => {
+  it("gives every googleapis call a 30 s timeout, a server-side copy 120 s, and a streamed download none (it is bounded to headers instead)", async () => {
     const { fake, store } = setup();
     const folder = await store.ensureFolder(store.rootId, "daily");
     const created = await store.upload(folder, "a.txt", Buffer.from("one"));
@@ -151,7 +160,14 @@ describe("GoogleDriveStore basics", () => {
 
     expect(fake.calls.length).toBeGreaterThan(10);
     for (const call of fake.calls) {
-      expect(call.options?.timeout, `${call.method} ${String(call.params.alt ?? "")}`).toBe(call.params.alt === "media" ? 120_000 : 30_000);
+      const label = `${call.method} ${String(call.params.alt ?? "")}`;
+      if (call.params.alt === "media") {
+        // gaxios's `timeout` also cuts the body read, so a download carries a signal (time to headers) and no timeout.
+        expect(call.options, label).not.toHaveProperty("timeout");
+        expect(call.options?.signal, label).toBeInstanceOf(AbortSignal);
+      } else {
+        expect(call.options?.timeout, label).toBe(call.method === "files.copy" ? 120_000 : 30_000);
+      }
     }
   });
 
@@ -469,6 +485,43 @@ describe("GoogleDriveStore retry", () => {
     await expect(store.list(store.rootId)).resolves.toEqual([]);
     expect(fake.callsTo("files.list")).toHaveLength(2);
     expect(sleeps).toEqual([500]);
+  });
+
+  it("retries the timeout error gaxios really throws (no code, no status, an AbortError cause)", async () => {
+    const { fake, store, sleeps } = setup();
+    fake.failNext("files.list", realTimeoutError());
+    await expect(store.list(store.rootId)).resolves.toEqual([]);
+    expect(fake.callsTo("files.list")).toHaveLength(2);
+    expect(sleeps).toEqual([500]);
+  });
+
+  it.each([
+    ["an AbortError name on the error", () => Object.assign(new Error("aborted"), { name: "AbortError" })],
+    ["an AbortError name on the cause", () => new Error("aborted", { cause: Object.assign(new Error("x"), { name: "AbortError" }) })],
+    ["type aborted on the error", () => Object.assign(new Error("aborted"), { type: "aborted" })],
+    ["type aborted on the cause", () => new Error("aborted", { cause: Object.assign(new Error("x"), { type: "aborted" }) })],
+    ["a TimeoutError name on the cause", () => new Error("timed out", { cause: Object.assign(new Error("x"), { name: "TimeoutError" }) })],
+  ])("recognises a timeout from %s", async (_label, make) => {
+    const { fake, store, sleeps } = setup();
+    fake.failNext("files.list", make());
+    await expect(store.list(store.rootId)).resolves.toEqual([]);
+    expect(sleeps).toEqual([500]);
+  });
+
+  it("does not take an error with some other cause for a timeout", async () => {
+    const { fake, store, sleeps } = setup();
+    fake.failNext("files.list", new Error("fetch failed", { cause: Object.assign(new Error("boom"), { name: "TypeError" }) }));
+    await expect(store.list(store.rootId)).rejects.toThrow("fetch failed");
+    expect(fake.callsTo("files.list")).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("gives up on a call that keeps timing out after 3 attempts", async () => {
+    const { fake, store, sleeps } = setup();
+    fake.failNext("files.list", realTimeoutError(), realTimeoutError(), realTimeoutError());
+    await expect(store.list(store.rootId)).rejects.toThrow("The operation was aborted.");
+    expect(fake.callsTo("files.list")).toHaveLength(3);
+    expect(sleeps).toEqual([500, 1000]);
   });
 
   it("reads the status and reason from older googleapis error shapes too", async () => {
@@ -1147,6 +1200,28 @@ describe("GoogleDriveStore with the real client library (mocked)", () => {
       expectClean(await fail(store));
     });
 
+    it("when Drive's own error answer carries the address in its reason (signed-in client)", async () => {
+      const fake = makeFakeDrive({ rootId: ROOT_ID });
+      answerLikeDrive(fake, async () => ({ status: 403, headers: new Headers(), data: JSON.stringify({ error: { errors: [{ reason: SESSION }] } }) }));
+      const error = await fail(createGoogleDriveStore(makeConfig(), { drive: fake.drive, sleep: async () => undefined }));
+      expectClean(error);
+      expect(error).toMatchObject({ name: "DriveHttpError", status: 403 });
+      expect((error as { reason?: unknown }).reason).toBeUndefined();
+    });
+
+    it("when Drive's own error answer carries the address in its reason (injected request)", async () => {
+      const { store } = setup({
+        wrapRequest: (inner) => async (req) => {
+          if (req.method === "PUT") return { status: 400, headers: new Headers(), data: { error: { errors: [{ reason: SESSION }] } } };
+          return inner(req);
+        },
+      });
+      const error = await fail(store);
+      expectClean(error);
+      expect(error).toMatchObject({ name: "DriveHttpError", status: 400 });
+      expect((error as { reason?: unknown }).reason).toBeUndefined();
+    });
+
     it("and nothing is logged on the way", async () => {
       const spies = (["log", "info", "warn", "error", "debug"] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
       try {
@@ -1267,5 +1342,199 @@ describe("GoogleDriveStore resumable timeouts", () => {
     expect(sleeps).toEqual([500]);
     expect(fake.rawCalls.map((c) => c.kind)).toEqual(["init", "status", "put"]);
     expect(entry.md5).toBe(md5Hex(bytes));
+  });
+});
+
+describe("GoogleDriveStore real timeout errors on raw requests", () => {
+  it("retries a session start that timed out the way gaxios really reports it", async () => {
+    let first = true;
+    const { fake, store, sleeps } = setup({
+      wrapRequest: (inner) => async (req) => {
+        if (req.params?.uploadType === "resumable" && first) {
+          first = false;
+          throw realTimeoutError();
+        }
+        return inner(req);
+      },
+    });
+    await store.upload(store.rootId, "a.bin", streamOf(payload(1000)));
+    expect(sleeps).toEqual([500]);
+    expect(fake.liveFiles()).toHaveLength(1);
+  });
+
+  it("retries a chunk that timed out the way gaxios really reports it, by asking Drive what it has", async () => {
+    let first = true;
+    const { fake, store, sleeps } = setup({
+      wrapRequest: (inner) => async (req) => {
+        if (req.method === "PUT" && req.headers?.["Content-Range"]?.startsWith("bytes 0-") && first) {
+          first = false;
+          throw realTimeoutError();
+        }
+        return inner(req);
+      },
+    });
+    const bytes = payload(300_000);
+    const entry = await store.upload(store.rootId, "a.bin", streamOf(bytes));
+    expect(sleeps).toEqual([500]);
+    expect(fake.rawCalls.map((c) => c.kind)).toEqual(["init", "status", "put"]);
+    expect(entry.md5).toBe(md5Hex(bytes));
+  });
+
+  it("retries each failed attempt once, not twice: 3 chunk attempts, 2 status questions, then a clean timeout error", async () => {
+    const { fake, store, sleeps } = setup({
+      wrapRequest: (inner) => async (req) => {
+        if (req.method === "PUT" && req.headers?.["Content-Range"]?.startsWith("bytes 0-")) throw realTimeoutError();
+        return inner(req);
+      },
+    });
+
+    const error = (await store.upload(store.rootId, "a.bin", streamOf(payload(300_000))).catch((e: unknown) => e)) as Error & { status?: number; code?: string };
+
+    expect(fake.rawCalls.map((c) => c.kind)).toEqual(["init", "status", "status"]);
+    expect(sleeps).toEqual([500, 1000]);
+    expect(error).toMatchObject({ name: "DriveHttpError", status: 0, code: "TimeoutError" });
+    expect(error.message).toBe("Google Drive could not be reached (TimeoutError).");
+    expect((error as { cause?: unknown }).cause).toBeUndefined();
+  });
+
+  it("retries a session start that timed out through the signed-in client too", async () => {
+    mocks.jwtOptions.length = 0;
+    mocks.authRequests.length = 0;
+    const fake = makeFakeDrive({ rootId: ROOT_ID });
+    let first = true;
+    mocks.respond = async (options) => {
+      if (first) {
+        first = false;
+        throw realTimeoutError();
+      }
+      const answer = await fake.request({ method: options.method, url: options.url, params: options.params, headers: options.headers, body: options.data });
+      return { status: answer.status, headers: answer.headers, data: typeof answer.data === "string" ? answer.data : JSON.stringify(answer.data) };
+    };
+    const sleeps: number[] = [];
+    const store = createGoogleDriveStore(makeConfig(), {
+      drive: fake.drive,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    const bytes = payload(300_000);
+    const entry = await store.upload(store.rootId, "a.bin", streamOf(bytes));
+    expect(entry.md5).toBe(md5Hex(bytes));
+    expect(sleeps).toEqual([500]);
+    expect(mocks.authRequests).toHaveLength(3);
+  });
+});
+
+describe("GoogleDriveStore streamed downloads are bounded by time to headers, not by the whole transfer", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const mediaGets = (fake: ReturnType<typeof setup>["fake"]) => fake.callsTo("files.get").filter((c) => c.params.alt === "media");
+
+  async function stored(store: ReturnType<typeof setup>["store"], bytes: Buffer): Promise<string> {
+    return (await store.upload(store.rootId, "big.bin", bytes)).id;
+  }
+
+  it("aborts a download whose headers take 30 s, retries it, and returns the second attempt's stream", async () => {
+    const { fake, store, sleeps } = setup();
+    const bytes = payload(200_000);
+    const id = await stored(store, bytes);
+    fake.holdNextDownloadHeaders();
+
+    const pending = store.openStream(id);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(mediaGets(fake)).toHaveLength(1);
+    expect((mediaGets(fake)[0].options?.signal as AbortSignal).aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const stream = await pending;
+
+    const gets = mediaGets(fake);
+    expect(gets).toHaveLength(2);
+    expect((gets[0].options?.signal as AbortSignal).aborted).toBe(true);
+    expect((gets[1].options?.signal as AbortSignal).aborted).toBe(false);
+    expect(sleeps).toEqual([500]);
+    expect((await readAll(stream)).equals(bytes)).toBe(true);
+  });
+
+  it("gives up after 3 attempts and throws a timeout error", async () => {
+    const { fake, store, sleeps } = setup();
+    const id = await stored(store, payload(1000));
+    fake.holdNextDownloadHeaders();
+    fake.holdNextDownloadHeaders();
+    fake.holdNextDownloadHeaders();
+
+    const settled = store.openStream(id).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const error = (await settled) as Error & { code?: string };
+
+    expect(mediaGets(fake)).toHaveLength(3);
+    expect(sleeps).toEqual([500, 1000]);
+    expect(error.code).toBe("TimeoutError");
+  });
+
+  it("calls it a timeout (and retries) even when the library rejects the aborted call with something unrecognisable", async () => {
+    const { fake, store, sleeps } = setup();
+    const id = await stored(store, payload(1000));
+    fake.holdNextDownloadHeaders(() => new Error("socket closed"));
+
+    const pending = store.openStream(id);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await pending;
+
+    expect(mediaGets(fake)).toHaveLength(2);
+    expect(sleeps).toEqual([500]);
+  });
+
+  it("does not abort a download whose headers came at once but whose body trickles in for over a minute", async () => {
+    const { fake, store, sleeps } = setup();
+    const bytes = payload(300_000);
+    const id = await stored(store, bytes);
+    fake.slowNextDownloadBody(20_000);
+
+    const stream = await store.openStream(id);
+    const body = readAll(stream);
+    for (let elapsed = 0; elapsed < 90_000; elapsed += 10_000) await vi.advanceTimersByTimeAsync(10_000);
+
+    expect((await body).equals(bytes)).toBe(true);
+    const gets = mediaGets(fake);
+    expect(gets).toHaveLength(1);
+    expect((gets[0].options?.signal as AbortSignal).aborted).toBe(false);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("download buffers a slow body the same way", async () => {
+    const { fake, store } = setup();
+    const bytes = payload(300_000);
+    const id = await stored(store, bytes);
+    fake.slowNextDownloadBody(25_000);
+
+    const pending = store.download(id);
+    for (let elapsed = 0; elapsed < 100_000; elapsed += 10_000) await vi.advanceTimersByTimeAsync(10_000);
+
+    expect((await pending).equals(bytes)).toBe(true);
+  });
+});
+
+describe("GoogleDriveStore.copy timing", () => {
+  it("looks for the destination name again before every attempt, so a copy that landed late is found by its md5", async () => {
+    const { fake, store, sleeps } = setup();
+    const src = await store.upload(store.rootId, "src.txt", Buffer.from("payload"));
+    const dst = await store.ensureFolder(store.rootId, "dst");
+    // The first attempt times out on our side but Drive finished it anyway: the retry must find that file, not copy again.
+    fake.failNextAfterEffect("files.copy", realTimeoutError());
+
+    const copied = await store.copy(src.id, dst, "target.txt");
+
+    expect(sleeps).toEqual([500]);
+    expect(fake.callsTo("files.copy")).toHaveLength(1);
+    expect(fake.liveFiles().filter((f) => f.path === "dst/target.txt")).toHaveLength(1);
+    expect(copied.md5).toBe(md5Hex(Buffer.from("payload")));
   });
 });
