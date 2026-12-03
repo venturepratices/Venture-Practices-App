@@ -7,5 +7,5 @@ import { HotHundredView } from "@/components/sales/hot-hundred-view";
 export default async function HotHundredPage() {
   const actor = await requireSalesPage();
   const data = await loadHotListView(actor, new Date());
-  return <HotHundredView data={data} viewer={{ userId: actor.userId }} />;
+  return <HotHundredView data={data} viewer={{ userId: actor.userId, isAdmin: actor.isAdmin }} />;
 }

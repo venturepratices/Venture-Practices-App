@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { doItHot, dropHot, reorderHot } from "@/lib/sales/hot-100/client";
 import type { HotListView } from "@/lib/sales/hot-100/view";
+import { Button } from "@/components/ui/button";
 import { HotMondayTop3 } from "@/components/sales/hot-100-monday-top3";
 import { HotRow } from "@/components/sales/hot-row";
 
@@ -18,11 +19,18 @@ const STEPS = [
   { n: 3, bold: "Do it", rest: "every day to keep your streak." },
 ];
 
-export function HotHundredView({ data, viewer }: { data: HotListView; viewer: { userId: string } }) {
+export function HotHundredView({
+  data,
+  viewer,
+}: {
+  data: HotListView;
+  viewer: { userId: string; isAdmin: boolean };
+}) {
   const router = useRouter();
   const [entries, setEntries] = useState(data.entries);
   const [seen, setSeen] = useState(data);
   const [streak, setStreak] = useState(data.streak);
+  const [demoBusy, setDemoBusy] = useState<"load" | "clear" | null>(null);
   // Take fresh server data when a refresh brings it in.
   if (seen !== data) {
     setSeen(data);
@@ -69,6 +77,40 @@ export function HotHundredView({ data, viewer }: { data: HotListView; viewer: { 
     router.refresh();
   }
 
+  async function loadDemo() {
+    if (demoBusy) return;
+    setDemoBusy("load");
+    try {
+      const response = await fetch("/api/sales/hot-100/demo", { method: "POST" });
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) {
+        toast.error(body.error ?? "Could not load the demo.");
+        return;
+      }
+      toast.success("Demo practices added to your Hot 100.");
+      router.refresh();
+    } finally {
+      setDemoBusy(null);
+    }
+  }
+
+  async function clearDemo() {
+    if (demoBusy) return;
+    setDemoBusy("clear");
+    try {
+      const response = await fetch("/api/sales/hot-100/demo", { method: "DELETE" });
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) {
+        toast.error(body.error ?? "Could not clear the demo.");
+        return;
+      }
+      toast.success("Demo practices removed.");
+      router.refresh();
+    } finally {
+      setDemoBusy(null);
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1080px] p-4 sm:p-6">
       {count === 0 ? (
@@ -96,6 +138,29 @@ export function HotHundredView({ data, viewer }: { data: HotListView; viewer: { 
             <Flame className="size-4 text-secondary-accent" aria-hidden />
             <span className="tabular-nums">{streak}</span> {streak === 1 ? "day" : "days"}
           </span>
+          {viewer.isAdmin ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+              <span className="font-semibold uppercase tracking-wide">Admin test</span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="pointer-coarse:h-10"
+                onClick={() => void loadDemo()}
+                disabled={demoBusy !== null}
+              >
+                {demoBusy === "load" ? "Loading..." : "Load demo practices"}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="pointer-coarse:h-10"
+                onClick={() => void clearDemo()}
+                disabled={demoBusy !== null}
+              >
+                {demoBusy === "clear" ? "Clearing..." : "Clear demo"}
+              </Button>
+            </div>
+          ) : null}
         </div>
         <div className="min-w-[200px] rounded-[10px] border bg-card px-4 py-3 max-sm:w-full">
           <div className="mb-1.5 flex items-baseline justify-between">
