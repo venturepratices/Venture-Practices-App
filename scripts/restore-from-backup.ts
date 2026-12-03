@@ -7,7 +7,6 @@ import { PrismaNeon } from "@prisma/adapter-neon";
 import { neonConfig } from "@neondatabase/serverless";
 import ws from "ws";
 
-import { reviveDates } from "../src/lib/restore-helpers";
 import { type RestorableSnapshot, restoreSnapshot } from "../src/lib/restore-snapshot";
 
 /**
@@ -41,7 +40,9 @@ async function main() {
     process.exit(1);
   }
 
-  const snapshot = JSON.parse(readFileSync(filePath, "utf8"), reviveDates) as RestorableSnapshot;
+  // No reviver: timestamps stay the ISO text they were written as and Prisma reads them for DateTime columns.
+  // A reviver would also turn text and JSON values that merely look like a timestamp into Dates.
+  const snapshot = JSON.parse(readFileSync(filePath, "utf8")) as RestorableSnapshot;
 
   console.log(`Restoring snapshot v${snapshot.version} from ${snapshot.createdAt}`);
   console.log("Row counts in snapshot:", snapshot.counts);
