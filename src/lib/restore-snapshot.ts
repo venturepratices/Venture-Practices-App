@@ -51,6 +51,39 @@ export class RestoreCountError extends Error {
   }
 }
 
+/**
+ * The snapshot version this code writes (src/lib/backup.ts BACKUP_VERSION; a test keeps the two equal).
+ * The Drive restore requires a backup of this version, or a newer one, to hold exactly the tables below.
+ */
+export const CURRENT_SNAPSHOT_VERSION = 3;
+
+/**
+ * The key of every table of a current snapshot, the same keys countTables returns (a test keeps the two
+ * lists in step, and the integration test checks a real backup against it). A backup of the current
+ * version lists all of them except the two the Drive copy leaves out on purpose (OMITTED_TABLES in
+ * src/lib/drive/format.ts), so a manifest with one missing was cut short.
+ *
+ * Adding or removing a table therefore needs a NEW snapshot version (BACKUP_VERSION and CURRENT_SNAPSHOT_VERSION):
+ * a backup of an older version is accepted with its older list, but one of the current version is not.
+ */
+export const SNAPSHOT_TABLE_KEYS: readonly string[] = [
+  "teamMembers", "clientAccess", "accounts", "sessions", "verificationTokens", "clients", "clientIntakes",
+  "clientUsers", "clientLinks", "clientCredentials", "clientHighLevelConnections", "conversationMessages",
+  "clientNotes", "planningFolders", "planningItems", "planningItemLinks", "orderTemplates", "clientOrders",
+  "meetingNotes", "landingPages", "assetFolders", "assets", "assetVersions", "assetReviewers",
+  "assetDecisions", "assetComments", "assetShareLinks", "programTemplates", "stageTemplates", "taskTemplates",
+  "campaigns", "workflowTemplates", "workflowStageTemplates", "workflowTaskTemplates",
+  "workflowTaskTemplateLinks", "workflowTaskTemplateAssignees", "workflowFolders", "workflowInstances",
+  "tasks", "taskAssignees", "comments", "taskLinks", "activityLogs", "notifications", "archivedTasks",
+  "aiConversations", "aiMessages", "issues", "issueRecommendations", "rocks", "taskStatusOptions",
+  "priorityLevelOptions", "privateProjects", "taskSubtasks", "workflowTemplateFolders", "archivedCampaigns",
+  "archivedWorkflowInstances", "archivedClientNotes", "archivedMeetingNotes", "teamMemberCalendarConnections",
+  "teamMemberBusyBlocks", "teamMemberGmailConnections", "salesPipelines", "salesStages", "salesOrganizations",
+  "salesPeople", "salesDeals", "salesLeads", "salesActivities", "salesNotes", "salesFiles",
+  "salesCustomFields", "salesCustomFieldValues", "salesAuditLogs", "botTokens", "salesSettings",
+  "salesHistoryEntries", "salesTimelinePins", "hotListEntries", "ghlSyncOutboxes", "ghlSyncConfigs",
+];
+
 /** The warnings to show BEFORE the wipe starts: what this snapshot cannot refill and so what the restore will leave or empty. */
 export function snapshotWarnings(snapshot: RestorableSnapshot): string[] {
   const t = snapshot.tables;

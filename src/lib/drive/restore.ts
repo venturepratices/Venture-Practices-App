@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Transform, pipeline } from "node:stream";
 import type { Readable } from "node:stream";
 
-import type { RestorableSnapshot } from "../restore-snapshot";
+import { CURRENT_SNAPSHOT_VERSION, type RestorableSnapshot, SNAPSHOT_TABLE_KEYS } from "../restore-snapshot";
 import {
   TamperedError,
   WrongKeyError,
@@ -14,7 +14,7 @@ import {
   keyIdOf,
   openVaultKey,
 } from "./crypto";
-import { BLOBS_FOLDER, TABLES_FOLDER, gunzipJson, isMonthId, isRunId, sha256Hex } from "./format";
+import { BLOBS_FOLDER, OMITTED_TABLES, TABLES_FOLDER, gunzipJson, isMonthId, isRunId, partFileName, sha256Hex } from "./format";
 import { isFutureRunId, listRuns } from "./runs";
 import type { BlobIndexEntry, DriveEntry, DriveStore, EncryptionInfo, Manifest, PartEntry, RunSummary } from "./types";
 
@@ -534,6 +534,75 @@ type Inspection = {
   tables: Record<string, Row[]>;
 };
 
+/** At most this many missing table names are listed in one message; the rest are counted. */
+const MAX_NAMED_TABLES = 5;
+
+function tablesText(count: number): string {
+  return count === 1 ? "1 table" : `${count} tables`;
+}
+
+/**
+ * Checks that the manifest is whole, using only the manifest (no key and no file reads):
+ *  - every table's parts are named `partFileName(table, 1..n)` in order, with no gap and no swap;
+ *  - the parts' row counts add up to the table's own row count (so a part cut from the end of the list shows);
+ *  - a backup of the current snapshot version (or a newer one) holds exactly the tables of a current snapshot
+ *    (SNAPSHOT_TABLE_KEYS minus OMITTED_TABLES): a table that was dropped, or one this tool does not know
+ *    (a planted `sessions`, say), is a problem. An older version is accepted with any table list, because the
+ *    tables it holds are the ones that existed then.
+ * Only table names from SNAPSHOT_TABLE_KEYS and the expected file names are put in a message; names read
+ * from the manifest are counted, never echoed.
+ *
+ * LIMIT: manifest.json is not signed. Someone who can rewrite it consistently (the totals, the part list and
+ * every checksum) is not stopped by this; a MAC over the manifest is a planned follow-up. What this does catch is a
+ * manifest that was edited only partly, or cut short by a bug.
+ */
+function checkManifestShape(manifest: Manifest): string[] {
+  const problems: string[] = [];
+
+  for (const [table, entry] of Object.entries(manifest.tables)) {
+    let sum = 0;
+    let validName = true;
+    entry.parts.forEach((part, index) => {
+      sum += part.rows;
+      let expected: string;
+      try {
+        expected = partFileName(table, index + 1);
+      } catch {
+        validName = false;
+        return;
+      }
+      if (part.file !== expected) {
+        problems.push(`Table ${table}: part ${index + 1} should be the file ${expected}, but the manifest names another file for it`);
+      }
+    });
+    if (!validName) {
+      problems.push("The manifest lists a table with a name that no backup file can have");
+      continue;
+    }
+    if (sum !== entry.rows) {
+      problems.push(`Table ${table}: its parts add up to ${rowsText(sum)} but the manifest says it has ${rowsText(entry.rows)}`);
+    }
+  }
+
+  if (manifest.snapshotVersion >= CURRENT_SNAPSHOT_VERSION) {
+    const expected = SNAPSHOT_TABLE_KEYS.filter((key) => !OMITTED_TABLES.includes(key));
+    const listed = new Set(Object.keys(manifest.tables));
+    const missing = expected.filter((key) => !listed.has(key));
+    const unknown = [...listed].filter((key) => !expected.includes(key)).length;
+    if (missing.length > 0) {
+      const named = missing.slice(0, MAX_NAMED_TABLES).join(", ");
+      const rest = missing.length > MAX_NAMED_TABLES ? ` and ${missing.length - MAX_NAMED_TABLES} more` : "";
+      problems.push(
+        `The manifest is missing ${tablesText(missing.length)} that a backup of this version always holds (${named}${rest}), so the backup is incomplete or was changed`
+      );
+    }
+    if (unknown > 0) {
+      problems.push(`The manifest lists ${tablesText(unknown)} that this version of the restore tool does not know, so the backup is from a newer version or was changed`);
+    }
+  }
+  return problems;
+}
+
 async function inspectRun(
   store: DriveStore,
   run: ResolvedRun,
@@ -541,7 +610,7 @@ async function inspectRun(
 ): Promise<Inspection> {
   const { manifest } = run;
   const deep = manifest.encryption === "none" || opts.dataKey !== null;
-  const problems: string[] = [];
+  const problems: string[] = checkManifestShape(manifest);
   let checked = 0;
   const tables: Record<string, Row[]> = {};
 

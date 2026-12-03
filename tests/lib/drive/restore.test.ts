@@ -7,6 +7,7 @@ import type { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { WrongKeyError } from "@/lib/drive/crypto";
+import { OMITTED_TABLES } from "@/lib/drive/format";
 import { LocalFolderStore } from "@/lib/drive/local-folder-store";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
 import {
@@ -20,12 +21,14 @@ import {
   restoreBlobs,
   verifyRun,
 } from "@/lib/drive/restore";
+import { CURRENT_SNAPSHOT_VERSION, SNAPSHOT_TABLE_KEYS } from "@/lib/restore-snapshot";
 
 import {
   type Fixture,
   buildRun,
   changeFile,
   flipByte,
+  fullTables,
   readFile,
   rewriteBlobIndex,
   rewriteManifest,
@@ -242,6 +245,133 @@ describe("resolveRun", () => {
   });
 });
 
+describe("a manifest must be whole: part names, row totals and the list of tables", () => {
+  const current = () => buildRun({ snapshotVersion: CURRENT_SNAPSHOT_VERSION, tables: fullTables() });
+
+  it("passes a backup of the current version that holds every table, with or without the key", async () => {
+    const f = await current();
+    expect(await verifyRun(f.store, f.runId, { masterKey: f.masterKey })).toMatchObject({ ok: true, problems: [] });
+    expect(await verifyRun(f.store, f.runId, { masterKey: null })).toMatchObject({ ok: true, problems: [] });
+
+    const { snapshot } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
+    expect(Object.keys(snapshot.tables)).toHaveLength(SNAPSHOT_TABLE_KEYS.length - OMITTED_TABLES.length);
+    expect(snapshot.version).toBe(CURRENT_SNAPSHOT_VERSION);
+  });
+
+  it("names a table that was dropped from the manifest, even without the key, and loads nothing", async () => {
+    const f = await current();
+    await rewriteManifest(f, (manifest) => {
+      delete manifest.tables.clients;
+      delete manifest.tables.rocks;
+    });
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report.ok).toBe(false);
+    expect(report.problems).toEqual([expect.stringMatching(/missing 2 tables.*clients.*rocks/)]);
+    const error = (await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e)) as BackupIntegrityError;
+    expect(error).toBeInstanceOf(BackupIntegrityError);
+    expect(error.problems).toEqual(report.problems);
+  });
+
+  it("counts, without naming them, tables the manifest holds that this version does not know (a planted sessions table too)", async () => {
+    const f = await current();
+    await rewriteManifest(f, (manifest) => {
+      manifest.tables.evilTable = { rows: 0, parts: [] };
+      manifest.tables.sessions = { rows: 0, parts: [] };
+    });
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report.ok).toBe(false);
+    expect(report.problems).toEqual([expect.stringMatching(/lists 2 tables that this version of the restore tool does not know/)]);
+    expect(report.problems.join("\n")).not.toContain("evilTable");
+  });
+
+  it("holds a backup newer than this tool to the same table list", async () => {
+    const f = await buildRun({ snapshotVersion: CURRENT_SNAPSHOT_VERSION + 1 });
+    const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+    expect(report.ok).toBe(false);
+    expect(report.problems[0]).toMatch(/missing \d+ tables/);
+  });
+
+  it("still accepts a legitimate backup of an older version, which holds fewer tables", async () => {
+    const f = await buildRun({ snapshotVersion: 2 });
+    expect(Object.keys(f.manifest.tables)).toEqual(["teamMembers", "clients"]);
+    expect(await verifyRun(f.store, f.runId, { masterKey: f.masterKey })).toMatchObject({ ok: true, problems: [] });
+    const { snapshot } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
+    expect(snapshot.version).toBe(2);
+  });
+
+  it("catches a last part that was cut from the list while the table still says how many rows it has", async () => {
+    const f = await buildRun();
+    expect(f.manifest.tables.teamMembers.parts).toHaveLength(2);
+    await rewriteManifest(f, (manifest) => {
+      manifest.tables.teamMembers.parts.pop();
+    });
+
+    const noKey = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(noKey.ok).toBe(false);
+    expect(noKey.problems).toEqual(["Table teamMembers: its parts add up to 2 rows but the manifest says it has 3 rows"]);
+    const withKey = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+    expect(withKey.ok).toBe(false);
+    expect(withKey.problems[0]).toContain("add up to 2 rows");
+    await expect(loadSnapshot(f.store, await run(f), { masterKey: f.masterKey })).rejects.toBeInstanceOf(BackupIntegrityError);
+  });
+
+  it("catches a changed row total in the table entry on its own", async () => {
+    const f = await buildRun();
+    await rewriteManifest(f, (manifest) => {
+      manifest.tables.clients.rows = 5;
+    });
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report.problems).toEqual(["Table clients: its parts add up to 1 row but the manifest says it has 5 rows"]);
+  });
+
+  it("catches a part list with a gap, naming the file that should be there", async () => {
+    const f = await buildRun();
+    await rewriteManifest(f, (manifest) => {
+      manifest.tables.teamMembers.parts[1].file = "teamMembers.part-0003.json.gz";
+    });
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report.ok).toBe(false);
+    expect(report.problems).toContain("Table teamMembers: part 2 should be the file teamMembers.part-0002.json.gz, but the manifest names another file for it");
+  });
+
+  it("lists the first few missing tables and counts the rest", async () => {
+    const f = await current();
+    const dropped = Object.keys(f.manifest.tables).slice(0, 7);
+    await rewriteManifest(f, (manifest) => {
+      for (const table of dropped) delete manifest.tables[table];
+    });
+    const [problem] = (await verifyRun(f.store, f.runId, { masterKey: null })).problems;
+    expect(problem).toContain("missing 7 tables");
+    expect(problem).toContain(dropped[4]);
+    expect(problem).not.toContain(dropped[5]);
+    expect(problem).toContain("and 2 more");
+  });
+
+  it("reports a table name no backup file can have without echoing it, instead of throwing", async () => {
+    const f = await buildRun();
+    const resolved = await run(f);
+    resolved.manifest.tables["../escape now"] = { rows: 0, parts: [{ file: "x.json.gz", rows: 0, bytes: 1, sha256: "0".repeat(64) }] };
+    const report = await verifyRun(f.store, resolved, { masterKey: null });
+    expect(report.ok).toBe(false);
+    expect(report.problems).toContainEqual(expect.stringContaining("a name that no backup file can have"));
+    expect(report.problems.join(" | ")).not.toContain("escape");
+  });
+
+  it("catches two parts that swapped names, even when every file is intact", async () => {
+    const f = await buildRun();
+    await rewriteManifest(f, (manifest) => {
+      const [first, second] = manifest.tables.teamMembers.parts;
+      [first.file, second.file] = [second.file, first.file];
+    });
+    const report = await verifyRun(f.store, f.runId, { masterKey: null });
+    expect(report.ok).toBe(false);
+    expect(report.problems.filter((p) => p.includes("should be the file"))).toHaveLength(2);
+    await expect(loadSnapshot(f.store, await run(f), { masterKey: f.masterKey })).rejects.toBeInstanceOf(BackupIntegrityError);
+  });
+});
+
 describe("verifyRun", () => {
   it("passes an intact encrypted run, opening every file with the key", async () => {
     const f = await buildRun();
@@ -298,10 +428,12 @@ describe("verifyRun", () => {
     expect(report.problems.join("\n")).toContain("clients.part-0001.json.gz");
   });
 
-  it("compares each table's row count with the manifest once the contents are open", async () => {
+  it("compares each part's row count with the manifest once the contents are open", async () => {
     const f = await buildRun();
     await rewriteManifest(f, (manifest) => {
+      // A manifest that is consistent with itself, so only opening the file shows it is wrong.
       manifest.tables.clients.rows = 5;
+      manifest.tables.clients.parts[0].rows = 5;
     });
 
     const withKey = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
@@ -319,6 +451,7 @@ describe("verifyRun", () => {
     const f = await buildRun({ encrypt: false });
     await rewriteManifest(f, (manifest) => {
       manifest.tables.teamMembers.parts[0].rows = 7;
+      manifest.tables.teamMembers.rows = 8; // 7 + the other part's 1: the manifest agrees with itself, the file does not
     });
 
     const report = await verifyRun(f.store, f.runId, { masterKey: null });
@@ -339,7 +472,7 @@ describe("verifyRun", () => {
     await changeFile(f.store, `${f.runPath}/${PART_2}`, () => first);
     await rewriteManifest(f, (manifest) => {
       const [one, two] = manifest.tables.teamMembers.parts;
-      manifest.tables.teamMembers.parts[1] = { ...one, file: two.file };
+      manifest.tables.teamMembers.parts[1] = { ...one, file: two.file, rows: two.rows };
     });
 
     const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
@@ -545,7 +678,7 @@ describe("loadSnapshot", () => {
     const { snapshot, report } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
 
     expect(report).toEqual({ ok: true, keyChecked: true, checked: 3, problems: [] });
-    expect(snapshot.version).toBe(3);
+    expect(snapshot.version).toBe(2); // the fixture default: an older version, which may hold fewer tables
     expect(snapshot.createdAt).toBe("2026-12-03T06:04:30.000Z");
     expect(snapshot.counts).toEqual({ teamMembers: 3, clients: 1 });
     expect(snapshot.tables.teamMembers.map((row) => row.id)).toEqual(["tm1", "tm2", "tm3"]);
@@ -658,7 +791,7 @@ describe("loadSnapshot", () => {
     await changeFile(f.store, `${f.runPath}/${PART_2}`, () => first);
     await rewriteManifest(f, (manifest) => {
       const [one, two] = manifest.tables.teamMembers.parts;
-      manifest.tables.teamMembers.parts[1] = { ...one, file: two.file };
+      manifest.tables.teamMembers.parts[1] = { ...one, file: two.file, rows: two.rows };
     });
 
     const error = (await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e)) as BackupIntegrityError;

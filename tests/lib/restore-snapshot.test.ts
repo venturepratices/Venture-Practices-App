@@ -7,7 +7,8 @@ vi.mock("@vercel/blob", () => ({ put: vi.fn(), list: vi.fn(), del: vi.fn() }));
 
 const { BACKUP_MODEL_KEYS } = await import("@/lib/backup");
 const { V3_SNAPSHOT_TABLES } = await import("@/lib/restore-helpers");
-const { RestoreCountError, countTables, restoreSnapshot, snapshotWarnings } = await import("@/lib/restore-snapshot");
+const { CURRENT_SNAPSHOT_VERSION, RestoreCountError, SNAPSHOT_TABLE_KEYS, countTables, restoreSnapshot, snapshotWarnings } = await import("@/lib/restore-snapshot");
+const { BACKUP_VERSION } = await import("@/lib/backup");
 
 import type { RestorableSnapshot } from "@/lib/restore-snapshot";
 
@@ -249,5 +250,32 @@ describe("countTables", () => {
 
     expect([...new Set(calls.filter((c) => c.op === "count").map((c) => c.model))].sort()).toEqual([...BACKUP_MODEL_KEYS].sort());
     expect(Object.keys(counts)).toHaveLength(BACKUP_MODEL_KEYS.length);
+  });
+});
+
+describe("the table list the Drive restore checks a backup against", () => {
+  it("is exactly what countTables reports, so the two cannot drift apart", async () => {
+    const { prisma } = stubPrisma();
+    const counts = await countTables(prisma);
+    expect([...SNAPSHOT_TABLE_KEYS].sort()).toEqual(Object.keys(counts).sort());
+    expect(new Set(SNAPSHOT_TABLE_KEYS).size).toBe(SNAPSHOT_TABLE_KEYS.length);
+  });
+
+  it("has one table for every model the backup covers", () => {
+    expect(SNAPSHOT_TABLE_KEYS).toHaveLength(BACKUP_MODEL_KEYS.length);
+  });
+
+  it("changes together with the version: a table added or removed means a new snapshot version", () => {
+    // The Drive restore holds a backup of the current version to exactly this table list, and accepts an older
+    // version with its older list. A table added WITHOUT a new version would make every earlier night "missing a
+    // table" and so impossible to restore. If this fails: raise BACKUP_VERSION (src/lib/backup.ts) and
+    // CURRENT_SNAPSHOT_VERSION together, then update the two numbers below.
+    expect({ version: CURRENT_SNAPSHOT_VERSION, tables: SNAPSHOT_TABLE_KEYS.length }).toEqual({ version: 3, tables: 81 });
+  });
+
+  it("names the snapshot version the backup writes, and holds the two tables the Drive copy leaves out", () => {
+    expect(CURRENT_SNAPSHOT_VERSION).toBe(BACKUP_VERSION);
+    expect(SNAPSHOT_TABLE_KEYS).toContain("sessions");
+    expect(SNAPSHOT_TABLE_KEYS).toContain("verificationTokens");
   });
 });

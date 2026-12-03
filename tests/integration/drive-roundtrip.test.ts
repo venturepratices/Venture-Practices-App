@@ -28,7 +28,7 @@ import { listRuns } from "@/lib/drive/runs";
 import { KEEP_DAILY, MAX_TRASH_DAILY, NEWEST_DAILY_FLOOR, applyRetention, planRetention } from "@/lib/drive/retention";
 import type { BlobIndexEntry, DriveStore, Manifest } from "@/lib/drive/types";
 import type { DatabaseSnapshot } from "@/lib/backup";
-import { countTables, restoreSnapshot } from "@/lib/restore-snapshot";
+import { CURRENT_SNAPSHOT_VERSION, SNAPSHOT_TABLE_KEYS, countTables, restoreSnapshot } from "@/lib/restore-snapshot";
 
 import { BlobFixtureSource, type BlobFixture, buildBlobFixtures, makeBlobFixture, recordingTarget } from "./helpers/blob-fixtures";
 import { TABLE_DELEGATES, compareTables, tableDigests } from "./helpers/compare";
@@ -201,6 +201,9 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
         .filter((key) => !OMITTED_TABLES.includes(key))
         .sort()
     );
+    // The restore holds a backup of the current version to exactly this table list; a real backup must meet it.
+    expect(manifest.snapshotVersion).toBe(CURRENT_SNAPSHOT_VERSION);
+    expect(tableKeys).toEqual(SNAPSHOT_TABLE_KEYS.filter((key) => !OMITTED_TABLES.includes(key)).sort());
     // The comparison helper knows every table the snapshot has (plus the two left out), and no other.
     expect([...tableKeys, ...OMITTED_TABLES].sort()).toEqual(Object.keys(TABLE_DELEGATES).sort());
     for (const [table, entry] of Object.entries(manifest.tables)) {

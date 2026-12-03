@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 
 import { aadBlobIndex, aadPart, aadPoolFile, createVaultKey, encryptBuffer } from "@/lib/drive/crypto";
-import { gzipJson, partFileName, poolFileName, sha256Hex } from "@/lib/drive/format";
+import { OMITTED_TABLES, gzipJson, partFileName, poolFileName, sha256Hex } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
 import type { BlobIndexEntry, CryptInfo, Manifest, PartEntry, TableEntry } from "@/lib/drive/types";
+import { SNAPSHOT_TABLE_KEYS } from "@/lib/restore-snapshot";
 
 /**
  * Builds a finished backup run by hand (the same bytes the backup writer
@@ -29,6 +30,11 @@ export type FixtureOptions = {
   /** Reuse a master key (to build a second run of the same vault). */
   masterKey?: Buffer;
   tables?: Record<string, Row[]>;
+  /**
+   * The snapshot version the manifest claims (default 2, an older one: the restore only requires the full table list
+   * of a backup of the current version, which the two-table default does not have; see `fullTables`).
+   */
+  snapshotVersion?: number;
   /** Rows per part file (default 2). */
   partRows?: number;
   blobs?: FixtureBlob[];
@@ -56,6 +62,13 @@ export const DEFAULT_TABLES: Record<string, Row[]> = {
   ],
   clients: [{ id: "c1", name: "Acme", createdAt: new Date("2026-09-01T00:00:00.000Z") }],
 };
+
+/** Every table a backup of the current snapshot version holds (all but the two the Drive copy leaves out), the default ones filled, the rest empty. */
+export function fullTables(filled: Record<string, Row[]> = DEFAULT_TABLES): Record<string, Row[]> {
+  const tables: Record<string, Row[]> = {};
+  for (const key of SNAPSHOT_TABLE_KEYS) if (!OMITTED_TABLES.includes(key)) tables[key] = filled[key] ?? [];
+  return tables;
+}
 
 /** Splits "daily/2026-12-03/tables/x" and creates the folders, returning the last folder's id and the file name. */
 async function folderFor(store: MemoryDriveStore, path: string): Promise<{ folderId: string; name: string }> {
@@ -162,7 +175,7 @@ export async function buildRun(options: FixtureOptions = {}): Promise<Fixture> {
 
   const manifest: Manifest = {
     formatVersion: 1,
-    snapshotVersion: 3,
+    snapshotVersion: options.snapshotVersion ?? 2,
     runId,
     startedAt: `${runId}T06:00:00.000Z`,
     completedAt: `${runId}T06:04:30.000Z`,
