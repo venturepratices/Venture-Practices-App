@@ -461,8 +461,10 @@ async function checkPart(ctx: PartContext, part: PartEntry): Promise<PartResult>
 
     let rows: unknown;
     try {
-      // Table rows carry real dates; the revive is for table parts only.
-      rows = gunzipJson<unknown>(plain, { reviveDates: true });
+      // Timestamps stay the ISO text they were written as: Prisma reads DateTime strings itself. A reviver
+      // that turns every timestamp-shaped string into a Date would also change text and JSON values that
+      // merely look like one (a text column then makes Prisma refuse the whole restore).
+      rows = gunzipJson<unknown>(plain);
     } catch {
       return fail("could not be unzipped or read as JSON after it was opened");
     }

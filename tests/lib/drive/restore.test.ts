@@ -397,7 +397,7 @@ describe("verifyRun", () => {
 });
 
 describe("loadSnapshot", () => {
-  it("returns the database as a snapshot: parts joined in order, dates revived, counts from the manifest", async () => {
+  it("returns the database as a snapshot: parts joined in order, timestamps kept as ISO text, counts from the manifest", async () => {
     const f = await buildRun();
     const { snapshot, report } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
 
@@ -406,11 +406,27 @@ describe("loadSnapshot", () => {
     expect(snapshot.createdAt).toBe("2026-12-03T06:04:30.000Z");
     expect(snapshot.counts).toEqual({ teamMembers: 3, clients: 1 });
     expect(snapshot.tables.teamMembers.map((row) => row.id)).toEqual(["tm1", "tm2", "tm3"]);
-    expect(snapshot.tables.teamMembers[0].createdAt).toBeInstanceOf(Date);
-    expect((snapshot.tables.teamMembers[0].createdAt as Date).toISOString()).toBe("2026-08-12T10:30:00.000Z");
+    // Not revived to Dates: Prisma reads DateTime strings itself, and a reviver would also change text and JSON that look like timestamps.
+    expect(snapshot.tables.teamMembers[0].createdAt).toBe("2026-08-12T10:30:00.000Z");
     // The tables the Drive copy leaves out are simply absent.
     expect(snapshot.tables).not.toHaveProperty("sessions");
     expect(snapshot.tables).not.toHaveProperty("verificationTokens");
+  });
+
+  it("hands text and JSON values that only look like timestamps to the restore exactly as written", async () => {
+    // A note that is just a timestamp is text: as a Date it makes Prisma refuse the whole restore.
+    // A JSON value is data: "2026-01-01T08:00:00Z" must not come back as "2026-01-01T08:00:00.000Z".
+    const tables = {
+      clientNotes: [
+        { id: "n1", body: "2026-12-03T10:00:00.000Z", createdAt: new Date("2026-08-12T10:30:00.000Z") },
+        { id: "n2", body: "2026-12-03T10:00:00+02:00", createdAt: new Date("2026-08-13T10:30:00.000Z") },
+      ],
+      teamMembers: [{ id: "tm1", notificationPreferences: { quiet: { from: "2026-01-01T08:00:00Z", list: ["2026-01-01T08:00:00+01:00"] } } }],
+    };
+    const f = await buildRun({ tables });
+    const { snapshot } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
+    expect(snapshot.tables.clientNotes.map((row) => row.body)).toEqual(["2026-12-03T10:00:00.000Z", "2026-12-03T10:00:00+02:00"]);
+    expect(snapshot.tables.teamMembers[0].notificationPreferences).toEqual({ quiet: { from: "2026-01-01T08:00:00Z", list: ["2026-01-01T08:00:00+01:00"] } });
   });
 
   it("loads a plaintext run with no key", async () => {

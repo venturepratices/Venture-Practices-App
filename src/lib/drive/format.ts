@@ -101,9 +101,10 @@ export function gzipJson(v: unknown): Buffer {
 }
 
 /**
- * Inverse of gzipJson. Date strings stay strings unless `reviveDates` is set,
- * which table rows need (Prisma wants real Dates) and blob indexes must not
- * have (their timestamps are typed as strings).
+ * Inverse of gzipJson. Date strings stay strings unless `reviveDates` is set.
+ * Do not set it for table rows or blob indexes: the reviver turns EVERY string that
+ * looks like a timestamp into a Date, including text and JSON values, which Prisma
+ * then refuses (text) or rewrites (JSON). Prisma reads ISO strings for DateTime itself.
  */
 export function gunzipJson<T>(b: Buffer, opts: { reviveDates?: boolean } = {}): T {
   const text = gunzipSync(b).toString("utf8");

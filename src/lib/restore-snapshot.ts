@@ -20,7 +20,7 @@ export type RestorableSnapshot = {
   createdAt: string;
   /** Rows per table as the backup recorded them: the restore checks the target against these. */
   counts: Record<string, number>;
-  /** Snapshot key (plural, "teamMembers") to its rows, with dates already revived. A table that is absent is treated as empty. */
+  /** Snapshot key (plural, "teamMembers") to its rows, with timestamps as the ISO text they were written as (Prisma reads DateTime strings; never revive them to Dates here, that would also change text and JSON values that look like timestamps). A table that is absent is treated as empty. */
   tables: Record<string, Record<string, unknown>[]>;
 };
 
