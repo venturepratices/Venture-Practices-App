@@ -162,7 +162,16 @@ describe("planRetention", () => {
 type Vault = {
   store: MemoryDriveStore;
   /** Creates daily/<id> or monthly/<id>. `refs`: a list, "missing" (no file) or a raw string. `complete` false leaves out manifest.json. */
-  addRun(kind: "daily" | "monthly", id: string, opts?: { complete?: boolean; refs?: string[] | "missing" | string }): Promise<string>;
+  addRun(
+    kind: "daily" | "monthly",
+    id: string,
+    opts?: {
+      complete?: boolean;
+      refs?: string[] | "missing" | string;
+      /** Writes this text as manifest.json instead of a valid manifest (the run then reads as not complete). */
+      rawManifest?: string;
+    }
+  ): Promise<string>;
   /** Uploads a pool file as if it was written `ageDays` days before NOW. */
   addPool(store: "main" | "assets", name: string, ageDays: number): Promise<string>;
 };
@@ -180,7 +189,9 @@ function makeVault(storeOpts: { canTrash?: boolean } = {}): Vault {
       if (refs !== "missing") {
         await store.upload(folder, POOL_REFS_FILE, Buffer.from(typeof refs === "string" ? refs : JSON.stringify(refs)));
       }
-      if (opts.complete !== false) {
+      if (opts.rawManifest !== undefined) {
+        await store.upload(folder, MANIFEST_FILE, Buffer.from(opts.rawManifest));
+      } else if (opts.complete !== false) {
         const runId = kind === "daily" ? id : `${id}-01`;
         await store.upload(folder, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId }))));
       }
@@ -224,7 +235,7 @@ describe("applyRetention: permission", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission" });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission", keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
     expect(livePaths(store)).toEqual(before);
   });
@@ -249,7 +260,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
     expect(trash.mock.calls).toEqual([[folders[30]]]);
     const left = (await listRuns(store, NOW)).map((r) => r.runId);
     expect(left).toHaveLength(30);
@@ -280,7 +291,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -304,7 +315,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
     expect(livePaths(store)).toEqual(before);
   });
@@ -316,7 +327,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -329,7 +340,7 @@ describe("applyRetention: daily and monthly folders", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -401,7 +412,7 @@ describe("applyRetention: daily and monthly folders", () => {
     const result = await applyRetention(store, NOW);
 
     // The unfinished duplicate is old, but the run is complete in its other folder: nothing may go.
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
     expect(complete).not.toBe(duplicate);
   });
@@ -429,6 +440,150 @@ describe("applyRetention: daily and monthly folders", () => {
   });
 });
 
+describe("applyRetention: a manifest.json that is there but unreadable", () => {
+  // A manifest from a newer app version, a validator tightened later, or one
+  // damaged file makes listRuns call a good run "not complete". Such a run has
+  // the look of an unfinished one but its data is there: it must be kept and
+  // reported, never trashed as unfinished.
+  const unreadableManifests: [string, string][] = [
+    ["is not JSON", "this is not json"],
+    ["is from a newer format version", JSON.stringify({ ...makeManifest(), formatVersion: 2 })],
+    ["is missing required fields", '{"formatVersion":1}'],
+  ];
+
+  it.each(unreadableManifests)("keeps and reports a run 4 days old whose manifest.json %s", async (_label, rawManifest) => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    await addRun("daily", dayId(4), { rawManifest });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [dayId(4)] });
+    expect(trash).not.toHaveBeenCalled();
+    expect(livePaths(store)).toContain(`daily/${dayId(4)}/manifest.json`);
+  });
+
+  it("still trashes the same run when its folder has no manifest.json file at all (a folder of that name does not count)", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    const folder = await addRun("daily", dayId(4), { complete: false });
+    await store.ensureFolder(folder, "manifest.json");
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [dayId(4)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
+    expect(trash.mock.calls).toEqual([[folder]]);
+  });
+
+  it("does not let an unreadable run use up the guard: 3 doomed runs, 1 of them unreadable, trash 2", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    const first = await addRun("daily", dayId(4), { complete: false });
+    const second = await addRun("daily", dayId(5), { complete: false });
+    await addRun("daily", dayId(6), { rawManifest: "this is not json" });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [dayId(4), dayId(5)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [dayId(6)] });
+    expect(trash.mock.calls).toEqual([[first], [second]]);
+  });
+
+  it("does not trip the guard when every doomed run is unreadable, and reports all of them newest first", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    for (const age of [6, 4, 5, 9]) await addRun("daily", dayId(age), { rawManifest: "garbage" });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({
+      trashedDaily: [],
+      trashedMonthly: [],
+      trashedPool: 0,
+      skipped: null,
+      keptUnreadable: [dayId(4), dayId(5), dayId(6), dayId(9)],
+    });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("still trips the guard on 3 runs that are really unfinished, and reports the unreadable one beside it", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    for (const age of [4, 5, 6]) await addRun("daily", dayId(age), { complete: false });
+    await addRun("daily", dayId(7), { rawManifest: "garbage" });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [dayId(7)] });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("fails closed: when listing a doomed run's folder fails, nothing is trashed and the error comes out", async () => {
+    const { store, addRun } = makeVault();
+    await addRun("daily", dayId(0));
+    const unlucky = await addRun("daily", dayId(4), { complete: false });
+    await addRun("daily", dayId(5), { complete: false });
+    const realList = store.list.bind(store);
+    let listsOfUnlucky = 0;
+    vi.spyOn(store, "list").mockImplementation(async (folderId) => {
+      // The first list of this folder is listRuns reading its manifest; the second is the check.
+      if (folderId === unlucky && (listsOfUnlucky += 1) === 2) throw new Error("Drive hiccup");
+      return realList(folderId);
+    });
+    const trash = vi.spyOn(store, "trash");
+
+    await expect(applyRetention(store, NOW)).rejects.toThrow("Drive hiccup");
+
+    expect(listsOfUnlucky).toBe(2);
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("never trashes a monthly folder whose manifest.json is there but unreadable, however old, and reports it", async () => {
+    const { store, addRun } = makeVault();
+    for (let i = 0; i < 12; i += 1) await addRun("monthly", new Date(Date.UTC(2026, 10 - i, 1)).toISOString().slice(0, 7));
+    await addRun("monthly", "2026-12", { rawManifest: JSON.stringify({ ...makeManifest(), formatVersion: 2 }) });
+    await addRun("monthly", "2020-01", { rawManifest: "garbage" });
+    const trash = vi.spyOn(store, "trash");
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: ["2026-12", "2020-01"] });
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pool files an unreadable run lists (a kept run must stay restorable), daily or monthly", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0), { refs: [] });
+    await addRun("daily", dayId(5), { rawManifest: "garbage", refs: ["main/only-here.png__aaaa0000"] });
+    await addRun("monthly", "2026-01", { rawManifest: "garbage", refs: ["assets/old-brand.pdf__bbbb1111"] });
+    await addPool("main", "only-here.png__aaaa0000", 30);
+    await addPool("assets", "old-brand.pdf__bbbb1111", 30);
+    await addPool("main", "unused.png__cccc2222", 30);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [dayId(5), "2026-01"] });
+    expect(livePaths(store)).toContain("blobs/main/only-here.png__aaaa0000");
+    expect(livePaths(store)).toContain("blobs/assets/old-brand.pdf__bbbb1111");
+    expect(livePaths(store)).not.toContain("blobs/main/unused.png__cccc2222");
+  });
+
+  it("trashes no pool file when a kept unreadable run has no pool list of its own", async () => {
+    const { store, addRun, addPool } = makeVault();
+    await addRun("daily", dayId(0), { refs: [] });
+    await addRun("daily", dayId(5), { rawManifest: "garbage", refs: "missing" });
+    await addPool("main", "unused.png__cccc2222", 30);
+
+    const result = await applyRetention(store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [dayId(5)] });
+  });
+});
+
 describe("applyRetention: the shared pool", () => {
   it("keeps a pool file that a retained daily run lists, and trashes an unlisted old one", async () => {
     const { store, addRun, addPool } = makeVault();
@@ -439,7 +594,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [] });
     expect(trash.mock.calls).toEqual([[orphan]]);
     expect(livePaths(store)).toContain("blobs/main/logo.png__aaaa1111");
     expect(livePaths(store)).not.toContain("blobs/main/gone.png__bbbb2222");
@@ -525,7 +680,7 @@ describe("applyRetention: the shared pool", () => {
   it("does nothing to the pool when the vault has no pool yet", async () => {
     const { store, addRun } = makeVault();
     await addRun("daily", dayId(0));
-    expect(await applyRetention(store, NOW)).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(await applyRetention(store, NOW)).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
   });
 
   it("mass-deletion guard: 201 trashable pool files trash none of them", async () => {
@@ -536,7 +691,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -547,7 +702,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 200, skipped: null });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 200, skipped: null, keptUnreadable: [] });
   });
 
   it("when the pool guard trips, a daily deletion made earlier in the same pass still stands and is reported", async () => {
@@ -557,7 +712,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" });
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable: [] });
   });
 
   it("does not touch the pool while there is no complete run to say what is in use", async () => {
@@ -569,7 +724,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(5)], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(result).toEqual({ trashedDaily: [dayId(5)], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
     expect(trash.mock.calls).toEqual([[abandoned]]);
     expect(livePaths(store)).toContain("blobs/main/unused.png__aaaa0000");
   });
@@ -583,7 +738,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -595,7 +750,7 @@ describe("applyRetention: the shared pool", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(4)], trashedMonthly: [], trashedPool: 1, skipped: null });
+    expect(result).toEqual({ trashedDaily: [dayId(4)], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [] });
   });
 });
 
@@ -616,7 +771,7 @@ describe("applyRetention: unreadable pool lists", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable" });
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [] });
     expect(trash).not.toHaveBeenCalled();
   });
 
@@ -649,7 +804,7 @@ describe("applyRetention: unreadable pool lists", () => {
 
     const result = await applyRetention(store, NOW);
 
-    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable" });
+    expect(result).toEqual({ trashedDaily: [dayId(30)], trashedMonthly: [], trashedPool: 0, skipped: "pool-unreadable", keptUnreadable: [] });
   });
 
   it("never reads blobs-index.json.gz, which is encrypted and needs a key", async () => {

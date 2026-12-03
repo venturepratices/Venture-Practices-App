@@ -43,7 +43,7 @@ function unfinished(ageDays: number): RunSummary {
 /** An en dash or an em dash, built from char codes so this file holds neither. */
 const DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
 
-const checkedYesterday ={ lastVerifiedAt: new Date(NOW.getTime() - DAY_MS).toISOString() };
+const checkedYesterday = { lastVerifiedAt: new Date(NOW.getTime() - DAY_MS).toISOString() };
 
 describe("assessHealth", () => {
   it("is ok for a fresh, complete, locked, recently checked backup", () => {

@@ -101,6 +101,13 @@ export type RetentionResult = {
   /** How many pool files were moved to Drive's trash. */
   trashedPool: number;
   /**
+   * Run ids and month ids, newest first, of folders left alone because they
+   * look unfinished or old but hold a manifest.json that could not be read (a
+   * newer format version, a damaged file). Their data is there, so they are
+   * kept and reported, never trashed as "unfinished". Empty when there are none.
+   */
+  keptUnreadable: string[];
+  /**
    * Why part of the pass did not happen, or null when nothing was held back.
    * `no-permission`: the app's Drive role cannot trash (the guardian script does it).
    * `guard-tripped`: the plan was larger than one pass may do, so that part was refused.
@@ -117,10 +124,21 @@ export type RetentionResult = {
  * Monthly copies without a valid manifest (a promotion still being finished)
  * neither count toward the 12 nor are trashed, so an unfinished copy can never
  * push a good month out.
+ *
+ * "Not complete" is not the same as "unfinished". listRuns calls a run not
+ * complete when manifest.json is absent AND when it is present but fails to
+ * parse (a newer app version wrote it, the validator was tightened, one file is
+ * damaged). Only the first is unfinished work. THE RULE (the guardian script
+ * mirrors it): an unfinished daily run is trashed only when its folder has NO
+ * manifest.json file at all; a present-but-unreadable one is kept and reported
+ * in `keptUnreadable`, and its pool files stay protected. The check runs
+ * BEFORE the guard count, so such a run can neither be trashed nor use up the
+ * guard, and a failed folder listing fails the whole pass before anything is
+ * trashed (fail closed).
  */
 export async function applyRetention(store: DriveStore, now: Date): Promise<RetentionResult> {
   const { canTrash } = await store.capabilities();
-  if (!canTrash) return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission" };
+  if (!canTrash) return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "no-permission", keptUnreadable: [] };
 
   const runs = await listRuns(store, now);
   const plan = planRetention({
@@ -128,19 +146,34 @@ export async function applyRetention(store: DriveStore, now: Date): Promise<Rete
     monthly: runs.filter((r) => r.kind === "monthly" && r.complete).map((r) => r.runId),
   });
 
-  if (plan.deleteDaily.length > MAX_TRASH_DAILY || plan.deleteMonthly.length > MAX_TRASH_MONTHLY) {
-    return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped" };
+  // Folders that are not complete: those the plan wants to delete as unfinished, and every
+  // incomplete monthly copy. One folder listing each says which hold an unreadable manifest.json.
+  const plannedDaily = new Set(plan.deleteDaily);
+  const suspects = runs.filter((r) => !r.complete && (r.kind === "monthly" || plannedDaily.has(r.runId)));
+  const unreadable = (await mapInBatches(suspects, async (run) => ((await hasManifestFile(store, run.folderId)) ? run : null))).filter(
+    (run) => run !== null
+  );
+  const unreadableFolders = new Set(unreadable.map((r) => r.folderId));
+  const unreadableDaily = new Set(unreadable.filter((r) => r.kind === "daily").map((r) => r.runId));
+  const keptUnreadable = [...new Set(unreadable.map((r) => r.runId))].sort(newestFirst);
+
+  // Only what will really be trashed counts against the guard.
+  const deleteDaily = plan.deleteDaily.filter((id) => !unreadableDaily.has(id));
+  const deleteMonthly = plan.deleteMonthly;
+
+  if (deleteDaily.length > MAX_TRASH_DAILY || deleteMonthly.length > MAX_TRASH_MONTHLY) {
+    return { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: "guard-tripped", keptUnreadable };
   }
 
-  const dailyDoomed = new Set(plan.deleteDaily);
-  const monthlyDoomed = new Set(plan.deleteMonthly);
+  const dailyDoomed = new Set(deleteDaily);
+  const monthlyDoomed = new Set(deleteMonthly);
   const isDoomed = (r: { kind: "daily" | "monthly"; runId: string; complete: boolean }) =>
     r.kind === "daily" ? dailyDoomed.has(r.runId) : r.complete && monthlyDoomed.has(r.runId);
 
   for (const run of runs) {
     if (isDoomed(run)) await store.trash(run.folderId);
   }
-  const done = { trashedDaily: plan.deleteDaily, trashedMonthly: plan.deleteMonthly };
+  const done = { trashedDaily: deleteDaily, trashedMonthly: deleteMonthly, keptUnreadable };
 
   // A run that is still being written has uploaded pool files that no complete
   // run lists yet. Leave the whole pool alone until it finishes or is given up on.
@@ -148,8 +181,9 @@ export async function applyRetention(store: DriveStore, now: Date): Promise<Rete
     return { ...done, trashedPool: 0, skipped: null };
   }
 
-  const retained = runs.filter((r) => r.complete && !isDoomed(r));
-  // With no complete run there is nothing saying which pool files are in use.
+  // Every run that stays: the complete ones, and the kept unreadable ones (their files must stay restorable).
+  const retained = runs.filter((r) => unreadableFolders.has(r.folderId) || (r.complete && !isDoomed(r)));
+  // With nothing retained there is nothing saying which pool files are in use.
   if (retained.length === 0) return { ...done, trashedPool: 0, skipped: null };
 
   const referenced = new Set<string>();
@@ -164,6 +198,11 @@ export async function applyRetention(store: DriveStore, now: Date): Promise<Rete
 
   await mapInBatches(trashable, (id) => store.trash(id));
   return { ...done, trashedPool: trashable.length, skipped: null };
+}
+
+/** True when the folder holds a FILE named manifest.json (a folder of that name does not count), readable or not. A failed listing is not caught. */
+async function hasManifestFile(store: DriveStore, folderId: string): Promise<boolean> {
+  return (await store.list(folderId)).some((e) => !e.isFolder && e.name === MANIFEST_FILE);
 }
 
 /**
