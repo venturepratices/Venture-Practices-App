@@ -10,7 +10,7 @@ const CHIPS: Array<[Key, string]> = [
 
 export function FilterChips({ counts, selected, onToggle, onReset }: { counts: Record<Key, number>; selected: Set<Key>; onToggle: (kind: Key, multi: boolean) => void; onReset: () => void }) {
   return (
-    <div className="flex items-center gap-2 overflow-x-auto pb-1" role="group" aria-label="Filter by type">
+    <div className="flex items-center gap-2 overflow-x-auto overscroll-x-contain pb-1" role="group" aria-label="Filter by type">
       {CHIPS.map(([kind, label]) => {
         const on = selected.has(kind);
         return (
@@ -20,7 +20,7 @@ export function FilterChips({ counts, selected, onToggle, onReset }: { counts: R
             aria-pressed={on}
             onClick={(e) => onToggle(kind, e.shiftKey)}
             className={cn(
-              "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50",
+              "inline-flex shrink-0 items-center whitespace-nowrap gap-1.5 rounded-full border px-3 py-1 text-xs font-medium outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50",
               on ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:bg-muted",
             )}
           >

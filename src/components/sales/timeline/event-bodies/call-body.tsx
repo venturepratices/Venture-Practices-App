@@ -29,7 +29,7 @@ export function CallBody({ event, onJump }: BodyProps) {
               <span className="text-xs tabular-nums text-muted-foreground"></span>
             </div>
           </Panel>
-          <Panel title="AI summary"><p className="whitespace-pre-wrap">{na(str(r, "summary"))}</p></Panel>
+          <Panel title="AI summary"><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{na(str(r, "summary"))}</p></Panel>
         </>
       )}
       <Related raw={r} onJump={onJump} />

@@ -40,7 +40,7 @@ export function AdBody({ event, onJump }: BodyProps) {
         <Panel title="Ad creative">
           <div className="flex gap-3">
             <div className="flex size-16 shrink-0 items-center justify-center rounded-md bg-purple-50 text-xs text-purple-700 dark:bg-purple-900/20 dark:text-purple-300">Image</div>
-            <p className="whitespace-pre-wrap">{na(str(r, "adCopy"))}</p>
+            <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{na(str(r, "adCopy"))}</p>
           </div>
         </Panel>
       )}

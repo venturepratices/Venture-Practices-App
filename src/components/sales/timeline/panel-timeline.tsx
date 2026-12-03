@@ -6,7 +6,7 @@ import { getDealTimelineV2, getLeadTimelineV2 } from "@/lib/sales/api-client";
 import type { TimelineV2Page } from "@/lib/sales/timeline-v2";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { TimelineV2 } from "@/components/sales/timeline/timeline-v2";
+import { CompactHistory } from "@/components/sales/timeline/compact-history";
 
 type Shown = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; page: TimelineV2Page; version: number };
 
@@ -37,7 +37,7 @@ export function PanelTimeline({ target, refreshKey }: { target: { kind: "lead" |
   }, [target.kind, target.id, refreshKey, attempt]);
 
   if (shown.status === "ready") {
-    return <TimelineV2 key={`${target.id}:${shown.version}`} target={target} initial={shown.page} />;
+    return <CompactHistory key={`${target.id}:${shown.version}`} target={target} initial={shown.page} />;
   }
   if (shown.status === "error") {
     return (

@@ -324,14 +324,12 @@ function OwnerPicker({ data, onChanged }: { data: DealPanelData; onChanged: () =
   );
 }
 
-// Under the md breakpoint (768px) and on every touch screen, tablets included:
-// each chevron keeps its whole name at 12px (growing to fill a short pipeline,
-// never shrinking) and the bar scrolls sideways inside itself, instead of
-// squeezing every stage in as cut-off names or bare colours (C4, M11). A touch
-// cannot show the `title`. A mouse on a wider screen shares the width out as
-// in the mockup.
+// The panel is narrower than the viewport, so on every screen each chevron keeps
+// its whole name at 12px (growing to fill a short pipeline, never shrinking)
+// and the bar scrolls sideways inside itself, instead of squeezing every stage
+// in as cut-off names or bare colours (C4, M11).
 const STAGE_BUTTON =
-  "h-6 min-w-0 flex-1 px-2.5 text-[10.5px] font-semibold whitespace-nowrap outline-none transition-[filter,background-color,color] duration-150 [clip-path:polygon(0_0,calc(100%_-_7px)_0,100%_50%,calc(100%_-_7px)_100%,0_100%,7px_50%)] first:rounded-l-[5px] first:[clip-path:polygon(0_0,calc(100%_-_7px)_0,100%_50%,calc(100%_-_7px)_100%,0_100%)] enabled:hover:brightness-95 focus-visible:brightness-90 focus-visible:inset-ring-2 focus-visible:inset-ring-ring disabled:cursor-default motion-reduce:transition-none pointer-coarse:h-10 max-md:min-w-20 max-md:flex-[1_0_auto] max-md:px-3.5 max-md:text-xs pointer-coarse:min-w-20 pointer-coarse:flex-[1_0_auto] pointer-coarse:px-3.5 pointer-coarse:text-xs";
+  "h-6 min-w-20 flex-[1_0_auto] px-3.5 text-xs font-semibold whitespace-nowrap outline-none transition-[filter,background-color,color] duration-150 [clip-path:polygon(0_0,calc(100%_-_7px)_0,100%_50%,calc(100%_-_7px)_100%,0_100%,7px_50%)] first:rounded-l-[5px] first:[clip-path:polygon(0_0,calc(100%_-_7px)_0,100%_50%,calc(100%_-_7px)_100%,0_100%)] enabled:hover:brightness-95 focus-visible:brightness-90 focus-visible:inset-ring-2 focus-visible:inset-ring-ring disabled:cursor-default motion-reduce:transition-none pointer-coarse:h-10";
 
 /**
  * One chevron per stage (mockup `.stagebar`): passed stages green, the current
@@ -375,7 +373,7 @@ function StageBar({
       aria-label="Stage"
       aria-disabled={disabled || undefined}
       // `relative` also makes the bar the chevrons' offset parent, which the scroll above measures from.
-      className="relative mt-3 flex gap-0.5 max-md:overflow-x-auto max-md:overscroll-x-contain pointer-coarse:overflow-x-auto pointer-coarse:overscroll-x-contain"
+      className="relative mt-3 flex gap-0.5 overflow-x-auto overscroll-x-contain"
     >
       {stages.map((stage, index) => (
         <button
@@ -397,7 +395,7 @@ function StageBar({
                 : MUTED_TONE,
           )}
         >
-          <span className="block truncate">{stage.name}</span>
+          <span className="block">{stage.name}</span>
         </button>
       ))}
     </div>

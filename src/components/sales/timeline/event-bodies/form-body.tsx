@@ -24,7 +24,7 @@ export function FormBody({ event, onJump }: BodyProps) {
             { k: "Practice", v: na(str(resp, "practice")) },
             { k: "City", v: na(str(resp, "city")) },
             { k: "Monthly ad spend", v: na(str(resp, "monthlyAdSpend")) },
-            { k: "Message", v: <span className="whitespace-pre-wrap">{na(str(resp, "message"))}</span> },
+            { k: "Message", v: <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{na(str(resp, "message"))}</span> },
           ]}
         />
       </Panel>

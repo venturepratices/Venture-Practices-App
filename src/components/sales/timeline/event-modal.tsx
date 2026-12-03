@@ -32,7 +32,7 @@ export function EventModal({ event, onClose, onJump }: { event: TimelineEventV2 
     : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-w-[480px] p-0">
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-[480px] p-0">
         <div className="flex items-center gap-3 border-b p-4 pr-12">
           <span className={cn("flex size-9 shrink-0 items-center justify-center rounded-md", KIND_TINT[event.kind])}>
             <Icon className="size-4" aria-hidden="true" />
