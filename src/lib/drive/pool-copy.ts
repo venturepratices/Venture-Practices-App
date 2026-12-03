@@ -152,7 +152,7 @@ export async function sweepStaleTempDirs(now: number = Date.now()): Promise<void
 
 /**
  * The one test for "this pool file is locked": a name made by `poolStoredName` for a keyed
- * run (`.<8 hex>.enc`), with or without the `.e<16 hex>` suffix `resolveName` adds.
+ * run (`.<8 hex>.enc`), with or without the `.e<16 hex>` suffix `placeInPool` adds.
  */
 export function isEncryptedPoolName(name: string): boolean {
   return /\.[0-9a-f]{8}\.enc(\.e[0-9a-f]{16})?$/.test(name);

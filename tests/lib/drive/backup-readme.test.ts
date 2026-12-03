@@ -39,6 +39,12 @@ describe("the vault README", () => {
     expect(flat).toMatch(/without (the|that) key[^.]*cannot be (opened|read)/i);
   });
 
+  it("says Drive keeps an older version of a replaced file for about 30 days", () => {
+    const flat = README_TEXT.replace(/\s+/g, " ");
+    expect(flat).toMatch(/keeps an older version of a replaced file for about 30 days/i);
+    expect(flat).toMatch(/version history/i);
+  });
+
   it("is plain ASCII with no em or en dashes", () => {
     expect(README_TEXT).toMatch(/^[\x00-\x7F]*$/);
     for (const code of [0x2013, 0x2014]) expect(README_TEXT).not.toContain(String.fromCharCode(code));

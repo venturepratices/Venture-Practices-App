@@ -33,6 +33,9 @@ password manager). vault-key.json is useless without it.
 Not everything here is locked. Nights backed up before the key was set, and
 uploaded files copied before the key was set (their names do not end in .enc),
 stay readable to anyone who can open this Drive until a new vault is started.
+Google Drive also keeps an older version of a replaced file for about 30 days,
+so a night whose tables were locked after a readable attempt can still be read
+from Drive's version history until then.
 
 Without the key, the locked files cannot be opened by anyone, the app and the
 restore script included. If the key is lost, the locked part of this backup is

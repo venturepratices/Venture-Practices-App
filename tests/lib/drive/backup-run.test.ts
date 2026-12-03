@@ -102,6 +102,35 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Opening sales-files/a.pdf takes longer than a 50 ms budget, so a tick copies it and stops (in progress) before the next file. */
+function slowFirstCopy(blobs: FakeBlobSource) {
+  blobs.onOpen = async (item, content) => {
+    if (item.pathname === "sales-files/a.pdf") await new Promise((resolve) => setTimeout(resolve, 120));
+    return Readable.from([content]);
+  };
+}
+
+/** A store whose upload of `name` throws; everything else is real. */
+function refusingUpload(memory: MemoryDriveStore, name: string): DriveStore {
+  return new Proxy(memory, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop === "upload") {
+        return async (...args: Parameters<MemoryDriveStore["upload"]>) => {
+          if (args[1] === name) throw new Error("cannot edit this file");
+          return target.upload(...args);
+        };
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as DriveStore;
+}
+
+/** Adds a second file with the same name next to an existing one (what a lost Drive answer can leave behind). */
+function addDuplicate(store: MemoryDriveStore, folderId: string, name: string, bytes: Buffer): void {
+  (store as unknown as { addNode(p: string, n: string, f: boolean, b: Buffer, a: Record<string, string>): unknown }).addNode(folderId, name, false, bytes, {});
+}
+
 describe("runBackupTick: a complete plaintext run", () => {
   it("writes the agreed layout, with the manifest last and every count and hash matching the stored bytes", async () => {
     const blobs = new FakeBlobSource();
@@ -1348,14 +1377,6 @@ describe("runBackupTick: a Blob store that cannot be listed", () => {
     expect(paths(store)).toContain(`blobs/main/${poolFileName(item)}`);
   });
 
-  /** Two main-store blobs; opening the first one takes longer than the tick's budget, so tick 1 copies it and stops. */
-  function slowFirstCopy(blobs: FakeBlobSource) {
-    blobs.onOpen = async (item, content) => {
-      if (item.pathname === "sales-files/a.pdf") await new Promise((resolve) => setTimeout(resolve, 120));
-      return Readable.from([content]);
-    };
-  }
-
   it.each([
     ["every store", () => new Error("blob outage"), ["store:main", "store:assets"]],
     ["the main store only", () => new BlobListError([], ["main"], new Error("main outage")), ["store:main"]],
@@ -1581,5 +1602,130 @@ describe("runBackupTick: leftover temporary folders", () => {
       rmSync(stale, { recursive: true, force: true });
       rmSync(fresh, { recursive: true, force: true });
     }
+  });
+});
+
+describe("runBackupTick: wave 2 hardening", () => {
+  async function runFolderOf(store: MemoryDriveStore): Promise<string> {
+    return store.ensureFolder(await store.ensureFolder(store.rootId, "daily"), RUN1);
+  }
+
+  it("locks a plaintext progress record when the key is set the same day, even when the keyed tick finishes in one go", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "copied on tick one!");
+    blobs.add("sales-files/zz.pdf", "never reached on tick one, a longer file");
+    slowFirstCopy(blobs);
+    const { store, deps, clock } = setup({ blobs });
+    expect((await runBackupTick(deps, { budgetMs: 50 })).status).toBe("in-progress");
+    const plainRecord = read(store, `daily/${RUN1}/blobs-progress.json`);
+    // Control: the unkeyed record really is readable.
+    const plainEntries = JSON.parse(plainRecord.toString("utf8")) as { entries: string };
+    expect(gunzipSync(Buffer.from(plainEntries.entries, "base64")).toString("utf8")).toContain("sales-files/a.pdf");
+
+    blobs.onOpen = null;
+    clock.now = new Date("2026-12-03T10:30:00.000Z");
+    const second = await runBackupTick({ ...deps, masterKey });
+
+    expect(second).toMatchObject({ status: "complete", encrypted: true });
+    const record = JSON.parse(read(store, `daily/${RUN1}/blobs-progress.json`).toString("utf8")) as { entries: string; crypt?: unknown; dataKeyId: string | null };
+    expect(record.crypt).toBeDefined();
+    expect(record.dataKeyId).toMatch(/^[0-9a-f]{8}$/);
+    expect(() => gunzipSync(Buffer.from(record.entries, "base64"))).toThrow();
+    const raw = read(store, `daily/${RUN1}/blobs-progress.json`);
+    expect(raw.includes(Buffer.from("sales-files"))).toBe(false);
+    expect(raw.includes(Buffer.from(sha256Hex("copied on tick one!")))).toBe(false);
+  });
+
+  it("stops (no manifest) when a plaintext progress record cannot be locked", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "copied on tick one!");
+    blobs.add("sales-files/zz.pdf", "never reached on tick one, a longer file");
+    slowFirstCopy(blobs);
+    const memory = new MemoryDriveStore();
+    const { deps, clock } = setup({ store: memory, blobs });
+    await runBackupTick(deps, { budgetMs: 50 });
+
+    blobs.onOpen = null;
+    clock.now = new Date("2026-12-03T10:30:00.000Z");
+    const error = await runBackupTick({ ...deps, masterKey, store: refusingUpload(memory, "blobs-progress.json") }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(StaleTablePartError);
+    expect((error as Error).message).not.toMatch(/blobs-progress|sales-files/);
+    expect(paths(memory)).not.toContain(`daily/${RUN1}/manifest.json`);
+  });
+
+  it.each([
+    ["a number", 5],
+    ["a list holding an object", [{ file: "x" }]],
+  ])("treats a marker whose staleParts is %s as damaged: the half is redone and the run finishes", async (_label, bad) => {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "keeps the first tick in progress");
+    const { store, deps } = setup({ blobs });
+    await runBackupTick(deps, { budgetMs: 0 });
+    const marker = JSON.parse(read(store, `daily/${RUN1}/db-index.json`).toString("utf8")) as Record<string, unknown>;
+    await store.upload(await runFolderOf(store), "db-index.json", Buffer.from(JSON.stringify({ ...marker, staleParts: bad })));
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    expect(manifestOf(store, RUN1)).not.toHaveProperty("staleParts");
+  });
+
+  it.each([
+    ["a part the redo writes again", "clients.part-0001.json.gz"],
+    ["a stale part", "legacyNotes.part-0001.json.gz"],
+  ])("stops with StaleTablePartError when a duplicate plaintext copy of %s would survive the keyed redo", async (_label, name) => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "keeps the first tick in progress");
+    const { store, deps, clock } = setup({ blobs, tables: { ...defaultTables(), legacyNotes: rows(3, "old") } });
+    await runBackupTick(deps, { budgetMs: 0 });
+    const tables = await store.ensureFolder(await runFolderOf(store), "tables");
+    addDuplicate(store, tables, name, read(store, `daily/${RUN1}/tables/${name}`));
+    expect(store.files().filter((f) => f.path === `daily/${RUN1}/tables/${name}`)).toHaveLength(2);
+
+    deps.snapshot = async () => fakeSnapshot(defaultTables());
+    clock.now = new Date("2026-12-03T10:30:00.000Z");
+    const error = await runBackupTick({ ...deps, masterKey }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(StaleTablePartError);
+    expect((error as Error).message).not.toMatch(/clients|legacyNotes|part-/);
+    expect(paths(store)).not.toContain(`daily/${RUN1}/manifest.json`);
+  });
+
+  it("a keyed write whose duplicate copy holds the very same bytes still finishes", async () => {
+    const masterKey = randomBytes(32);
+    const { store, deps } = setup({ masterKey, blobs: (() => { const b = new FakeBlobSource(); b.add("sales-files/a.pdf", "x"); return b; })() });
+    await runBackupTick(deps, { budgetMs: 0 });
+    const tables = await store.ensureFolder(await runFolderOf(store), "tables");
+    addDuplicate(store, tables, "clients.part-0001.json.gz", read(store, `daily/${RUN1}/tables/clients.part-0001.json.gz`));
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+  });
+
+  it.each([
+    ["unkeyed", null],
+    ["keyed", randomBytes(32)],
+  ])("a progress record that cannot be saved does not fail an otherwise healthy %s tick, and the run completes", async (_label, masterKey) => {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "copied on tick one!");
+    blobs.add("sales-files/zz.pdf", "never reached on tick one, a longer file");
+    slowFirstCopy(blobs);
+    const memory = new MemoryDriveStore();
+    const { deps } = setup({ store: memory, blobs, masterKey });
+    deps.store = refusingUpload(memory, "blobs-progress.json");
+
+    const first = await runBackupTick(deps, { budgetMs: 50 });
+    expect(first.status).toBe("in-progress");
+    expect(paths(memory)).not.toContain(`daily/${RUN1}/blobs-progress.json`);
+
+    blobs.onOpen = null;
+    const second = await runBackupTick(deps);
+    expect(second).toMatchObject({ status: "complete", skipped: [] });
+    expect(manifestOf(memory, RUN1).blobs.count).toBe(2);
   });
 });
