@@ -29,6 +29,8 @@ export const OMITTED_TABLES: readonly string[] = ["sessions", "verificationToken
 
 export const MANIFEST_FILE = "manifest.json";
 export const BLOBS_INDEX_FILE = "blobs-index.json.gz";
+/** Plain JSON array of "<store>/<driveFileName>" pool files a run uses; readable without the key so retention and the guardian script can find unreferenced pool files. */
+export const POOL_REFS_FILE = "pool-refs.json";
 export const DAILY_FOLDER = "daily";
 export const MONTHLY_FOLDER = "monthly";
 export const TABLES_FOLDER = "tables";
