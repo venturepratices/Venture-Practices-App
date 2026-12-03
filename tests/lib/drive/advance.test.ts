@@ -1077,6 +1077,165 @@ describe("advanceBackup: the lease around the whole step", () => {
   });
 });
 
+describe("advanceBackup: the app's own stale-backup alert (09:xx fresh start, before the backup)", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const dayId = (n: number) => dateKey(new Date(NOW.getTime() - n * DAY_MS));
+
+  /** A rig whose alerts are also recorded in the call log, so their place before the tick shows. */
+  function loggedAlertRig() {
+    const r = rig();
+    r.deps.alert = async (message) => {
+      m.calls.push(`alert:${message.title}`);
+      r.alerts.push(message);
+    };
+    return r;
+  }
+
+  it("alerts when the newest complete backup is 2 or more days old, before the backup starts", async () => {
+    const { deps, first, alerts } = loggedAlertRig();
+    await seedRun(first, dayId(2));
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].lines.join(" ")).toContain("2 days");
+    expect(alerts[0].lines.join(" ")).toContain(dayId(2));
+    expect(m.calls.indexOf("alert:" + alerts[0].title)).toBeLessThan(m.calls.indexOf("tick"));
+    expect(m.calls.indexOf("alert:" + alerts[0].title)).toBeGreaterThan(m.calls.indexOf("checkWritable"));
+    expect(m.runBackupTick).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the health check's own reasons once the backup is failing (3 or more days old, or none complete)", async () => {
+    const reasons = ["No complete backup in the last 2 days. The newest complete backup is from X, 4 days ago."];
+    for (const seed of [4, "unfinished"] as const) {
+      m.assessHealth.mockReset();
+      m.assessHealth.mockReturnValueOnce({ status: "failing", lastCompleteRunId: null, reasons }).mockReturnValue(okHealth);
+      const { deps, first, alerts } = loggedAlertRig();
+      if (seed === "unfinished") {
+        const daily = await first.ensureFolder(first.rootId, "daily");
+        await first.upload(await first.ensureFolder(daily, dayId(1)), "db-index.json", Buffer.from("{}")); // a run folder with no manifest
+      } else {
+        await seedRun(first, dayId(seed));
+      }
+      await advanceBackup({ chain: 0, verify: true }, deps);
+      expect(alerts[0].lines).toEqual(reasons);
+      expect(m.calls.indexOf("alert:" + alerts[0].title)).toBeLessThan(m.calls.indexOf("tick")); // before the backup, not after it
+      const precheck = m.assessHealth.mock.calls[0];
+      expect(precheck).toHaveLength(2); // the runs and the time, no extra facts (the health step after the tick passes a third)
+      expect(Array.isArray(precheck[0])).toBe(true);
+      expect(precheck[1]).toEqual(NOW);
+    }
+  });
+
+  it("stays quiet for a backup that is 0 or 1 day old, and for a vault with no earlier run (just set up)", async () => {
+    for (const age of [0, 1]) {
+      const { deps, first, alerts } = rig();
+      await seedRun(first, dayId(age));
+      await advanceBackup({ chain: 0, verify: true }, deps);
+      expect(alerts).toEqual([]);
+    }
+    const empty = rig();
+    await advanceBackup({ chain: 0, verify: true }, empty.deps);
+    expect(empty.alerts).toEqual([]);
+  });
+
+  it("only runs on a fresh start of the 09:xx pass (chain 0 and verify)", async () => {
+    for (const options of [
+      { chain: 0, verify: false },
+      { chain: 1, verify: true, runId: RUN },
+      { chain: 2, verify: false, runId: RUN },
+    ]) {
+      const { deps, first, alerts } = rig();
+      await seedRun(first, dayId(5));
+      await advanceBackup(options, deps);
+      expect(alerts.filter((a) => /falling behind/i.test(a.title))).toEqual([]);
+    }
+  });
+
+  it("never fails or delays the backup when the listing fails", async () => {
+    const { deps, first, alerts } = rig();
+    await seedRun(first, dayId(5));
+    const base = deps.primary as DriveStore;
+    let thrown = false;
+    deps.primary = new Proxy(base, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target) as (...args: unknown[]) => Promise<unknown>;
+        if (typeof value !== "function") return value;
+        if (prop === "list") {
+          return async (...args: unknown[]) => {
+            if (args[0] === first.rootId && !thrown) {
+              thrown = true;
+              throw new Error("SECRET-LIST-FAILURE");
+            }
+            return value.apply(target, args);
+          };
+        }
+        return value.bind(target);
+      },
+    });
+    const result = asResult(await advanceBackup({ chain: 0, verify: true }, deps));
+    expect(result.status).toBe("complete");
+    expect(m.runBackupTick).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(alerts)).not.toContain("SECRET-LIST-FAILURE");
+    expect(alerts.filter((a) => /falling behind/i.test(a.title))).toEqual([]);
+  });
+
+  it("gives up after a couple of seconds when the listing hangs, and the backup goes ahead", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { deps, first } = rig();
+      await seedRun(first, dayId(5));
+      const base = deps.primary as DriveStore;
+      let hung = false;
+      deps.primary = new Proxy(base, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target) as (...args: unknown[]) => Promise<unknown>;
+          if (typeof value !== "function") return value;
+          if (prop === "list") {
+            return (...args: unknown[]) => {
+              if (args[0] === first.rootId && !hung) {
+                hung = true;
+                return new Promise(() => {}); // never answers
+              }
+              return value.apply(target, args);
+            };
+          }
+          return value.bind(target);
+        },
+      });
+      const pending = advanceBackup({ chain: 0, verify: true }, deps);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(m.runBackupTick).not.toHaveBeenCalled(); // still waiting, but only briefly
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(asResult(await pending).status).toBe("complete");
+      expect(m.runBackupTick).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("advanceBackup: Drive not configured in production", () => {
+  it("alerts once, with fixed text and no setting values, when this is the production deployment", async () => {
+    const { deps, alerts } = rig();
+    const result = await advanceBackup(
+      { chain: 0, verify: false },
+      { ...deps, primary: null, env: { VERCEL_ENV: "production", GOOGLE_DRIVE_BACKUP_FOLDER_ID: "", BACKUP_ENCRYPTION_KEY: MASTER_KEY_B64 } }
+    );
+    expect(result).toEqual({ skipped: "drive-not-configured" });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].lines.join(" ")).toContain("GOOGLE_DRIVE_");
+    expect(JSON.stringify(alerts)).not.toContain(MASTER_KEY_B64);
+    expect(m.runBackupTick).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet on previews, in development and when the environment is not named", async () => {
+    for (const VERCEL_ENV of ["preview", "development", "", undefined]) {
+      const { deps, alerts } = rig();
+      await advanceBackup({ chain: 0, verify: false }, { ...deps, primary: null, env: { VERCEL_ENV } });
+      expect(alerts).toEqual([]);
+    }
+  });
+});
+
 describe("advanceBackup: the lease settle delay", () => {
   it("costs exactly one settle delay for a quiet lease, and none when the lease is held", async () => {
     const quiet = rig();

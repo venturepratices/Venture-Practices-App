@@ -62,6 +62,48 @@ const MAX_FILES_IN_ALERT = 5;
  */
 const VERIFIED_LOOKBACK_RUNS = 8;
 
+/** The stale check is given this long; a slow Drive must not delay the backup. */
+const STALE_CHECK_MAX_MS = 2_500;
+/** The newest complete backup this many days old (whole UTC days) or more is worth an alert before the backup starts. */
+const STALE_CHECK_DAYS = 2;
+
+/**
+ * The app's own "the backups have stopped" alert. The health check after a finished run can never fire
+ * for a run that never finishes (or a database half killed every tick, or Drive missing), so on the 09:xx
+ * fresh start, BEFORE the slice, the vault is looked at once: when the newest complete backup is 2 or more
+ * days old (or there is none although the vault has earlier run folders) the admins are told. Reuses the health
+ * check's own reasons when it calls the vault failing; otherwise a fixed sentence with a count and a date.
+ * Never throws and never takes more than STALE_CHECK_MAX_MS: whatever goes wrong is ignored, the backup goes on.
+ */
+export async function staleCheck(primary: DriveStore, runId: string, now: () => Date, alert: AlertFn): Promise<void> {
+  const work = (async () => {
+    try {
+      const runs = await listRuns(primary, now());
+      // Today's own run folder (the lease has just made it) is not history: with nothing else the vault was just set up.
+      if (runs.every((r) => r.runId === runId)) return;
+      const newest = runs.find((r) => r.kind === "daily" && r.complete);
+      if (newest && newest.ageDays < STALE_CHECK_DAYS) return;
+      const health = assessHealth(runs, now());
+      const lines =
+        health.status === "failing" && health.reasons.length > 0
+          ? health.reasons
+          : [`The newest complete backup is ${newest?.ageDays ?? "more than a few"} days old (from ${newest?.runId ?? "an unknown day"}), and today's has not finished yet. The backup is being tried again now.`];
+      await alert({ title: "The Google Drive backup is falling behind", lines });
+    } catch {
+      // Never fails the backup.
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, STALE_CHECK_MAX_MS);
+  });
+  try {
+    await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function elapsedMs(run: Pick<Run, "now" | "startedAt">): number {
   return run.now().getTime() - run.startedAt;
 }

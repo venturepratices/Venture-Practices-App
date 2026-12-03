@@ -387,6 +387,7 @@ describe("GET /api/cron/backup-to-drive: with the real backup step underneath", 
       "GOOGLE_DRIVE_MIRROR_IMPERSONATE_EMAIL",
       "BACKUP_ENCRYPTION_KEY",
       "VERCEL_GIT_COMMIT_SHA",
+      "VERCEL_ENV",
     ]) {
       vi.stubEnv(name, "");
     }
@@ -399,6 +400,14 @@ describe("GET /api/cron/backup-to-drive: with the real backup step underneath", 
     expect(await res.json()).toEqual({ ok: false, skipped: "drive-not-configured" });
     expect(m.runBackupTick).not.toHaveBeenCalled();
     expect(m.alertAdmins).not.toHaveBeenCalled();
+  });
+
+  it("still answers 200 skipped, and alerts once, when production has no Drive variable", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    const res = await route.GET(request());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: false, skipped: "drive-not-configured" });
+    expect(m.alertAdmins).toHaveBeenCalledTimes(1);
   });
 
   it("passes a valid ?run= to the backup tick as the run to continue", async () => {

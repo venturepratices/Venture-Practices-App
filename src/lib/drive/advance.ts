@@ -8,6 +8,7 @@ import {
   mirrorStep,
   readBack,
   readRuns,
+  staleCheck,
   tidy,
   type AlertFn,
   type HealthSummary,
@@ -132,13 +133,24 @@ async function advance(options: AdvanceOptions, deps: AdvanceDeps, alert: AlertF
   const runId = options.runId ?? dateKey(now());
 
   const primary = deps.primary === undefined ? vaultFromEnv(env) : deps.primary;
-  if (!primary) return { skipped: "drive-not-configured" };
+  if (!primary) {
+    // The route's own warning is easy to miss: in production a missing Drive setup is worth an alert (once per call).
+    if (env.VERCEL_ENV === "production") {
+      await alert({
+        title: "The Google Drive backup is not set up",
+        lines: ["This deployment has no Google Drive backup settings, so nothing is being backed up to Drive. Check the GOOGLE_DRIVE_ variables in Vercel."],
+      });
+    }
+    return { skipped: "drive-not-configured" };
+  }
   const masterKey = parseMasterKey(env.BACKUP_ENCRYPTION_KEY);
 
   const lease = await takeLease(primary, runId, deps.holder ?? randomUUID(), now, { sleep: deps.sleep });
   if (!lease) return { skipped: "tick-in-progress" };
   try {
     await primary.checkWritable();
+    // The 09:xx pass first looks at how old the newest complete backup is (the in-app alert for a backup that has stopped).
+    if (options.chain === 0 && options.verify) await staleCheck(primary, runId, now, alert);
     const tick = await runBackupTick(
       {
         store: primary,
