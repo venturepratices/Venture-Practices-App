@@ -136,7 +136,7 @@ function keyedProp(dataKey: Buffer, label: "etag" | "sha256", value: string): st
 }
 
 /** The plaintext sha256 sealed with the data key, bound to this pool file: `<nonce>.<ciphertext>.<tag>` (base64, 86 characters). */
-function sealSha(dataKey: Buffer, store: BlobItem["store"], name: string, sha: string): string {
+export function sealSha(dataKey: Buffer, store: BlobItem["store"], name: string, sha: string): string {
   const sealed = encryptBuffer(dataKey, Buffer.from(sha, "hex"), aadPoolSha(store, name));
   return `${sealed.crypt.nonce}.${sealed.data.toString("base64")}.${sealed.crypt.tag}`;
 }

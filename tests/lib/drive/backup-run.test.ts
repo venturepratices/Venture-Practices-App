@@ -42,7 +42,7 @@ import {
 } from "@/lib/drive/crypto";
 import { OMITTED_TABLES, gunzipJson, gzipJson, parseManifest, poolFileName, sha256Hex } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import { isEncryptedPoolName } from "@/lib/drive/pool-copy";
+import { isEncryptedPoolName, sealSha } from "@/lib/drive/pool-copy";
 import { verifyRun } from "@/lib/drive/restore";
 import type { BlobIndexEntry, DriveStore, EncryptionInfo, Manifest } from "@/lib/drive/types";
 
@@ -2425,5 +2425,25 @@ describe("runBackupTick: finish (the day's last tick)", () => {
     expect((await runBackupTick(deps, { budgetMs: 0 })).status).toBe("in-progress");
     const result = await runBackupTick(deps, { budgetMs: 0 });
     expect(result).toMatchObject({ status: "in-progress", remaining: 3, skipped: [] });
+  });
+});
+
+describe("runBackupTick: a locked pool file's sealed sha256", () => {
+  it("is not trusted when the box, though bound to this file, holds a sha256 the keyed property does not match", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "payload bytes");
+    const { store, deps, clock } = setup({ blobs, masterKey });
+    await runBackupTick(deps);
+    const dataKey = openVaultKey(masterKey, manifestOf(store, RUN1).encryption as EncryptionInfo);
+    const folder = await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main");
+    const [file] = await poolEntries(store, "main");
+    const forged = sealSha(dataKey, "main", file.name, sha256Hex("something else"));
+    await store.upload(folder, file.name, read(store, `blobs/main/${file.name}`), { appProperties: { ...file.appProperties, sha256Box: forged } });
+
+    clock.now = DAY2;
+    await runBackupTick(deps);
+
+    expect(blobs.opened.get("sales-files/a.pdf")).toBe(2);
   });
 });
