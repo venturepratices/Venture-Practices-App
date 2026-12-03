@@ -6,6 +6,7 @@ import { listRuns, readManifest } from "@/lib/drive/runs";
 import type { Manifest } from "@/lib/drive/types";
 
 import { makeManifest } from "./fixtures";
+import { createTempFolderStore } from "./local-store-helper";
 
 /** Creates `<root>/<kind>/<name>/` and, when given, writes a manifest.json into it. */
 async function addRun(
@@ -59,6 +60,56 @@ describe("readManifest", () => {
     const outage = new Error("Drive is down");
     store.failNth("download", 1, outage);
     await expect(readManifest(store, folder)).rejects.toBe(outage);
+  });
+});
+
+describe("readManifest and listRuns over a downloaded folder (LocalFolderStore)", () => {
+  // The offline restore (`--from-folder`) reads runs through LocalFolderStore,
+  // whose root id is "" and whose entry ids are relative paths.
+  it("lists runs and reads manifests from a vault copied to disk", async () => {
+    const good = makeManifest();
+    const month = makeManifest({ runId: "2026-11-01" });
+    const { store, cleanup } = await createTempFolderStore({
+      "README-HOW-TO-READ-THIS-BACKUP.txt": "hello",
+      blobs: { main: { "logo.png__01234567": "png bytes" } },
+      daily: {
+        "2026-12-03": { "manifest.json": JSON.stringify(good), "blobs-index.json.gz": "x", tables: { "teamMembers.part-0001.json.gz": "y" } },
+        "2026-12-02": { "blobs-index.json.gz": "a run that was killed before its manifest" },
+        "2026-12-01": { "manifest.json": "this is not json" },
+        "not-a-run": { "manifest.json": JSON.stringify(good) },
+      },
+      monthly: { "2026-11": { "manifest.json": JSON.stringify(month) } },
+    });
+    try {
+      expect(store.rootId).toBe("");
+
+      const runs = await listRuns(store, NOW);
+
+      expect(runs.map((r) => [r.kind, r.runId, r.complete, r.ageDays])).toEqual([
+        ["daily", "2026-12-03", true, 0],
+        ["daily", "2026-12-02", false, 1],
+        ["daily", "2026-12-01", false, 2],
+        ["monthly", "2026-11", true, 32],
+      ]);
+      expect(runs[0].folderId).toBe("daily/2026-12-03");
+      expect(runs[0].manifest).toEqual(good);
+      expect(runs[3].manifest).toEqual(month);
+
+      expect(await readManifest(store, "daily/2026-12-03")).toEqual(good);
+      expect(await readManifest(store, "daily/2026-12-02")).toBeNull();
+      await expect(readManifest(store, "daily/2026-12-01")).rejects.toBeInstanceOf(ManifestError);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("lists nothing for an empty downloaded folder", async () => {
+    const { store, cleanup } = await createTempFolderStore({});
+    try {
+      expect(await listRuns(store, NOW)).toEqual([]);
+    } finally {
+      await cleanup();
+    }
   });
 });
 

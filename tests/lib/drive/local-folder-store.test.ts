@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { LocalFolderStore } from "@/lib/drive/local-folder-store";
 
-import { createTempFolderStore } from "./local-store-helper";
+import { createTempFolderStore, writeSeedTree } from "./local-store-helper";
 import { describeDriveStoreContract } from "./store-contract";
 
 // Only the read-side contract tests run here: the writing group skips itself
@@ -89,9 +89,29 @@ describe("LocalFolderStore", () => {
   });
 
   describe("ids that point outside the folder", () => {
+    // The guard's own message. The not-found messages also say "folder", so
+    // matching on that word alone would pass even with the guard deleted.
+    const GUARD_MESSAGE = /does not point to a place inside the backup folder/;
+    const SECRET = "TOP-SECRET-OUTSIDE-THE-BACKUP-FOLDER";
+
+    /**
+     * A vault directory with a real file planted NEXT TO it (`<parent>/secret.txt`),
+     * so an id that escapes with ".." would find and return it.
+     */
+    async function makeVaultWithSecretOutside(): Promise<LocalFolderStore> {
+      const parent = await mkdtemp(join(tmpdir(), "local-store-escape-"));
+      cleanups.push(() => rm(parent, { recursive: true, force: true }));
+      const vault = join(parent, "vault");
+      await writeSeedTree(vault, { "a.txt": "a", sub: { "b.txt": "b" } });
+      await writeFile(join(parent, "secret.txt"), SECRET);
+      return new LocalFolderStore(vault);
+    }
+
     it.each([
       ["parent directory", "../secret.txt"],
       ["parent directory inside a path", "sub/../../secret.txt"],
+      ["parent directory alone", ".."],
+      ["parent directory by backslash", "..\\secret.txt"],
       ["current directory segment", "./a.txt"],
       ["absolute path", "/etc/passwd"],
       ["windows drive path", "C:/Windows/win.ini"],
@@ -99,11 +119,38 @@ describe("LocalFolderStore", () => {
       ["empty segment", "sub//a.txt"],
       ["trailing slash", "sub/"],
       ["null byte", "a.txt\0"],
-    ])("rejects a %s", async (_label, id) => {
-      const { store } = await make({ "a.txt": "a", sub: { "b.txt": "b" } });
-      await expect(store.download(id)).rejects.toThrow(/folder/i);
-      await expect(store.list(id)).rejects.toThrow(/folder/i);
-      await expect(store.openStream(id)).rejects.toThrow(/folder/i);
+    ])("rejects a %s with the guard's own message", async (_label, id) => {
+      const store = await makeVaultWithSecretOutside();
+      await expect(store.download(id)).rejects.toThrow(GUARD_MESSAGE);
+      await expect(store.list(id)).rejects.toThrow(GUARD_MESSAGE);
+      await expect(store.openStream(id)).rejects.toThrow(GUARD_MESSAGE);
+    });
+
+    it("never returns, streams or lists a real file that sits outside the folder", async () => {
+      const store = await makeVaultWithSecretOutside();
+      const leaked: string[] = [];
+
+      for (const id of ["../secret.txt", "sub/../../secret.txt", "..\\secret.txt"]) {
+        await store.download(id).then((bytes) => leaked.push(bytes.toString()), () => undefined);
+        await store
+          .openStream(id)
+          .then(async (stream) => {
+            for await (const chunk of stream) leaked.push(Buffer.from(chunk).toString());
+          })
+          .catch(() => undefined);
+      }
+      for (const id of ["..", "sub/.."]) {
+        await store.list(id).then((entries) => leaked.push(...entries.map((e) => e.name)), () => undefined);
+      }
+
+      expect(leaked.join("\n")).not.toContain(SECRET);
+      expect(leaked.join("\n")).not.toContain("secret.txt");
+    });
+
+    it("still reads the files that really are inside the folder", async () => {
+      const store = await makeVaultWithSecretOutside();
+      expect((await store.download("sub/b.txt")).toString()).toBe("b");
+      expect((await store.list("")).map((e) => e.name)).toEqual(["a.txt", "sub"]);
     });
   });
 

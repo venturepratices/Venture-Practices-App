@@ -70,7 +70,11 @@ export type BlobSource = {
   open(item: BlobItem): Promise<Readable>;
 };
 
-/** One gzip JSON file holding up to PART_ROWS rows of a table. `file` is a file name inside the run's `tables/` folder. */
+/**
+ * One gzip JSON file holding up to PART_ROWS rows of a table. `file` is a file
+ * name inside the run's `tables/` folder (compare `Manifest.blobs.index.file`,
+ * which is relative to the run folder itself).
+ */
 export type PartEntry = { file: string; rows: number; bytes: number; sha256: string };
 
 export type TableEntry = { rows: number; parts: PartEntry[] };
@@ -108,6 +112,12 @@ export type Manifest = {
   omittedTables: string[];
   tables: Record<string, TableEntry>;
   blobs: {
+    /**
+     * The run's blob index. `file` is a name directly inside the RUN folder
+     * (next to manifest.json, e.g. "blobs-index.json.gz"), NOT inside
+     * `tables/`: unlike `PartEntry.file`, which is relative to `tables/`.
+     * Null when the run has no blob index.
+     */
     index: { file: string; bytes: number; sha256: string } | null;
     count: number;
     totalBytes: number;

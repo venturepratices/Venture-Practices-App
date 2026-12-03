@@ -13,6 +13,13 @@
  * which can quote a piece of the text it choked on.
  */
 
+/**
+ * The parsed service account key. `private_key` is a NON-ENUMERABLE property:
+ * read it by name (`credentials.private_key`, which is what the Google auth
+ * library does), but do not spread or copy the object to carry it along (a
+ * `{ ...credentials }` copy has no private_key). That is deliberate, so a
+ * stray `console.log(config)` or `JSON.stringify(config)` never prints it.
+ */
 export type DriveCredentials = {
   client_email: string;
   private_key: string;
@@ -97,12 +104,18 @@ function parseCredentials(raw: string): DriveCredentials {
     );
   }
 
-  return {
-    ...account,
-    client_email: clientEmail.trim(),
-    // Pasted into some dashboards, the key's line breaks arrive as the two characters backslash and n.
-    private_key: privateKey.replace(/\\n/g, "\n"),
-  };
+  const credentials = { ...account, client_email: clientEmail.trim() } as DriveCredentials;
+  // Pasted into some dashboards, the key's line breaks arrive as the two characters backslash and n.
+  const normalizedKey = privateKey.replace(/\\n/g, "\n");
+  // Not enumerable, so JSON.stringify, console.log, util.inspect, Object.keys and
+  // a spread all leave it out: a stray log of the config cannot print the key.
+  Object.defineProperty(credentials, "private_key", {
+    value: normalizedKey,
+    enumerable: false,
+    writable: true,
+    configurable: true,
+  });
+  return credentials;
 }
 
 /** The parsed value when `text` is a JSON object, else null. Never throws and never reports why. */

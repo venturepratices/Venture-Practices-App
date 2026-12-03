@@ -1,3 +1,5 @@
+import { inspect } from "node:util";
+
 import { describe, expect, it } from "vitest";
 
 import { DriveConfigError, getDriveConfig } from "@/lib/drive/config";
@@ -91,6 +93,37 @@ describe("getDriveConfig", () => {
 
   it("trims the folder id", () => {
     expect(getDriveConfig({ [JSON_VAR]: JSON.stringify(SERVICE_ACCOUNT), [FOLDER_VAR]: "  abc_DEF-123\n" })!.folderId).toBe("abc_DEF-123");
+  });
+
+  it("keeps the private key out of JSON.stringify, console.log and util.inspect, but still readable by name", () => {
+    const config = getDriveConfig({ [JSON_VAR]: JSON.stringify(SERVICE_ACCOUNT), [FOLDER_VAR]: "folder-123" })!;
+
+    // Read by property name, which is how the Google auth library takes it.
+    expect(config.credentials.private_key).toBe(FAKE_PRIVATE_KEY);
+
+    // A stray log or serialization of the whole config must not print it.
+    const printed = [
+      JSON.stringify(config),
+      JSON.stringify(config.credentials),
+      inspect(config, { depth: 10 }),
+      inspect(config.credentials, { depth: 10 }),
+      String(Object.keys(config.credentials)),
+    ].join("\n");
+    expect(printed).not.toContain(FAKE_KEY_BODY);
+    expect(printed).not.toContain("PRIVATE KEY");
+    expect(Object.keys(config.credentials)).not.toContain("private_key");
+
+    // The harmless fields still show, so a log line is still useful.
+    expect(printed).toContain(SERVICE_ACCOUNT.client_email);
+    expect(printed).toContain("folder-123");
+  });
+
+  it("gives the same private key from the JSON and base64 forms (toEqual cannot see hidden fields)", () => {
+    const json = JSON.stringify(SERVICE_ACCOUNT);
+    const fromJson = getDriveConfig({ [JSON_VAR]: json, [FOLDER_VAR]: "f" })!;
+    const fromBase64 = getDriveConfig({ [JSON_VAR]: asBase64(json), [FOLDER_VAR]: "f" })!;
+    expect(fromBase64.credentials.private_key).toBe(fromJson.credentials.private_key);
+    expect(fromJson.credentials.private_key).toBe(FAKE_PRIVATE_KEY);
   });
 
   it("reads process.env when no environment is passed", () => {
