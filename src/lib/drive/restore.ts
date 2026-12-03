@@ -490,7 +490,7 @@ type Inspection = {
 async function inspectRun(
   store: DriveStore,
   run: ResolvedRun,
-  opts: { dataKey: Buffer | null; sampleBlobs: number; keepRows: boolean; includeBlobs: boolean }
+  opts: { dataKey: Buffer | null; sampleBlobs: number; sampleMaxBytes?: number; keepRows: boolean; includeBlobs: boolean }
 ): Promise<Inspection> {
   const { manifest } = run;
   const deep = manifest.encryption === "none" || opts.dataKey !== null;
@@ -533,7 +533,10 @@ async function inspectRun(
 
     if (index.entries && opts.sampleBlobs > 0) {
       const pool = new PoolListings(store);
-      const sample = pickSample(index.entries, opts.sampleBlobs);
+      // A pool file bigger than sampleMaxBytes (by the size in the locked index) is never read: a time-boxed caller cannot afford it.
+      const limit = opts.sampleMaxBytes;
+      const candidates = limit === undefined ? index.entries : index.entries.filter((entry) => entry.size <= limit);
+      const sample = pickSample(candidates, opts.sampleBlobs);
       const outcomes = await inBatches(sample, READS_AT_ONCE, (entry) => checkPoolFile(pool, store, entry, opts.dataKey));
       checked += sample.length;
       sample.forEach((entry, i) => {
@@ -554,6 +557,8 @@ async function inspectRun(
  * the key (or for a plaintext run) it also checks every authentication tag,
  * unzips each part, compares row counts, checks the blob index, and opens
  * `sampleBlobs` (default 0) random pool files and matches their plaintext sha256.
+ * `sampleMaxBytes` (default: no limit) leaves out of that sample every pool file whose
+ * size in the blob index is bigger, so a caller with a time limit never opens a huge file.
  *
  * It never throws because of a bad file: those become `problems`. It does throw
  * for a ref that names no run, and WrongKeyError for a key that does not open
@@ -562,7 +567,7 @@ async function inspectRun(
 export async function verifyRun(
   store: DriveStore,
   ref: "latest" | string | ResolvedRun,
-  opts: { masterKey: Buffer | null; sampleBlobs?: number }
+  opts: { masterKey: Buffer | null; sampleBlobs?: number; sampleMaxBytes?: number }
 ): Promise<VerifyReport> {
   const run = typeof ref === "string" ? await resolveRun(store, ref) : ref;
   const dataKey = run.manifest.encryption !== "none" && opts.masterKey ? openDataKey(opts.masterKey, run.manifest.encryption) : null;
@@ -570,6 +575,7 @@ export async function verifyRun(
   const inspection = await inspectRun(store, run, {
     dataKey,
     sampleBlobs: opts.sampleBlobs ?? 0,
+    sampleMaxBytes: opts.sampleMaxBytes,
     keepRows: false,
     includeBlobs: true,
   });

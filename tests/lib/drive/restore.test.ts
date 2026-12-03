@@ -339,6 +339,38 @@ describe("verifyRun", () => {
       expect(sampled).toEqual({ ok: true, keyChecked: true, checked: 6, problems: [] });
     });
 
+    it("leaves pool files bigger than sampleMaxBytes unread when sampling, and reads every size when it is not given", async () => {
+      const small = { store: "main" as const, pathname: "archive/small.txt", bytes: Buffer.from("AAAA") };
+      const large = { store: "assets" as const, pathname: "assets/c1/large.bin", bytes: randomBytes(2000) };
+      const f = await buildRun({ blobs: [small, large] });
+      const largeEntry = f.blobEntries.find((e) => e.pathname === large.pathname);
+      if (!largeEntry) throw new Error("fixture has the large file");
+      await changeFile(f.store, largeEntry.driveFileId, (bytes) => flipByte(bytes));
+
+      // No limit (today's behavior): the damaged large file is found.
+      const open = vi.spyOn(f.store, "openStream");
+      const all = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10 });
+      expect(all.ok).toBe(false);
+      expect(all.problems.join("\n")).toContain(largeEntry.driveFileName);
+      expect(open).toHaveBeenCalledTimes(2);
+
+      // A limit below its size: the large file is neither read nor counted, the small one still is.
+      open.mockClear();
+      const capped = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10, sampleMaxBytes: 1999 });
+      expect(capped).toEqual({ ok: true, keyChecked: true, checked: 5, problems: [] });
+      expect(open).toHaveBeenCalledTimes(1);
+
+      // A file exactly at the limit is still sampled.
+      const exact = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10, sampleMaxBytes: 2000 });
+      expect(exact.ok).toBe(false);
+
+      // The limit never turns sampling on by itself.
+      open.mockClear();
+      const off = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleMaxBytes: 1999 });
+      expect(off.checked).toBe(4);
+      expect(open).not.toHaveBeenCalled();
+    });
+
     it("names a damaged blob index", async () => {
       const f = await buildRun({ blobs: BLOBS });
       await changeFile(f.store, `${f.runPath}/blobs-index.json.gz`, (bytes) => flipByte(bytes));
