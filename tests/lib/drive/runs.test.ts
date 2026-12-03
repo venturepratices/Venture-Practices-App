@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ManifestError } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import { listRuns, readManifest } from "@/lib/drive/runs";
+import { isFutureRunId, listRuns, readManifest } from "@/lib/drive/runs";
 import type { Manifest } from "@/lib/drive/types";
 
 import { makeManifest } from "./fixtures";
@@ -255,5 +255,47 @@ describe("listRuns", () => {
     await store.trash(trashed);
 
     expect((await listRuns(store, NOW)).map((r) => r.runId)).toEqual(["2026-12-03"]);
+  });
+});
+
+describe("isFutureRunId", () => {
+  // A run is "from the future" when its date is more than one UTC day after today (a one day tolerance for clocks).
+  // A month is from the future when it is after the current UTC month.
+  const at = (iso: string) => new Date(iso);
+
+  it("treats today, yesterday and tomorrow as normal (tomorrow is the one day tolerance)", () => {
+    expect(isFutureRunId("2026-12-03", at("2026-12-03T15:30:00Z"))).toBe(false);
+    expect(isFutureRunId("2026-12-02", at("2026-12-03T15:30:00Z"))).toBe(false);
+    expect(isFutureRunId("2026-12-04", at("2026-12-03T15:30:00Z"))).toBe(false);
+    expect(isFutureRunId("2026-12-04", at("2026-12-03T00:00:00Z"))).toBe(false);
+    expect(isFutureRunId("2026-12-04", at("2026-12-03T23:59:59Z"))).toBe(false);
+  });
+
+  it("treats a day more than one day ahead as the future, at any time of day", () => {
+    expect(isFutureRunId("2026-12-05", at("2026-12-03T00:00:00Z"))).toBe(true);
+    expect(isFutureRunId("2026-12-05", at("2026-12-03T23:59:59Z"))).toBe(true);
+    expect(isFutureRunId("2099-01-01", at("2026-12-03T15:30:00Z"))).toBe(true);
+  });
+
+  it("works across a month and a year boundary", () => {
+    expect(isFutureRunId("2027-01-01", at("2026-12-31T10:00:00Z"))).toBe(false);
+    expect(isFutureRunId("2027-01-02", at("2026-12-31T10:00:00Z"))).toBe(true);
+    expect(isFutureRunId("2026-12-01", at("2026-11-30T23:00:00Z"))).toBe(false);
+    expect(isFutureRunId("2026-12-02", at("2026-11-30T23:00:00Z"))).toBe(true);
+  });
+
+  it("treats a month as the future only when it is after the current UTC month", () => {
+    expect(isFutureRunId("2026-12", at("2026-12-03T15:30:00Z"))).toBe(false);
+    expect(isFutureRunId("2026-11", at("2026-12-03T15:30:00Z"))).toBe(false);
+    expect(isFutureRunId("2027-01", at("2026-12-03T15:30:00Z"))).toBe(true);
+    expect(isFutureRunId("2026-12", at("2026-12-31T23:59:59Z"))).toBe(false);
+    expect(isFutureRunId("2027-01", at("2026-12-31T23:59:59Z"))).toBe(true);
+    expect(isFutureRunId("2099-12", at("2026-12-03T15:30:00Z"))).toBe(true);
+  });
+
+  it("is false for a name that is not a run id or a month id (those are ignored elsewhere)", () => {
+    for (const junk of ["latest", "", "2026-13", "2026-02-30", "2099-01-01-copy"]) {
+      expect(isFutureRunId(junk, at("2026-12-03T15:30:00Z")), junk).toBe(false);
+    }
   });
 });

@@ -5,6 +5,7 @@ import {
   ManifestError,
   isMonthId,
   isRunId,
+  monthKey,
   parseManifest,
   runIdToDate,
 } from "./format";
@@ -80,6 +81,27 @@ async function readManifestOrNull(store: DriveStore, folderId: string): Promise<
     if (error instanceof ManifestError) return null;
     throw error;
   }
+}
+
+/**
+ * True when a run folder's name is dated in the future, which a real backup
+ * never is: someone who can only create folders (a Contributor, or a stolen
+ * key) could plant a fake "newest" run named 2099-01-01 to hide the real ones.
+ *
+ * THE TOLERANCE (the guardian script mirrors it):
+ * - a daily id YYYY-MM-DD is in the future when its date is more than ONE UTC
+ *   day after today's UTC date (tomorrow's date is tolerated, for clock skew);
+ * - a monthly id YYYY-MM is in the future when it is after the current UTC month;
+ * - a name that is neither (not a real date, "latest", ...) is not "future":
+ *   such names are ignored everywhere already.
+ *
+ * Future-dated runs are never kept, counted, trusted as the newest backup,
+ * mirrored, restored from, or trashed: they are ignored and reported.
+ */
+export function isFutureRunId(runId: string, now: Date): boolean {
+  if (isRunId(runId)) return runIdToDate(runId).getTime() > startOfUtcDay(now) + MS_PER_DAY;
+  if (isMonthId(runId)) return runId > monthKey(now);
+  return false;
 }
 
 function startOfUtcDay(d: Date): number {
