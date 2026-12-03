@@ -66,6 +66,12 @@ const ADMIN_URL = process.env.INTEGRATION_DATABASE_URL;
 const NOW = new Date("2026-12-03T06:00:00.000Z");
 const RUN_ID = "2026-12-03";
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * The tick budget (40 s by default) also counts the database snapshot, so on a slow runner the default could
+ * split one run over two ticks and make "the last upload" a different upload. A budget far above it keeps a run
+ * in one tick. (The copy of a single file keeps its own 44 s cap from the start of the tick; that is code under test.)
+ */
+const ONE_TICK = { budgetMs: 120_000 };
 /** Migrating a schema and reading every table takes a while on a slow machine; vitest's hook default is 10 seconds. */
 const SLOW = 600_000;
 /** Never connected to: only compared with the restore target, to prove the "same database as DATABASE_URL" refusal. */
@@ -104,11 +110,18 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     return { store, snapshot: () => createDatabaseSnapshot(now), blobs: blobSource, commitSha: "0123abc", now: () => now, masterKey: key };
   }
 
-  /** Ticks until the run is no longer in progress (the 3 MB file fits in one tick; this is just safe). */
+  /**
+   * Ticks until the run is no longer in progress. `uploaded` is the total over every tick of this call
+   * (a tick reports only its own), so it is the number of uploads a whole run makes however it was split.
+   */
   async function finishRun(deps: BackupTickDeps, opts: { runId?: string } = {}) {
-    let result = await runBackupTick(deps, opts);
-    for (let i = 0; i < 5 && result.status === "in-progress"; i++) result = await runBackupTick(deps, opts);
-    return result;
+    let result = await runBackupTick(deps, { ...ONE_TICK, ...opts });
+    let uploaded = result.uploaded;
+    for (let i = 0; i < 5 && result.status === "in-progress"; i++) {
+      result = await runBackupTick(deps, { ...ONE_TICK, ...opts });
+      uploaded += result.uploaded;
+    }
+    return { ...result, uploaded };
   }
 
   /** The real library path: resolve, check every file, open it, restore it into `db`. */
@@ -128,14 +141,19 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     return restoredCopy;
   }
 
-  /** Every table of `db` equals the source, apart from the two differences the restore is MEANT to make. */
-  async function expectSameAsSource(db: PrismaClient) {
+  /**
+   * Every table of `db` equals the source, apart from the two differences the restore is MEANT to make.
+   * Exact for a brand new target: no migration trigger writes history rows (the only trigger raises on
+   * update, delete and truncate), so a restore that adds or duplicates Sales history rows must show.
+   * `populatedTarget` is only for a target that already held history (the log is never wiped, so it may
+   * hold MORE rows than the backup: "at least the backup's rows" is then a correct restore).
+   */
+  async function expectSameAsSource(db: PrismaClient, opts: { populatedTarget?: boolean } = {}) {
     expect(tableKeys.length, "the comparison covers every table of the backup").toBeGreaterThan(70);
     const problems = await compareTables(sourceDb, db, tableKeys, {
       // Bot keys come back turned off and must be rotated before use.
       transformSource: { botTokens: (rows) => rows.map((row) => ({ ...row, enabled: false, mustRotate: true })) },
-      // The history log is never wiped, so the target may hold more rows than the backup.
-      atLeast: ["salesAuditLogs"],
+      ...(opts.populatedTarget ? { atLeast: ["salesAuditLogs"] } : {}),
     });
     expect(problems, problems.join("\n")).toEqual([]);
   }
@@ -300,7 +318,7 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     const store = new MemoryDriveStore();
     store.failNth("upload", 10, new Error("simulated crash on the 10th upload"));
     const deps = backupDeps(store, masterKey);
-    await expect(runBackupTick(deps)).rejects.toThrow("simulated crash on the 10th upload");
+    await expect(runBackupTick(deps, ONE_TICK)).rejects.toThrow("simulated crash on the 10th upload");
 
     const afterCrash = store.files().map((f) => f.path);
     expect(afterCrash.some((p) => p === `daily/${RUN_ID}/${MANIFEST_FILE}`)).toBe(false);
@@ -319,7 +337,7 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     const lastWords = new MemoryDriveStore();
     lastWords.failNth("upload", mainUploaded, new Error("simulated crash while writing the manifest"));
     const lastDeps = backupDeps(lastWords, masterKey);
-    await expect(runBackupTick(lastDeps)).rejects.toThrow("simulated crash while writing the manifest");
+    await expect(runBackupTick(lastDeps, ONE_TICK)).rejects.toThrow("simulated crash while writing the manifest");
     expect(lastWords.files().some((f) => f.path.endsWith(`/${MANIFEST_FILE}`))).toBe(false);
     expect(lastWords.files().some((f) => f.path.endsWith("/blobs-index.json.gz"))).toBe(true);
     await expect(resolveRun(lastWords, "latest")).rejects.toThrow(/No complete daily backup/);
@@ -513,7 +531,7 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     expect(wiped.code, wiped.text).toBe(0);
     expect(wiped.text).toMatch(/SCRATCH RESTORE VERIFIED/);
     expect(wiped.text).not.toContain(targetUrl);
-    await expectSameAsSource(populated.db);
+    await expectSameAsSource(populated.db, { populatedTarget: true });
   });
 
   // -------------------------------------------------------------------------

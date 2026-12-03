@@ -137,7 +137,7 @@ export function firstDifference(a: unknown, b: unknown, path = ""): string | nul
 export type CompareOptions = {
   /** Rewrites the source rows of a table before comparing: a difference the restore is meant to make. */
   transformSource?: Record<string, (rows: Row[]) => Row[]>;
-  /** Tables where the target may hold MORE rows than the source (the Sales history log is never wiped). */
+  /** Tables where the target may hold MORE rows than the source. Only for a target that was already populated (the Sales history log is never wiped); a new target must match exactly. */
   atLeast?: string[];
 };
 

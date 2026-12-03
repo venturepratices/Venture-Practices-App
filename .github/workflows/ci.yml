@@ -50,6 +50,7 @@ jobs:
   restore-roundtrip:
     name: Backup restore round trip (real Postgres)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # A backup nobody has restored is not a backup. This job backs up a seeded
     # database into an in-memory Drive vault, restores it into brand new, really
     # migrated databases and compares every table. Only the throwaway service
