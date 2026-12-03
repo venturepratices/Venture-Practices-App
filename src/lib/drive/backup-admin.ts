@@ -4,7 +4,7 @@ import { DriveAccessError } from "./errors";
 import { isMonthId, isRunId } from "./format";
 import { createGoogleDriveStore } from "./google-store";
 import { BackupIntegrityError, EncryptionKeyRequiredError, loadSnapshot, resolveRun, verifyRun } from "./restore";
-import { scratchRefusal, scratchUrl } from "./scratch-guard";
+import { proveScratchSeparate, scratchRefusal, scratchUrl, type LiveReader, type ProbeClient, type SeparateVerdict } from "./scratch-guard";
 import type { DriveStore } from "./types";
 import { RestoreCountError, restoreSnapshot } from "../restore-snapshot";
 
@@ -18,12 +18,16 @@ import { RestoreCountError, restoreSnapshot } from "../restore-snapshot";
  *   sentence that went through redactProblems. A thrown error's own message is never passed on:
  *   it can quote a URL, an upload address, a token, a database address or a key.
  * - The check path never touches the database. The practice restore refuses (before any Drive
- *   read and before any database client exists) unless scratch-guard.ts agrees.
+ *   read and before any database client exists) unless scratch-guard.ts agrees, and then, before it
+ *   wipes anything, proves by a write-then-look probe that the practice database is not the live one
+ *   (the only thing it asks of the live database is two SELECTs).
  */
 
 type Env = Record<string, string | undefined>;
 
 export type VerifyOutcome = { ok: boolean; keyChecked: boolean; problems: string[] };
+/** A test replaces how the app's own (live) database client is loaded. */
+export type ScratchDeps = { loadLive?: () => Promise<LiveReader> };
 export type ScratchOutcome = { ok: boolean; mismatches: [string, number, number][]; message: string };
 
 /** Pool files read at random when the page checks a backup (the nightly check reads 5). Kept small: the page has 60 seconds. */
@@ -43,6 +47,9 @@ export const MESSAGES = {
   driveRefused: "Google Drive refused the request. Check that the Drive is still shared with the backup account.",
   unexpected: "The backup could not be read because of an unexpected problem. Try again in a minute.",
   damaged: "The backup failed its check, so nothing was restored. Run the check on it to see what is wrong.",
+  sameDatabase:
+    "The practice database turned out to be the same database as the live one, so nothing was restored. Point BACKUP_SCRATCH_DATABASE_URL at a separate throwaway database.",
+  unproven: "The app could not prove that the practice database is separate from the live one, so nothing was restored.",
   databaseRefused: "The practice database refused the data, so nothing was changed there. Make sure it has the app's tables.",
   countFailed: "The data was written to the practice database, but the final row count could not finish. Do not assume the practice database is empty.",
   restoredOk: "The practice database was refilled from this backup and every table has the same number of rows.",
@@ -150,7 +157,7 @@ export async function verifyBackup(ref: unknown, env: Env = process.env): Promis
  * Checks a backup, refills the practice database from it and compares every table. Refuses first
  * (no Drive read, no database client) unless scratch-guard.ts agrees. Never throws.
  */
-export async function scratchRestore(ref: unknown, env: Env = process.env): Promise<ScratchOutcome> {
+export async function scratchRestore(ref: unknown, env: Env = process.env, deps: ScratchDeps = {}): Promise<ScratchOutcome> {
   const refusal = scratchRefusal(env);
   if (refusal !== null) return refuse(refusal);
   if (!isBackupRef(ref)) return refuse(MESSAGES.badRunId);
@@ -167,6 +174,10 @@ export async function scratchRestore(ref: unknown, env: Env = process.env): Prom
     const { createScratchClient } = await import("./scratch-client");
     const prisma = await createScratchClient(url);
     try {
+      // Whatever the addresses say, prove by writing and looking that this is not the live database.
+      const verdict = await probeVerdict(prisma, deps.loadLive ?? loadLiveClient);
+      if (verdict === "same") return refuse(MESSAGES.sameDatabase);
+      if (verdict === "unproven") return refuse(MESSAGES.unproven);
       const result = await restoreSnapshot(prisma, snapshot);
       const ok = result.mismatches.length === 0;
       return { ok, mismatches: result.mismatches, message: ok ? MESSAGES.restoredOk : MESSAGES.restoredDiffers };
@@ -178,6 +189,21 @@ export async function scratchRestore(ref: unknown, env: Env = process.env): Prom
   } catch (error) {
     return refuse(explain(error));
   }
+}
+
+/** The write-then-look probe (scratch-guard.ts) against the app's own database client, which is loaded only here. Never throws. */
+async function probeVerdict(scratch: ProbeClient, loadLive: () => Promise<LiveReader>): Promise<SeparateVerdict> {
+  try {
+    return await proveScratchSeparate(scratch, await loadLive());
+  } catch {
+    return "unproven";
+  }
+}
+
+async function loadLiveClient(): Promise<LiveReader> {
+  const { prisma } = await import("@/lib/prisma");
+  // Only the read method is handed on, so nothing in the probe can write through this connection.
+  return { $queryRaw: (query, ...values) => prisma.$queryRaw(query, ...values) };
 }
 
 function failed(problem: string): VerifyOutcome {

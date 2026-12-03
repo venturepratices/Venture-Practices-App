@@ -20,6 +20,7 @@ const m = vi.hoisted(() => ({
   restoreSnapshot: vi.fn(),
   prismaTouched: vi.fn(),
   prismaClientBuilt: vi.fn(),
+  liveClient: vi.fn(),
 }));
 
 vi.mock("@/lib/permissions", () => {
@@ -48,8 +49,11 @@ vi.mock("@/lib/prisma", () => ({
   prisma: new Proxy(
     {},
     {
-      get() {
-        m.prismaTouched();
+      get(_target, property) {
+        m.prismaTouched(String(property));
+        // The only thing the practice restore may ask of the live database is a read (m.liveClient, per test).
+        const live = m.liveClient() as Record<string, unknown> | null;
+        if (live && typeof property === "string" && property in live) return live[property];
         throw new Error("The database was touched");
       },
     }
@@ -80,6 +84,7 @@ vi.mock("@/generated/prisma/client", () => ({
 const actions = await import("@/app/(app)/ops/backups/actions");
 const { PermissionError } = await import("@/lib/permissions");
 const { redactProblems } = await import("@/lib/drive/backup-admin");
+const { scratchRefusal } = await import("@/lib/drive/scratch-guard");
 
 // Everything below that looks like a secret is invented for these tests.
 const MASTER = randomBytes(32);
@@ -133,7 +138,51 @@ function clean<T>(value: T): T {
 }
 
 let fixture: Fixture;
-const prisma = { $disconnect: vi.fn() };
+// A world with a practice connection and a live connection. Whether they reach the same database is
+// `probe.aliased`: the live fake sees the nonce the practice fake wrote only when it is true, whatever
+// the addresses say.
+const probe = { aliased: false, liveHasTable: false, tableCreated: false, nonces: new Set<unknown>(), order: [] as string[] };
+const sqlOf = (strings: TemplateStringsArray) => strings.join("?");
+const prisma = { $disconnect: vi.fn(), $executeRawUnsafe: vi.fn(), $executeRaw: vi.fn() };
+const live = { $queryRaw: vi.fn() };
+
+function resetProbeWorld(): void {
+  Object.assign(probe, { aliased: false, liveHasTable: false, tableCreated: false });
+  probe.nonces.clear();
+  probe.order.length = 0;
+  prisma.$disconnect.mockReset().mockImplementation(async () => {
+    probe.order.push("disconnect");
+  });
+  prisma.$executeRawUnsafe.mockReset().mockImplementation(async () => {
+    probe.order.push("create");
+    probe.tableCreated = true;
+    return 0;
+  });
+  prisma.$executeRaw.mockReset().mockImplementation(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const sql = sqlOf(strings);
+    if (sql.startsWith("INSERT")) {
+      probe.order.push("insert");
+      probe.nonces.add(values[0]);
+    } else if (sql.startsWith("DELETE")) {
+      probe.order.push("delete");
+      probe.nonces.delete(values[0]);
+    }
+    return 1;
+  });
+  live.$queryRaw.mockReset().mockImplementation(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    if (sqlOf(strings).includes("to_regclass")) {
+      probe.order.push("regclass");
+      return [{ name: (probe.aliased && probe.tableCreated) || probe.liveHasTable ? "_backup_scratch_probe" : null }];
+    }
+    probe.order.push("find");
+    return probe.aliased && probe.nonces.has(values[0]) ? [{ found: 1 }] : [];
+  });
+  m.liveClient.mockReturnValue(live);
+  m.restoreSnapshot.mockImplementation(async () => {
+    probe.order.push("restore");
+    return { restored: {}, mismatches: [], warnings: [] };
+  });
+}
 let warn: ReturnType<typeof vi.spyOn>;
 
 beforeEach(async () => {
@@ -143,9 +192,8 @@ beforeEach(async () => {
   m.requireAdmin.mockResolvedValue({ userId: "admin-1", isAdmin: true });
   fixture = await buildRun({ runId: "2026-12-03", masterKey: MASTER });
   m.createGoogleDriveStore.mockImplementation(() => fixture.store);
-  prisma.$disconnect.mockReset().mockResolvedValue(undefined);
+  resetProbeWorld();
   m.createScratchClient.mockResolvedValue(prisma);
-  m.restoreSnapshot.mockResolvedValue({ restored: {}, mismatches: [], warnings: [] });
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -547,7 +595,8 @@ describe("scratchRestoreAction restores", () => {
     expect(client).toBe(prisma);
     expect(Object.keys(snapshot.counts).sort()).toEqual(["clients", "teamMembers"]);
     expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
-    expect(m.prismaTouched).not.toHaveBeenCalled();
+    // The one thing it asked of the live database was a read.
+    expect(new Set(m.prismaTouched.mock.calls.map(([property]) => property))).toEqual(new Set(["$queryRaw"]));
   });
 
   it("accepts the live host under a different database name (a separate database on the same server)", async () => {
@@ -612,6 +661,143 @@ describe("scratchRestoreAction restores", () => {
     prisma.$disconnect.mockRejectedValue(new Error(`bye ${SCRATCH_URL}`));
     const result = clean(await actions.scratchRestoreAction("2026-12-03"));
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("scratchRestoreAction proves the practice database is separate before it wipes anything", () => {
+  // Addresses that the host and database name comparison lets through although they may reach the live database.
+  const aliases: [string, string][] = [
+    ["a trailing dot on the host", "postgresql://live_user:LIVEPASSWORD456@ep-live-xyz.us-east-2.aws.neon.tech./livedb"],
+    ["an IP address", "postgresql://live_user:LIVEPASSWORD456@10.1.2.3:5432/livedb"],
+    ["the endpoint option on a proxy host", "postgresql://live_user:LIVEPASSWORD456@proxy.us-east-2.aws.neon.tech/livedb?options=endpoint%3Dep-live-xyz"],
+    ["a CNAME style host", "postgresql://live_user:LIVEPASSWORD456@db.internal.example.com/livedb"],
+  ];
+
+  it.each(aliases)("refuses %s when the live side sees the nonce, and wipes nothing", async (_name, url) => {
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: url });
+    expect(scratchRefusal({ BACKUP_SCRATCH_DATABASE_URL: url, DATABASE_URL: LIVE_URL })).toBeNull(); // the address check alone lets it through
+    probe.aliased = true;
+
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.stringContaining("same database") });
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+    expect(probe.order).toEqual(["create", "insert", "regclass", "find", "delete", "disconnect"]);
+    expect(probe.nonces.size).toBe(0);
+    const text = JSON.stringify(result);
+    for (const part of ["10.1.2.3", "neon.tech", "example.com", "LIVEPASSWORD456", "ep-live"]) expect(text).not.toContain(part);
+  });
+
+  it("goes on to the restore when the live side does not see the nonce, in a fixed order, cleaning up before the wipe", async () => {
+    fullEnv();
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result.ok).toBe(true);
+    expect(probe.order).toEqual(["create", "insert", "regclass", "delete", "restore", "disconnect"]);
+    expect(prisma.$executeRawUnsafe).toHaveBeenCalledWith('CREATE TABLE IF NOT EXISTS "_backup_scratch_probe" (nonce text)');
+  });
+
+  it("goes on when the live database has a table of that name but not this nonce", async () => {
+    fullEnv();
+    probe.liveHasTable = true;
+    expect((await actions.scratchRestoreAction("2026-12-03")).ok).toBe(true);
+    expect(probe.order).toEqual(["create", "insert", "regclass", "find", "delete", "restore", "disconnect"]);
+  });
+
+  it("only ever reads from the live database", async () => {
+    fullEnv();
+    await actions.scratchRestoreAction("2026-12-03");
+    probe.liveHasTable = true;
+    await actions.scratchRestoreAction("2026-12-03");
+    const queries = live.$queryRaw.mock.calls.map(([strings]) => sqlOf(strings as TemplateStringsArray));
+    expect(queries.length).toBeGreaterThan(0);
+    // Exactly these two statements, nothing else (a stray second statement or a write would not match).
+    for (const sql of queries) {
+      expect([
+        "SELECT to_regclass('public._backup_scratch_probe')::text AS name",
+        'SELECT 1 AS found FROM "_backup_scratch_probe" WHERE nonce = ? LIMIT 1',
+      ]).toContain(sql);
+    }
+    expect(new Set(m.prismaTouched.mock.calls.map(([property]) => property))).toEqual(new Set(["$queryRaw"]));
+  });
+
+  it("uses a different nonce every time, passed as a parameter", async () => {
+    fullEnv();
+    await actions.scratchRestoreAction("2026-12-03");
+    await actions.scratchRestoreAction("2026-12-03");
+    const inserts = prisma.$executeRaw.mock.calls.filter(([strings]) => sqlOf(strings as TemplateStringsArray).startsWith("INSERT"));
+    expect(inserts).toHaveLength(2);
+    const [first, second] = inserts.map(([, nonce]) => nonce as string);
+    expect(first).not.toBe(second);
+    expect(first.length).toBeGreaterThanOrEqual(16);
+    for (const [strings] of inserts) expect(sqlOf(strings as TemplateStringsArray)).not.toContain(first);
+  });
+
+  it("refuses, wipes nothing and cleans up when the live query throws", async () => {
+    fullEnv();
+    live.$queryRaw.mockRejectedValue(new Error(`connection to ${LIVE_URL} refused`));
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.stringContaining("could not prove") });
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+    expect(probe.order).toEqual(["create", "insert", "delete", "disconnect"]);
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses when the live database client cannot be used at all", async () => {
+    fullEnv();
+    m.liveClient.mockReturnValue(null);
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.stringContaining("could not prove") });
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses with the same fixed sentence when the live database client cannot even be loaded", async () => {
+    fullEnv();
+    const { scratchRestore } = await import("@/lib/drive/backup-admin");
+    const result = clean(
+      await scratchRestore("2026-12-03", process.env, {
+        loadLive: async () => {
+          throw new Error(`cannot load the client for ${LIVE_URL}`);
+        },
+      })
+    );
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.stringContaining("could not prove") });
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses, wipes nothing and lets go of the connection when the practice database cannot take the probe", async () => {
+    fullEnv();
+    prisma.$executeRawUnsafe.mockRejectedValue(new Error(`permission denied for ${SCRATCH_URL}`));
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result).toEqual({ ok: false, mismatches: [], message: expect.stringContaining("could not prove") });
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+    expect(live.$queryRaw).not.toHaveBeenCalled();
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("still restores when only the probe cleanup fails", async () => {
+    fullEnv();
+    prisma.$executeRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      if (sqlOf(strings).startsWith("DELETE")) throw new Error(`cleanup failed ${SCRATCH_URL}`);
+      return 1;
+    });
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result.ok).toBe(true);
+    expect(m.restoreSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets go of the practice connection on every path", async () => {
+    fullEnv();
+    probe.aliased = true;
+    await actions.scratchRestoreAction("2026-12-03"); // same database
+    probe.aliased = false;
+    live.$queryRaw.mockRejectedValueOnce(new Error("x"));
+    await actions.scratchRestoreAction("2026-12-03"); // unproven
+    m.restoreSnapshot.mockRejectedValueOnce(new Error("db refused"));
+    await actions.scratchRestoreAction("2026-12-03"); // restore failed
+    await actions.scratchRestoreAction("2026-12-03"); // restored
+    expect(prisma.$disconnect).toHaveBeenCalledTimes(4);
   });
 });
 
