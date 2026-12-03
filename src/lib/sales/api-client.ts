@@ -39,6 +39,8 @@ import type { UserMatch } from "@/lib/sales/pipedrive/import-decide";
 import type { ImportStatus, SavedCheck } from "@/lib/sales/pipedrive/import-view-model";
 import type { DealStatusInput, MoveDealInput, MoveResult, setDealStatus } from "@/lib/sales/stage-moves";
 import type { TimelineCursor, TimelinePage } from "@/lib/sales/timeline";
+import type { TimelineEventKind } from "@/lib/sales/timeline-sources";
+import type { TimelineV2Cursor, TimelineV2Page } from "@/lib/sales/timeline-v2";
 
 // The browser's way to the Sales routes: one small typed wrapper per route the
 // board, the deal and lead panels, the Activities page and the Marketing Inbox
@@ -187,6 +189,36 @@ export function getLeadPanel(leadId: string): Promise<ApiResult<LeadPanelData>> 
 
 export function getLeadTimeline(leadId: string, cursor: TimelineCursor | null): Promise<ApiResult<TimelinePage>> {
   return get(`${leadUrl(leadId)}/timeline${timelineSearch(cursor)}`);
+}
+
+/** "?at=...&id=..." for an older timeline page, or nothing for the newest. */
+const timelineV2Search = (cursor: TimelineV2Cursor) =>
+  cursor ? `?${new URLSearchParams({ at: cursor.at, id: cursor.id })}` : "";
+
+export function getLeadTimelineV2(leadId: string, cursor: TimelineV2Cursor): Promise<ApiResult<TimelineV2Page>> {
+  return get(`${leadUrl(leadId)}/timeline-v2${timelineV2Search(cursor)}`);
+}
+
+export function getDealTimelineV2(dealId: string, cursor: TimelineV2Cursor): Promise<ApiResult<TimelineV2Page>> {
+  return get(`${dealUrl(dealId)}/timeline-v2${timelineV2Search(cursor)}`);
+}
+
+/** Which timeline event, on which lead or deal, a pin or unpin is about. */
+export type PinRequestBody = {
+  targetKind: "lead" | "deal";
+  targetId: string;
+  eventKind: TimelineEventKind;
+  eventId: string;
+};
+
+export function pinTimelineEventRequest(body: PinRequestBody): Promise<ApiResult<void>> {
+  return send("POST", "/api/sales/timeline/pins", body);
+}
+
+export function unpinTimelineEventRequest(body: PinRequestBody): Promise<ApiResult<void>> {
+  const path = `${encodeURIComponent(body.eventKind)}/${encodeURIComponent(body.eventId)}`;
+  const search = new URLSearchParams({ targetKind: body.targetKind, targetId: body.targetId });
+  return request(`/api/sales/timeline/pins/${path}?${search}`, { method: "DELETE" });
 }
 
 export function createLeadRequest(body: CreateLeadInput): Promise<ApiResult<{ lead: { id: string } }>> {
