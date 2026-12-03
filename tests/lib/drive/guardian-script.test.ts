@@ -107,6 +107,10 @@ class FakeDrive {
   /** The ids of the folders the script listed, and of the files it read, in order. */
   readonly listed: string[] = [];
   readonly fetched: string[] = [];
+  /** Files Drive refuses to hand over (a Google-native file answers 403 to alt=media). */
+  readonly forbiddenFetch = new Set<string>();
+  /** Called after each folder listing was answered (lets a test add a folder right after the script looked). */
+  onList: ((folderId: string) => void) | null = null;
   private nextId = 1;
   private readonly failures: { op: Op; left: number; id?: string; message: string }[] = [];
   /** Folders whose listing Drive reports as incomplete (incompleteSearch: true). */
@@ -206,7 +210,9 @@ class FakeDrive {
       modifiedTime: Number.isNaN(n.modifiedMs) ? "not a date" : new Date(n.modifiedMs).toISOString(),
     }));
     const flag = this.omitIncompleteSearch ? {} : { incompleteSearch: this.incompleteFor.has(folderId) };
-    return start + size < kids.length ? { files: page, nextPageToken: String(start + size), ...flag } : { files: page, ...flag };
+    const answer = start + size < kids.length ? { files: page, nextPageToken: String(start + size), ...flag } : { files: page, ...flag };
+    this.onList?.(folderId);
+    return answer;
   }
 
   // Drive.Files.get: what the account may do in a folder, or the parents of a file (the last look before trashing it)
@@ -254,6 +260,7 @@ class FakeDrive {
     if (!match) this.refuse(`UrlFetchApp.fetch of ${url}`);
     if (opts?.headers?.Authorization !== `Bearer ${OAUTH_TOKEN}`) this.refuse("UrlFetchApp.fetch without the script's own OAuth token");
     this.fetched.push(match[1]);
+    if (this.forbiddenFetch.has(match[1])) return { getResponseCode: () => 403, getContentText: () => "forbidden" };
     this.maybeFail("fetch", match[1]);
     const node = this.nodes.get(match[1]);
     if (!node || node.trashed || node.isFolder) return { getResponseCode: () => 404, getContentText: () => "not found" };
@@ -424,6 +431,9 @@ type Report = {
   wanted: { daily: string[]; monthly: string[]; pool: number };
   /** Folders dated in the future, as "daily/<id>" or "monthly/<id>", newest first. */
   futureRuns: string[];
+  /** Plain remarks that are only logged (nothing to email about). */
+  notes: string[];
+  watchdogAssessed: boolean;
   runs: { kind: string; runId: string; complete: boolean; hasManifestFile: boolean }[];
   parentCheck: { sample: boolean; checked: number; problems: string[] } | null;
   timedOut: boolean;
@@ -2648,8 +2658,8 @@ describe("the run listing in the log", () => {
     const drive = new FakeDrive();
     const folders: string[] = [];
     for (let i = 0; i < 5; i += 1) folders.push(drive.addRun("daily", dayId(i)));
-    const third = [...drive.nodes.values()].find((n) => n.parentId === folders[2] && n.name === MANIFEST_FILE);
-    drive.failNext("fetch", Number.POSITIVE_INFINITY, third?.id);
+    // Looking inside the third run folder fails for good (a manifest that cannot be read is not an error any more, a listing that cannot be read is).
+    drive.failNext("list", Number.POSITIVE_INFINITY, folders[2]);
     const g = loadGuardian(drive);
 
     const result = runGuardian(g, { dryRun: true });
@@ -3083,5 +3093,206 @@ describe("the small rules the script shares with runs.ts", () => {
     for (const [kind, folder, manifestRunId] of cases) {
       expect(gs.call("manifestBelongsToRun_", kind, folder, manifestRunId), `${kind} ${folder} ${manifestRunId}`).toBe(manifestBelongsToRun(kind, folder, manifestRunId));
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// a manifest.json that cannot be read at all, and the pool sweep race
+// ---------------------------------------------------------------------------
+
+describe("a manifest.json the script cannot read at all (a Google-native file answers 403)", () => {
+  const manifestIdOf = (drive: FakeDrive, folderId: string): string => [...drive.nodes.values()].find((n) => n.parentId === folderId && n.name === MANIFEST_FILE)!.id;
+
+  it("is treated like an unreadable manifest: the rest of the vault is still checked and tidied", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 32; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    drive.forbiddenFetch.add(manifestIdOf(drive, folders[0]));
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    const report = result.reports[0];
+    expect(report.error).toBeNull();
+    expect(report.runs[0]).toMatchObject({ runId: dayId(0), complete: false, hasManifestFile: true });
+    expect(report.watchdog).toBeNull();
+    // 31 runs are readable, so the 31st of them (the oldest) is the one past the keep count.
+    expect(drive.trashCalls).toEqual([folders[31]]);
+    expect(g.mails).toEqual([]);
+    expectNoForbiddenCalls(drive);
+  });
+
+  it("keeps an old run whose manifest it cannot read, reports it, and still protects its pool files", () => {
+    const drive = new FakeDrive();
+    for (let i = 0; i < 4; i += 1) drive.addRun("daily", dayId(i), { refs: [] });
+    const old = drive.addRun("daily", dayId(6), { refs: ["main/only-here.png__aaaa0000"] });
+    drive.forbiddenFetch.add(manifestIdOf(drive, old));
+    drive.addPool("main", "only-here.png__aaaa0000", 30);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(drive.trashCalls).toEqual([]);
+    expect(result.reports[0].error).toBeNull();
+    expect(result.reports[0].retention.keptUnreadable).toEqual([dayId(6)]);
+    expect(result.reports[0].alerts.map((a) => a.level)).toEqual(["soft"]);
+  });
+
+  it("when no manifest can be read, says there is no complete backup and names the folders it could not read", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 3; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    for (const folder of folders) drive.forbiddenFetch.add(manifestIdOf(drive, folder));
+    // Not named, and not counted: an unfinished daily run (no manifest.json at all) and an unreadable monthly copy.
+    const unfinished = drive.addRun("daily", dayId(8), { complete: false });
+    drive.forbiddenFetch.add(manifestIdOf(drive, drive.addRun("monthly", "2026-05")));
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(result.reports[0].error).toBeNull();
+    expect(result.reports[0].watchdog).toMatchObject({ kind: "none" });
+    expect(g.mails).toHaveLength(1);
+    expect(g.mails[0].body).not.toContain(`daily/${dayId(8)}`);
+    expect(g.mails[0].body).not.toContain("daily/2026-05");
+    expect(g.mails[0].body).toMatch(/no complete backup/i);
+    expect(g.mails[0].body).toMatch(/3 backup folder\(s\) have a manifest\.json this script could not read/);
+    for (let i = 0; i < 3; i += 1) expect(g.mails[0].body).toContain(`daily/${dayId(i)}`);
+    // Only the really unfinished old run is tidied; nothing whose manifest.json could not be read is touched.
+    expect(drive.trashCalls).toEqual([unfinished]);
+  });
+
+  it("does not mention unreadable folders in the watchdog alert when there are none", () => {
+    const drive = new FakeDrive();
+    drive.addRun("daily", dayId(5));
+    const g = loadGuardian(drive);
+    runGuardian(g);
+    expect(g.mails[0].body).toMatch(/No complete backup in the last 2 days/);
+    expect(g.mails[0].body).not.toMatch(/could not read/);
+  });
+
+  it("counts a time limit that hits just before a manifest is read as a time-out, not as an unreadable manifest", () => {
+    const drive = new FakeDrive();
+    drive.addRun("daily", dayId(0));
+    drive.msPerCall = 10;
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g, { budgetMs: 40 });
+
+    expect(result.reports[0].timedOut).toBe(true);
+    expect(result.reports[0].runs).toEqual([]);
+    expect(result.reports[0].watchdogAssessed).toBe(false);
+    expect(g.mails[0].subject).toMatch(/stopped early, backups not checked/);
+  });
+
+  it("still stops, and says so, when the time limit hits while reading a manifest", () => {
+    const drive = new FakeDrive();
+    for (let i = 5; i < 45; i += 1) drive.addRun("daily", dayId(i));
+    drive.msPerCall = 10;
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g, { budgetMs: 100 });
+
+    expect(result.reports[0].timedOut).toBe(true);
+    expect(result.reports[0].error).toBeNull();
+  });
+});
+
+describe("what the email says when the guardian could not finish", () => {
+  it("says plainly that the backups were NOT checked, and gives the reason", () => {
+    const drive = new FakeDrive();
+    healthyVault(drive);
+    drive.failNext("list", Number.POSITIVE_INFINITY, undefined, "Service error: Drive");
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    const alert = result.reports[0].alerts.find((a) => /could not finish/.test(a.title))!;
+    expect(alert.level).toBe("critical");
+    expect(alert.text).toMatch(/the backups were NOT checked this time/);
+    expect(alert.text).toContain("nothing was tidied");
+    expect(alert.text).toContain("Service error");
+    expect(g.mails[0].body).toMatch(/NOT checked/);
+  });
+});
+
+describe("the pool sweep and a backup that starts while the guardian works", () => {
+  function vaultWithOrphan() {
+    const drive = new FakeDrive();
+    for (let i = 1; i < 10; i += 1) drive.addRun("daily", dayId(i), { refs: [] });
+    const orphan = drive.addPool("main", "reused-today.png__aaaa1111", 30);
+    const mainFolder = [...drive.nodes.values()].find((n) => n.isFolder && n.name === "main")!.id;
+    return { drive, orphan, mainFolder };
+  }
+
+  it("trashes an unused old pool file normally (the control)", () => {
+    const { drive, orphan } = vaultWithOrphan();
+    runGuardian(loadGuardian(drive));
+    expect(drive.trashCalls).toEqual([orphan]);
+  });
+
+  it("skips the sweep, with a note in the log and no email, when a new daily run folder appeared since it listed daily/", () => {
+    const { drive, mainFolder } = vaultWithOrphan();
+    let added = false;
+    drive.onList = (id) => {
+      if (id === mainFolder && !added) {
+        added = true;
+        drive.addRun("daily", dayId(0), { complete: false });
+      }
+    };
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(drive.trashCalls).toEqual([]);
+    expect(result.reports[0].retention.trashedPool).toBe(0);
+    expect(result.reports[0].error).toBeNull();
+    expect(result.reports[0].notes).toHaveLength(1);
+    expect(result.reports[0].notes[0]).toMatch(/new backup folder/);
+    expect(g.logs.join("\n")).toMatch(/skipped today because a new backup folder appeared/);
+    expect(g.logs.join("\n")).not.toMatch(/healthy, nothing to trash/);
+    expect(g.mails).toEqual([]);
+  });
+
+  it("does not skip the sweep for a folder that was already there, or one that is not a daily run", () => {
+    const { drive, orphan, mainFolder } = vaultWithOrphan();
+    let added = false;
+    drive.onList = (id) => {
+      if (id === mainFolder && !added) {
+        added = true;
+        drive.addRun("monthly", "2026-05", { refs: [] });
+      }
+    };
+    const result = runGuardian(loadGuardian(drive));
+    expect(drive.trashCalls).toEqual([orphan]);
+    expect(result.reports[0].notes).toEqual([]);
+  });
+
+  it("looks at daily/ again only when a pool file is about to be trashed (two more listings: the root and daily/)", () => {
+    const young = new FakeDrive();
+    for (let i = 1; i < 10; i += 1) young.addRun("daily", dayId(i), { refs: [] });
+    young.addPool("main", "fresh.png__aaaa1111", 1);
+    runGuardian(loadGuardian(young));
+
+    const { drive: old } = vaultWithOrphan();
+    runGuardian(loadGuardian(old));
+
+    expect(young.trashCalls).toEqual([]);
+    expect(old.trashCalls).toHaveLength(1);
+    expect(old.listCalls - young.listCalls).toBe(2);
+  });
+
+  it("reports the skip in a dry run too", () => {
+    const { drive, mainFolder } = vaultWithOrphan();
+    let added = false;
+    drive.onList = (id) => {
+      if (id === mainFolder && !added) {
+        added = true;
+        drive.addRun("daily", dayId(0), { complete: false });
+      }
+    };
+    const g = loadGuardian(drive);
+    runGuardian(g, { dryRun: true });
+    expect(g.logs.join("\n")).toMatch(/skipped today because a new backup folder appeared/);
   });
 });

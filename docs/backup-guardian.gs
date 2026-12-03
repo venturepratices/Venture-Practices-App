@@ -610,14 +610,28 @@ function alertsForReport(report) {
     alerts.push({
       level: 'critical',
       title: 'could not finish (' + label + ')',
-      text: label + ': the guardian could not finish its check, so nothing may have been tidied. ' + report.error,
+      text: label + ': the guardian could not finish its check, so the backups were NOT checked this time and nothing was tidied. ' + report.error,
     });
   }
   if (report.watchdog) {
+    // Daily folders that have a manifest.json this script could not read are not counted as complete: say so, so it is not a mystery.
+    const unreadable = report.runs
+      .filter(function (r) {
+        return r.kind === 'daily' && r.hasManifestFile && !r.complete;
+      })
+      .map(function (r) {
+        return 'daily/' + r.runId;
+      });
     alerts.push({
       level: 'critical',
       title: (report.watchdog.kind === 'none' ? 'no complete backup yet' : 'no complete backup in the last ' + (STALE_AT_DAYS - 1) + ' days') + ' (' + label + ')',
-      text: label + ': ' + report.watchdog.message,
+      text:
+        label +
+        ': ' +
+        report.watchdog.message +
+        (unreadable.length > 0
+          ? ' ' + unreadable.length + ' backup folder(s) have a manifest.json this script could not read, so they were not counted as complete: ' + names(unreadable) + '.'
+          : ''),
     });
   }
   if (report.futureRuns.length > 0) {
@@ -907,7 +921,16 @@ function classifyRun_(item, run) {
   };
   const manifest = fileNamed(MANIFEST_FILE);
   const refs = fileNamed(POOL_REFS_FILE);
-  const parsed = manifest !== null ? parseReadableManifest_(readText_(manifest.id, run)) : null;
+  let parsed = null;
+  if (manifest !== null) {
+    try {
+      parsed = parseReadableManifest_(readText_(manifest.id, run));
+    } catch (e) {
+      // A manifest.json this script cannot read at all (a Google-native file answers 403) counts as an unreadable one,
+      // like a damaged file: kept, reported, and never a reason to stop checking the rest of the vault.
+      if (e && e.isTimeLimit) throw e;
+    }
+  }
   return {
     kind: item.kind,
     runId: item.runId,
@@ -943,6 +966,16 @@ function listPoolEntries_(rootEntries, run) {
       });
     });
   return out;
+}
+
+/**
+ * True when a daily run folder exists now that was not in the listing the pass was planned from: a backup started while
+ * the guardian was working. Its pool files may not be listed in any pool-refs.json yet, so the sweep must not run.
+ */
+function newDailyRunSince_(vaultFolderId, knownFolderIds, run) {
+  return gatherRunFolders_(vaultFolderId, run).found.some(function (f) {
+    return f.kind === 'daily' && !knownFolderIds.has(f.folderId);
+  });
 }
 
 /** The names ("daily/<id>", "monthly/<id>") of run folders, each once, newest first by id. */
@@ -996,6 +1029,7 @@ function guardVault(vault, run) {
     watchdog: null,
     watchdogAssessed: false,
     futureRuns: [],
+    notes: [],
     runs: [],
     parentCheck: null,
     retention: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] },
@@ -1138,6 +1172,23 @@ function guardVaultSteps_(vault, run, report, ctx) {
     report.wanted.pool = sweep.wanted;
     return;
   }
+  // A backup may have started since daily/ was listed, and reused an old pool file that no run lists yet: look once more
+  // right before the first pool trash, and leave the pool alone today if a new daily run folder has appeared.
+  if (sweep.trashIds.length > 0) {
+    const known = new Set(
+      listing.found
+        .filter(function (f) {
+          return f.kind === 'daily';
+        })
+        .map(function (f) {
+          return f.folderId;
+        })
+    );
+    if (newDailyRunSince_(vault.folderId, known, run)) {
+      report.notes.push('the cleanup of unused files in blobs/ was skipped today because a new backup folder appeared while the guardian was working. It tries again tomorrow.');
+      return;
+    }
+  }
   let trashed = 0;
   try {
     sweep.trashIds.forEach(function (id) {
@@ -1165,6 +1216,7 @@ function configReport_(label, message) {
     watchdog: null,
     watchdogAssessed: false,
     futureRuns: [],
+    notes: [],
     runs: [],
     parentCheck: null,
     retention: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] },
@@ -1254,6 +1306,10 @@ function logReport_(report, dryRun) {
       Logger.log(report.label + ': parent check works (' + pc.checked + ' item(s) that would be trashed are all still in their folders).');
     }
   }
+  report.notes.forEach(function (note) {
+    Logger.log(report.label + ': ' + note);
+    quiet = false;
+  });
   report.alerts.forEach(function (a) {
     Logger.log(report.label + ' (' + a.level + '): ' + a.title);
     quiet = false;
