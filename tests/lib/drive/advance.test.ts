@@ -947,7 +947,7 @@ describe("advanceBackup: failures", () => {
       [new WrongKeyError("WRONG-KEY-DETAIL-1"), /does not open/i],
       [new EncryptionKeyMissingError(), /not set/i],
       [new VaultKeyMissingError(), /vault-key\.json/i],
-      [new StaleTablePartError(), /older readable table file/i],
+      [new StaleTablePartError(), /could not be checked or replaced/i],
     ];
     for (const [error, expected] of cases) {
       const { deps, alerts } = rig();
@@ -967,12 +967,26 @@ describe("advanceBackup: failures", () => {
     await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
     expect(alerts).toHaveLength(1);
     const text = alerts[0].lines.join(" ");
-    expect(text).toMatch(/before the lock key was set/i);
-    expect(text).toMatch(/Content manager/);
-    expect(text).toMatch(/moved to the trash by hand/i);
-    expect(text).toMatch(/Back up now/);
+    // The remedy that works first, then the cause in general words.
+    expect(alerts[0].lines[0]).toMatch(/An older file in today's backup could not be checked or replaced/);
+    expect(text).toMatch(/Move or trash today's backup folder in the vault by hand/);
+    expect(text).toMatch(/press Back up now \(or wait for the next run\)/);
+    expect(text).not.toMatch(/Content manager/i); // a Contributor can already update in place; the stale-part code never trashes
     expect(text).not.toMatch(/unexpected problem/i);
     for (const leak of ["tasks.part-0001", "1AbCdEfGh", "SECRET-STALE-DETAIL", "tables/"]) expect(JSON.stringify(alerts)).not.toContain(leak);
+  });
+
+  it("says the same fixed thing whatever the error's own message says (its wording belongs to backup-run.ts)", async () => {
+    for (const message of ["", "a progress record could not be locked", "tables/tasks.part-0001.json.gz id=1AbC two copies", "SECRET-ANY-WORDS"]) {
+      const { deps, alerts } = rig();
+      const error = new StaleTablePartError();
+      error.message = message;
+      m.runBackupTick.mockRejectedValue(error);
+      await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].lines).toHaveLength(2);
+      if (message) expect(JSON.stringify(alerts)).not.toContain(message);
+    }
   });
 
   it("alerts when the lease itself cannot be read (Drive is down), and writes nothing else", async () => {

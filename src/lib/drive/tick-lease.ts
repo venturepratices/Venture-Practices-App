@@ -8,14 +8,23 @@ import type { DriveStore } from "./types";
  * (`daily/<runId>/`), read and written with ensureFolder, list, download and upload only. A
  * Contributor can replace a file in place, so this works without delete rights.
  *
- * Known limit: the lease is per run folder. A chain pinned to the day before (it crossed
- * 00:00 UTC) and a "Back up now" started after midnight use different folders and are not
- * kept apart. A lock in the vault root would close that gap; it is a later improvement.
- *
  * The lease is read, then written, then read back by the id the write returned: Drive has no
  * compare-and-swap, so when two ticks both saw "free" the last writer's lease stands and the
- * other one backs off. (If two ticks both CREATE the file in the same instant there are two
- * files of that name and each reads its own; that narrow case is not covered.)
+ * other one backs off.
+ *
+ * Two ticks that CREATE the file at the same instant leave two files of that name, each tick
+ * reading its own. So after the by-id read-back the folder is listed once more (best effort: a
+ * failed or lagging listing only means the duplicate is not noticed, it never sends a tick away)
+ * and every other lock file is looked at. When one is held by someone else and its id sorts
+ * before ours, we back off: ids are the tiebreak every tick agrees on. The first read treats
+ * the lease as held when ANY lock file in the folder is held.
+ *
+ * Known limits. The lease is per run folder: a chain pinned to the day before (it crossed
+ * 00:00 UTC) and a "Back up now" started after midnight use different folders and are not kept
+ * apart. And ensureFolder is find-then-create, so two ticks that both create the run folder at
+ * the same instant (pre-existing, in the store) get two run folders, each with its own lock, which
+ * the tiebreak above cannot see across. A lock in the vault root would close both gaps; it is a
+ * later improvement.
  */
 
 export const LOCK_FILE = "_tick-lock.json";
@@ -29,24 +38,25 @@ export type Lease = {
   release(): Promise<void>;
 };
 
-/** The lease, or null when another tick holds it. Nothing is written when it is held. */
+/** The lease, or null when another tick holds it. Nothing is written when it is held at the first read. */
 export async function takeLease(store: DriveStore, runId: string, holder: string, now: () => Date): Promise<Lease | null> {
   const dailyFolder = await store.ensureFolder(store.rootId, DAILY_FOLDER);
   const runFolder = await store.ensureFolder(dailyFolder, runId);
 
-  const existing = await readLock(store, runFolder);
-  if (existing && isHeld(existing.startedAt, now().getTime())) return null;
+  for (const file of await lockFiles(store, runFolder)) {
+    if (isHeld((await readLockById(store, file.id)).startedAt, now().getTime())) return null;
+  }
 
   const write = (lock: object) => store.upload(runFolder, LOCK_FILE, Buffer.from(JSON.stringify(lock), "utf8"), { mimeType: "application/json" });
   const written = await write({ startedAt: now().getTime(), holder });
 
-  // From here on the lock is read by the id upload returned, never by listing the folder: a listing
+  // From here on our lock is read by the id upload returned, never by listing the folder: a listing
   // right after a create (the first tick of every day makes the file in a brand-new folder) can lag
   // behind it, and would read as "not ours" and send a healthy tick away. Download by id does not lag.
   const release = async (): Promise<void> => {
     try {
       // Only our own lock is reset: a later tick that took over an expired lease keeps its own.
-      if ((await holderById(store, written.id)) !== holder) return;
+      if ((await readLockById(store, written.id)).holder !== holder) return;
       // startedAt goes back to the epoch, so the next tick finds the lease long expired.
       await write({ startedAt: 0, holder, releasedAt: now().getTime() });
     } catch {
@@ -57,31 +67,43 @@ export async function takeLease(store: DriveStore, runId: string, holder: string
   };
 
   try {
-    if ((await holderById(store, written.id)) !== holder) return null; // another tick wrote after us
+    if ((await readLockById(store, written.id)).holder !== holder) return null; // another tick wrote after us
   } catch (error) {
     await release(); // best effort, never throws: do not leave a fresh lock holding for 90 seconds
     throw error;
   }
+
+  if (await lostToDuplicate(store, runFolder, written.id, holder, now)) {
+    // Our own file is reset (the rival's is never touched), or the next link of the chain would find
+    // it held for up to 90 seconds after the rival has finished.
+    await release();
+    return null;
+  }
   return { release };
 }
 
-/** Who holds the lock file with this id (null for a file that is not a usable lock). A failed download throws. */
-async function holderById(store: DriveStore, fileId: string): Promise<string | null> {
-  const text = (await store.download(fileId)).toString("utf8");
+/** True when another lock file (not ours) is held by someone else and its id sorts before ours. Never throws: any failure means "no". */
+async function lostToDuplicate(store: DriveStore, runFolder: string, ourId: string, holder: string, now: () => Date): Promise<boolean> {
   try {
-    const holder = (JSON.parse(text) as { holder?: unknown }).holder;
-    return typeof holder === "string" ? holder : null;
+    for (const file of await lockFiles(store, runFolder)) {
+      if (file.id >= ourId) continue; // ours, or one that sorts after ours
+      const other = await readLockById(store, file.id);
+      if (other.holder !== holder && isHeld(other.startedAt, now().getTime())) return true;
+    }
   } catch {
-    return null;
+    // A failed or lagging listing, or a failed read: the duplicate is simply not noticed.
   }
+  return false;
 }
 
-/** The lock file's contents, or null when there is no lock file. A file that is not a usable lock reads as empty fields. */
-async function readLock(store: DriveStore, runFolder: string): Promise<Lock | null> {
-  const file = (await store.list(runFolder)).find((e) => !e.isFolder && e.name === LOCK_FILE);
-  if (!file) return null;
-  // A failed download throws: it must never be mistaken for "no lease".
-  const text = (await store.download(file.id)).toString("utf8");
+/** Every file named `_tick-lock.json` in the run folder (Drive can hold more than one). */
+async function lockFiles(store: DriveStore, runFolder: string): Promise<{ id: string }[]> {
+  return (await store.list(runFolder)).filter((e) => !e.isFolder && e.name === LOCK_FILE);
+}
+
+/** The lock in the file with this id. A file that is not a usable lock reads as empty fields. A failed download throws: it must never be mistaken for "free". */
+async function readLockById(store: DriveStore, fileId: string): Promise<Lock> {
+  const text = (await store.download(fileId)).toString("utf8");
   try {
     const raw = JSON.parse(text) as { startedAt?: unknown; holder?: unknown };
     return {

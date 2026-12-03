@@ -430,7 +430,8 @@ describe("GET /api/cron/backup-to-drive: with the real backup step underneath", 
     expect(consoleText()).not.toContain("SECRET-STALE-DETAIL");
     expect(consoleText()).not.toContain("tasks.part");
     expect(m.alertAdmins).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).toMatch(/Content manager/);
+    expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).toMatch(/Move or trash today's backup folder in the vault by hand/);
+    expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).not.toMatch(/Content manager/);
     expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).not.toContain("SECRET-STALE-DETAIL");
   });
 

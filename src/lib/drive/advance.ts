@@ -254,9 +254,13 @@ function failureLines(error: unknown): string[] {
     return ["The backup vault holds locked files but its vault-key.json is gone, so nothing was backed up. The backup runbook says how to bring it back."];
   }
   if (error instanceof StaleTablePartError) {
+    // One fixed text for every reason the class is thrown (a stale table file, a progress record that cannot
+    // be locked, a second same-name copy that cannot be checked, a store with no checksums): the cause is
+    // described in general words. No Content manager advice: the stale-part code only updates tiny files in
+    // place, which a Contributor can do, and trashes nothing.
     return [
-      "An older readable table file from before the lock key was set could not be locked, so the backup stopped.",
-      "The backup account may need the Content manager role on the vault, or today's backup folder can be moved to the trash by hand. Then press Back up now.",
+      "An older file in today's backup could not be checked or replaced, so the backup stopped.",
+      "Move or trash today's backup folder in the vault by hand, then press Back up now (or wait for the next run).",
     ];
   }
   if (error instanceof CryptoConfigError) {
