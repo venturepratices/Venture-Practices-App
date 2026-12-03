@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdvanceResult } from "@/lib/drive/advance";
-import { StaleTablePartError } from "@/lib/drive/backup-run";
+import { DatabaseHalfTooSlowError, StaleTablePartError } from "@/lib/drive/backup-run";
 import { WrongKeyError } from "@/lib/drive/crypto";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
 
@@ -151,7 +151,7 @@ describe("GET /api/cron/backup-to-drive: answers", () => {
 
   it("starts a fresh run: chain 0, no pinned run, no read-back outside the 09:30 hour", async () => {
     await route.GET(request());
-    expect(advance).toHaveBeenCalledWith({ chain: 0, verify: false, runId: undefined, tidy: false });
+    expect(advance).toHaveBeenCalledWith({ chain: 0, verify: false, runId: undefined, tidy: false, lastLink: false });
   });
 });
 
@@ -180,11 +180,11 @@ describe("GET /api/cron/backup-to-drive: the query", () => {
   it("asks for the read-back check on a tidy link in the 09:00 hour (the deferred tidy-up of the 09:30 pass), and not at other hours", async () => {
     vi.setSystemTime(new Date("2026-12-03T09:31:00Z"));
     await route.GET(request("?chain=1&run=2026-12-03&tidy=1"));
-    expect(advance).toHaveBeenLastCalledWith({ chain: 1, verify: true, runId: "2026-12-03", tidy: true });
+    expect(advance).toHaveBeenLastCalledWith({ chain: 1, verify: true, runId: "2026-12-03", tidy: true, lastLink: false });
 
     vi.setSystemTime(new Date("2026-12-03T03:31:00Z"));
     await route.GET(request("?chain=1&run=2026-12-03&tidy=1"));
-    expect(advance).toHaveBeenLastCalledWith({ chain: 1, verify: false, runId: "2026-12-03", tidy: true });
+    expect(advance).toHaveBeenLastCalledWith({ chain: 1, verify: false, runId: "2026-12-03", tidy: true, lastLink: false });
   });
 
   it("refuses a tidy value other than 1, without running anything", async () => {
@@ -197,7 +197,7 @@ describe("GET /api/cron/backup-to-drive: the query", () => {
 
   it("passes the chain number and a valid run id on to the backup", async () => {
     await route.GET(request("?chain=4&run=2026-12-02"));
-    expect(advance).toHaveBeenCalledWith({ chain: 4, verify: false, runId: "2026-12-02", tidy: false });
+    expect(advance).toHaveBeenCalledWith({ chain: 4, verify: false, runId: "2026-12-02", tidy: false, lastLink: false });
   });
 
   it("refuses a run id that is not a real date, without running anything", async () => {
@@ -220,6 +220,14 @@ describe("GET /api/cron/backup-to-drive: the query", () => {
   it("accepts chain 20, the last link", async () => {
     await route.GET(request("?chain=20&run=2026-12-03"));
     expect(advance).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the backup it is the last link only at the end of the chain (chain 20), tidy link or not", async () => {
+    for (const [query, lastLink] of [["", false], ["?chain=1&run=2026-12-03", false], ["?chain=19&run=2026-12-03", false], ["?chain=19&run=2026-12-03&tidy=1", false], ["?chain=20&run=2026-12-03", true], ["?chain=20&run=2026-12-03&tidy=1", true]] as const) {
+      advance.mockClear();
+      await route.GET(request(query));
+      expect(advance.mock.calls[0][0].lastLink, query).toBe(lastLink);
+    }
   });
 });
 
@@ -420,7 +428,7 @@ describe("GET /api/cron/backup-to-drive: with the real backup step underneath", 
     const res = await route.GET(request("?chain=2&run=2026-12-02"));
 
     expect(res.status).toBe(200);
-    expect(m.runBackupTick.mock.calls[0][1]).toEqual({ runId: "2026-12-02" });
+    expect(m.runBackupTick.mock.calls[0][1]).toEqual({ runId: "2026-12-02", startedAt: expect.any(Number), finish: false });
     expect(await res.json()).toMatchObject({ ok: true, runId: "2026-12-02", status: "in-progress", remaining: 9 });
     expect(m.after).toHaveBeenCalledTimes(1);
   });
@@ -447,6 +455,31 @@ describe("GET /api/cron/backup-to-drive: with the real backup step underneath", 
     expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).toMatch(/Move or trash today's backup folder in the vault by hand/);
     expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).not.toMatch(/Content manager/);
     expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).not.toContain("SECRET-STALE-DETAIL");
+  });
+
+  it("answers the fixed 500 for a database copy that ran out of its time box, logs only the error's name, and alerts once in fixed words", async () => {
+    vi.stubEnv("GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON", FAKE_DRIVE_ENV.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON);
+    vi.stubEnv("GOOGLE_DRIVE_BACKUP_FOLDER_ID", FAKE_DRIVE_ENV.GOOGLE_DRIVE_BACKUP_FOLDER_ID);
+    m.createGoogleDriveStore.mockReturnValue(new MemoryDriveStore());
+    const slow = new DatabaseHalfTooSlowError();
+    slow.message = "SECRET-SLOW-DETAIL tables/tasks.part-0002.json.gz id=1AbCdEf";
+    m.runBackupTick.mockRejectedValue(slow);
+
+    const res = await route.GET(request());
+
+    expect(res.status).toBe(500);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ ok: false, error: "Backup failed" });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(consoleText()).toContain("DatabaseHalfTooSlowError");
+    expect(m.after).not.toHaveBeenCalled();
+    expect(m.alertAdmins).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).toMatch(/did not finish inside its time limit/);
+    for (const leak of ["SECRET-SLOW-DETAIL", "tasks.part", "1AbCdEf"]) {
+      expect(text).not.toContain(leak);
+      expect(consoleText()).not.toContain(leak);
+      expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).not.toContain(leak);
+    }
   });
 
   it("alerts the admins once and answers 500 without the error text when the backup throws", async () => {

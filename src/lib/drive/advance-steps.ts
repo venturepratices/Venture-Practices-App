@@ -52,6 +52,8 @@ const MIRROR_MIN_MS = 5_000;
 const MIN_STEP_MS = 8_000;
 const VERIFIED_FILE = "verified.json";
 const VERIFY_SAMPLE_BLOBS = 5;
+/** A pool file bigger than this is left out of the sample: reading it back could use up the minute on its own. */
+const VERIFY_SAMPLE_MAX_BYTES = 20 * 1024 * 1024;
 const MAX_FILES_LISTED = 20;
 const MAX_FILES_IN_ALERT = 5;
 /**
@@ -181,7 +183,7 @@ export async function readBack(run: Run, runs: RunSummary[]): Promise<void> {
   let report: Awaited<ReturnType<typeof verifyRun>>;
   try {
     // By its id, not "latest", so verified.json always describes the run that was actually checked.
-    report = await verifyRun(run.primary, newest.runId, { masterKey: run.masterKey, sampleBlobs: VERIFY_SAMPLE_BLOBS });
+    report = await verifyRun(run.primary, newest.runId, { masterKey: run.masterKey, sampleBlobs: VERIFY_SAMPLE_BLOBS, sampleMaxBytes: VERIFY_SAMPLE_MAX_BYTES });
   } catch {
     await run.alert({
       title: "The backup check could not run",

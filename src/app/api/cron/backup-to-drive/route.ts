@@ -47,6 +47,8 @@ export async function GET(request: Request) {
       verify: (chain === 0 || tidy) && new Date().getUTCHours() === VERIFY_HOUR_UTC,
       runId: run ?? undefined,
       tidy,
+      // The cap of the chain: this link cannot ask for another, so the backup finishes the run as partial.
+      lastLink: chain >= MAX_CHAIN,
     });
 
     if ("skipped" in result) {

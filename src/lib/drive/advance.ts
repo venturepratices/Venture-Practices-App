@@ -17,7 +17,7 @@ import {
   type Run,
 } from "./advance-steps";
 import { alertAdmins } from "./alerts";
-import { EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, runBackupTick, type TickResult } from "./backup-run";
+import { DatabaseHalfTooSlowError, EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, runBackupTick, type TickResult } from "./backup-run";
 import { createBlobSource } from "./blob-source";
 import { DriveConfigError, getDriveConfig } from "./config";
 import { CryptoConfigError, WrongKeyError, parseMasterKey } from "./crypto";
@@ -69,6 +69,12 @@ export type AdvanceOptions = {
   runId?: string;
   /** This link exists to do the tidy-up a slow link put off: it runs the whole of step 3. */
   tidy?: boolean;
+  /**
+   * The chain will not start another link after this one (it reached its cap). The tick then
+   * finishes the run as partial instead of leaving it for the 09:30 pass, and the tidy-up runs
+   * on this link whatever it copied, because no later link of the chain will do it.
+   */
+  lastLink?: boolean;
 };
 
 export type AdvanceDeps = {
@@ -130,6 +136,8 @@ async function advance(options: AdvanceOptions, deps: AdvanceDeps, alert: AlertF
   const env = deps.env ?? process.env;
   const now = deps.now ?? (() => new Date());
   const startedAt = now().getTime();
+  // The tick counts its own limits on the real clock (Date.now), which `deps.now` may not be.
+  const tickStartedAt = Date.now();
   const runId = options.runId ?? dateKey(now());
 
   const primary = deps.primary === undefined ? vaultFromEnv(env) : deps.primary;
@@ -160,7 +168,9 @@ async function advance(options: AdvanceOptions, deps: AdvanceDeps, alert: AlertF
         now,
         masterKey,
       },
-      { runId }
+      // The tick's limits count from the start of THIS call, so the lease's settle delay and the writable
+      // check are already spent when it decides how much it can still do.
+      { runId, startedAt: tickStartedAt, finish: options.lastLink === true }
     );
     const run: Run = {
       primary,
@@ -194,7 +204,7 @@ async function afterTick(run: Run, options: AdvanceOptions, tick: TickResult): P
   // The full tidy-up runs once per chain: on a fresh start, on the link that finished the run, or
   // on the link a slow one asked for. A later link that only finds the run done just carries
   // the second vault on.
-  const full = options.chain === 0 || tick.uploaded > 0 || options.tidy === true;
+  const full = options.chain === 0 || tick.uploaded > 0 || options.tidy === true || options.lastLink === true;
 
   let retention: RetentionSummary | null = null;
   let runs: RunSummary[] | null = null;
@@ -281,6 +291,12 @@ function failureLines(error: unknown): string[] {
     return [
       "An older file in today's backup could not be checked or replaced, so the backup stopped.",
       "Move or trash today's backup folder in the vault by hand, then press Back up now (or wait for the next run).",
+    ];
+  }
+  if (error instanceof DatabaseHalfTooSlowError) {
+    return [
+      "The database copy did not finish inside its time limit, so the backup stopped on purpose before the function would have been cut off. Nothing was marked finished.",
+      "The next backup run starts the database copy again. If this keeps happening it needs a look: Google Drive may be slow, or the database may have outgrown one run.",
     ];
   }
   if (error instanceof CryptoConfigError) {

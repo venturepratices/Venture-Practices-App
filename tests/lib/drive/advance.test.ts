@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdvanceDeps, AdvanceResult } from "@/lib/drive/advance";
-import { EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, type TickResult } from "@/lib/drive/backup-run";
+import { DatabaseHalfTooSlowError, EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, type TickResult } from "@/lib/drive/backup-run";
 import { WrongKeyError } from "@/lib/drive/crypto";
 import { DriveAccessError } from "@/lib/drive/errors";
 import { dateKey } from "@/lib/drive/format";
@@ -297,7 +297,7 @@ describe("advanceBackup: configuration", () => {
     expect(tickDeps.commitSha).toBe("abc1234");
     expect(tickDeps.store).toBe(deps.primary);
     expect(tickDeps.now()).toEqual(NOW);
-    expect(opts).toEqual({ runId: RUN });
+    expect(opts).toEqual({ runId: RUN, startedAt: expect.any(Number), finish: false });
   });
 
   it("passes a null master key and a null commit sha when the variables are not set", async () => {
@@ -426,7 +426,7 @@ describe("advanceBackup: the tick lease", () => {
   it("keeps the lease in the run folder of the pinned run, not today's", async () => {
     const { deps, first } = rig();
     await advanceBackup({ chain: 2, verify: false, runId: "2026-12-02" }, deps);
-    expect(m.runBackupTick.mock.calls[0][1]).toEqual({ runId: "2026-12-02" });
+    expect(m.runBackupTick.mock.calls[0][1]).toMatchObject({ runId: "2026-12-02" });
     expect(await readLock(first, "2026-12-02")).toMatchObject({ releasedAt: NOW.getTime() });
     expect(await readLock(first, RUN)).toBeNull();
   });
@@ -1010,6 +1010,81 @@ describe("advanceBackup: a lost verified.json does not hide the check's findings
     expect(titles.indexOf("The backup check found a problem")).toBeLessThan(titles.indexOf("The backup check result could not be saved"));
     expect(JSON.stringify(alerts)).not.toContain("SECRET-UPLOAD-FAILURE");
     expect(alerts.find((a) => a.title === "The backup check found a problem")!.lines.join(" ")).toContain("manifest.json");
+  });
+});
+
+describe("advanceBackup: what it tells the tick and the read-back (the wiring)", () => {
+  it("counts the tick's time from the start of the call, before the lease's settle delay and the writable check", async () => {
+    // The tick measures its limits with the real clock (Date.now), so that is the clock this checks.
+    const { deps } = rig();
+    const realNow = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      deps.sleep = async (ms) => {
+        realNow.mockReturnValue(1_000_000 + ms); // the settle delay really takes time here
+      };
+      await advanceBackup({ chain: 0, verify: false }, deps);
+    } finally {
+      realNow.mockRestore();
+    }
+    expect(m.runBackupTick.mock.calls[0][1].startedAt).toBe(1_000_000);
+  });
+
+  it("does not tie the tick's start to the injected clock, which a test or a caller can set to any time", async () => {
+    const { deps, clock } = rig();
+    clock.t = new Date("2001-01-01T00:00:00Z").getTime();
+    const before = Date.now();
+    await advanceBackup({ chain: 0, verify: false }, deps);
+    const startedAt = m.runBackupTick.mock.calls[0][1].startedAt as number;
+    expect(startedAt).toBeGreaterThanOrEqual(before);
+    expect(startedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("does not ask the tick to finish the run on a link that is not the last (no flag, or false)", async () => {
+    for (const options of [{ chain: 0, verify: false }, { chain: 19, verify: false, runId: RUN }, { chain: 19, verify: false, runId: RUN, lastLink: false }]) {
+      const { deps } = rig();
+      m.runBackupTick.mockClear();
+      await advanceBackup(options, deps);
+      expect(m.runBackupTick.mock.calls[0][1].finish).toBe(false);
+    }
+  });
+
+  it("asks the tick to finish the run as partial on the last link of the chain", async () => {
+    const { deps } = rig();
+    await advanceBackup({ chain: 20, verify: false, runId: RUN, lastLink: true }, deps);
+    expect(m.runBackupTick.mock.calls[0][1]).toEqual({ runId: RUN, startedAt: expect.any(Number), finish: true });
+  });
+
+  it("after a run finished by the last link, still goes backup, promote, retention, mirror, health, all inside the lease, even if that link copied nothing itself", async () => {
+    const { deps } = rig({ mirror: true });
+    m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
+      m.calls.push("tick");
+      return tickResult({ runId: opts.runId, status: "partial", uploaded: 0, remaining: 0, skipped: [{ pathname: "a.pdf", reason: "not copied yet" }] });
+    });
+    const result = asResult(await advanceBackup({ chain: 20, verify: false, runId: RUN, lastLink: true }, deps));
+    expect(result.status).toBe("partial");
+    expect(m.calls).toEqual(["lock:acquire", "checkWritable", "tick", "promote:first", "retention:first", "mirror", "promote:second", "retention:second", "health", "lock:release"]);
+  });
+
+  it("limits the read-back's sample to files of 20 MB or less, so one big file cannot use up the minute", async () => {
+    const { deps, first } = rig();
+    await seedRun(first, RUN);
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(m.verifyRun.mock.calls[0][2].sampleMaxBytes).toBe(20 * 1024 * 1024);
+    expect(m.verifyRun.mock.calls[0][2].sampleBlobs).toBe(5);
+  });
+
+  it("explains a database copy that ran out of its time box in fixed words, with no names or ids, and rethrows it", async () => {
+    const { deps, alerts } = rig();
+    const error = new DatabaseHalfTooSlowError();
+    error.message = "SECRET-SLOW-DETAIL tables/tasks.part-0003.json.gz id=1AbCdEf";
+    m.runBackupTick.mockRejectedValue(error);
+    await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+    expect(alerts).toHaveLength(1);
+    const text = alerts[0].lines.join(" ");
+    expect(text).toMatch(/The database copy did not finish inside its time limit/);
+    expect(text).toMatch(/needs a look/i);
+    expect(text).not.toMatch(/unexpected problem/i);
+    for (const leak of ["SECRET-SLOW-DETAIL", "tasks.part", "1AbCdEf", "tables/", error.message]) expect(JSON.stringify(alerts)).not.toContain(leak);
   });
 });
 
