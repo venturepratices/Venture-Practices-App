@@ -1,0 +1,147 @@
+import type { BackupTickDeps } from "./backup-run";
+import { aadPart, decryptBuffer, encryptBuffer } from "./crypto";
+import { DriveAccessError, DriveIntegrityError } from "./errors";
+import { OMITTED_TABLES, TABLES_FOLDER, gzipJson, partFileName, sha256Hex, splitParts } from "./format";
+import { dataKeyId } from "./pool-copy";
+import { json, md5Hex, type Ctx } from "./run-ctx";
+import type { DbIndex, DriveEntry, DriveStore, PartEntry, TableEntry } from "./types";
+
+/** The database half of a backup run: its resume marker, writing the table parts, and making sure no readable older part is left beside locked ones. */
+
+/** Internal resume marker: the database half of a run is finished. Plain JSON, written last of the database files. */
+export const DB_INDEX_FILE = "db-index.json";
+
+/**
+ * A locked tick found a file in today's run folder (a database table part, or the list of
+ * uploaded files saved by an earlier tick) that is not locked with the current key and that
+ * it could not replace or prove harmless (the backup account cannot delete it). The run
+ * stops rather than finish with possibly readable data next to the locked files.
+ */
+export class StaleTablePartError extends Error {
+  constructor() {
+    super(
+      "Today's backup folder holds a file (a database table or the list of uploaded files) that could not be checked or replaced, so the backup stopped rather than leave it next to the locked files. " +
+        "Move today's run folder out of the vault by hand (or give the service account the Content manager role) and run the backup again."
+    );
+    this.name = "StaleTablePartError";
+  }
+}
+
+/** A replacement that failed: Drive's own access and integrity errors keep their hint; anything else is a StaleTablePartError. */
+export function replaceFailure(error: unknown): Error {
+  return error instanceof DriveAccessError || error instanceof DriveIntegrityError ? error : new StaleTablePartError();
+}
+
+/**
+ * The finished database half of a run, or null when it must be (re)written: no marker,
+ * a damaged marker, a listed part that is gone or the wrong size, or parts not locked the
+ * way this tick is: unlocked parts (written before the key existed) or parts locked with
+ * another data key (the vault key was recreated) for a keyed tick, locked parts for an
+ * unkeyed one.
+ */
+export async function readDbIndex(store: DriveStore, runFolder: string, dataKey: Buffer | null): Promise<DbIndex | null> {
+  const inRun = await store.list(runFolder);
+  const marker = inRun.find((e) => !e.isFolder && e.name === DB_INDEX_FILE);
+  const tablesFolder = inRun.find((e) => e.isFolder && e.name === TABLES_FOLDER);
+  if (!marker || !tablesFolder) return null;
+
+  let index: DbIndex;
+  let parts: PartEntry[];
+  try {
+    index = JSON.parse((await store.download(marker.id)).toString("utf8")) as DbIndex;
+    if (typeof index.snapshotVersion !== "number" || typeof index.createdAt !== "string") return null;
+    // A staleParts that is not a list of names would make every manifest invalid, so the run could never finish.
+    if (index.staleParts !== undefined && !(Array.isArray(index.staleParts) && index.staleParts.every((n) => typeof n === "string" && n.length > 0))) return null;
+    parts = Object.values(index.tables).flatMap((table) => table.parts);
+  } catch {
+    return null; // damaged marker (a failed download throws the same way, and rewriting is then harmless)
+  }
+
+  const sizes = new Map((await store.list(tablesFolder.id)).map((e) => [e.name, e.size]));
+  const sameLock = dataKey ? index.dataKeyId === dataKeyId(dataKey) && parts.every((part) => part.crypt) : !index.dataKeyId && parts.every((part) => !part.crypt);
+  const intact = sameLock && parts.every((part) => sizes.get(part.file) === part.bytes);
+  return intact ? index : null;
+}
+
+/** Snapshot once, then write every table as gzip (and encrypted) parts; db-index.json goes up last. */
+export async function writeDatabase(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex> {
+  const snapshot = await deps.snapshot();
+  const tablesFolder = await ctx.store.ensureFolder(ctx.runFolder, TABLES_FOLDER);
+  const tables: Record<string, TableEntry> = {};
+  /** File name to the md5 of what this tick wrote there, to check every other copy of that name. */
+  const written = new Map<string, string>();
+
+  for (const [table, tableRows] of Object.entries(snapshot.tables)) {
+    if (OMITTED_TABLES.includes(table)) continue;
+    const parts: PartEntry[] = [];
+    for (const [i, chunk] of splitParts(tableRows).entries()) {
+      const file = partFileName(table, i + 1);
+      const gzipped = gzipJson(chunk);
+      const sealed = ctx.dataKey ? encryptBuffer(ctx.dataKey, gzipped, aadPart(ctx.runId, file)) : { data: gzipped, crypt: undefined };
+      // A locked part carries its nonce and tag, so any copy of it can later be proven to open under the current key.
+      await ctx.put(tablesFolder, file, sealed.data, sealed.crypt);
+      written.set(file, md5Hex(sealed.data));
+      parts.push({ file, rows: chunk.length, bytes: sealed.data.length, sha256: sha256Hex(sealed.data), ...(sealed.crypt && { crypt: sealed.crypt }) });
+    }
+    tables[table] = { rows: tableRows.length, parts };
+  }
+
+  const staleParts = ctx.dataKey ? await lockStaleParts(ctx, ctx.dataKey, tablesFolder, written) : [];
+  const dbIndex: DbIndex = {
+    snapshotVersion: snapshot.version,
+    createdAt: deps.now().toISOString(),
+    tables,
+    ...(ctx.dataKey && { dataKeyId: dataKeyId(ctx.dataKey) }),
+    ...(staleParts.length > 0 && { staleParts }),
+  };
+  await ctx.put(ctx.runFolder, DB_INDEX_FILE, json(dbIndex));
+  return dbIndex;
+}
+
+/**
+ * A locked redo can find files in `tables/` that it did not write this time: parts of an
+ * earlier unlocked attempt of the same run whose names the new part list no longer has (a
+ * table that shrank or went away). The backup account cannot delete them, so each one is
+ * overwritten in place with a tiny locked stub, leaving no readable table data. Runs before
+ * the marker is written: if one cannot be replaced the tick stops and the half is never
+ * marked done. Returns the stale names, sorted, for the manifest.
+ *
+ * An upload replaces only one file of a name, and Drive can hold two files with the same
+ * name (a create whose answer was lost). So afterwards every file in `tables/` must either
+ * hold exactly what this tick wrote under its name, or (for a stale name the manifest does
+ * not reference) be a locked file that opens under the current data key (its own nonce and
+ * tag verify): a harmless older locked copy. Anything else (plaintext, another key, a
+ * different copy of a referenced part, no checksum or tag to prove it) stops the tick.
+ */
+async function lockStaleParts(ctx: Ctx, dataKey: Buffer, tablesFolder: string, written: Map<string, string>): Promise<string[]> {
+  const expected = new Map(written);
+  const stale = [...new Set((await ctx.store.list(tablesFolder)).filter((e) => !e.isFolder && !written.has(e.name)).map((e) => e.name))].sort();
+  for (const name of stale) {
+    const stub = encryptBuffer(dataKey, Buffer.from("stale", "utf8"), aadPart(ctx.runId, name));
+    try {
+      await ctx.put(tablesFolder, name, stub.data, stub.crypt);
+    } catch (error) {
+      throw replaceFailure(error);
+    }
+    expected.set(name, md5Hex(stub.data));
+  }
+  for (const entry of await ctx.store.list(tablesFolder)) {
+    if (entry.isFolder || (entry.md5 !== null && entry.md5 === expected.get(entry.name))) continue;
+    // A copy of a name this run references must match byte for byte: a reader picks one same-name copy, and the
+    // manifest's checksum pins the bytes, so a different (even locked) copy would make the run fail its read-back.
+    if (written.has(entry.name) || !(await opensUnderKey(ctx.store, entry, dataKey, aadPart(ctx.runId, entry.name)))) throw new StaleTablePartError();
+  }
+  return stale;
+}
+
+/** True when the file carries a nonce and tag and its bytes open under `dataKey` with them. A download failure counts as not proven. */
+async function opensUnderKey(store: DriveStore, entry: DriveEntry, dataKey: Buffer, aad: string): Promise<boolean> {
+  const { nonce, tag } = entry.appProperties;
+  if (!nonce || !tag) return false;
+  try {
+    decryptBuffer(dataKey, await store.download(entry.id), { nonce, tag }, aad);
+    return true;
+  } catch {
+    return false;
+  }
+}
