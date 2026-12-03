@@ -904,6 +904,69 @@ describe("terminalAsk", () => {
   });
 });
 
+describe("restore command: what it says about the data it is about to erase", () => {
+  it("says the Sales history log is the one thing that is not emptied", async () => {
+    const f = await buildRun();
+    const h = harness(f, stubDb({ before: { teamMember: 9 }, after: MATCHING_COUNTS }));
+    expect(await h.run(["--dry-run", "--allow-wipe", "--confirm-host", "localhost"], ENV)).toBe(0);
+    expect(h.out.join(" | ")).toContain(
+      'Restoring into database "scratch" on "localhost". Every table there will be emptied first, except the Sales history log (it holds 9 team members).'
+    );
+  });
+});
+
+describe("restore command: the uploaded files fail after the database came back", () => {
+  async function blobsFailing(change: (f: Fixture) => Promise<void> | void, args = ["--dry-run", "--blobs"]) {
+    const f = await buildRun({ blobs: [{ store: "main", pathname: "archive/a.txt", bytes: Buffer.from("AAAA") }] });
+    await change(f);
+    const out: string[] = [];
+    const put = vi.fn(async () => ({ url: "https://new.example/a" }));
+    const code = await runCli(args, { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...ENV, RESTORE_BLOB_READ_WRITE_TOKEN: "new-main", RESTORE_ASSETS_READ_WRITE_TOKEN: "new-assets" }, {
+      ask: null,
+      createStore: async () => f.store,
+      createClient: () => stubDb({ after: MATCHING_COUNTS }).client as never,
+      makeBlobTargets: () => ({ main: { put }, assets: { put } }),
+      out: (l) => out.push(l),
+      err: (l) => out.push(l),
+    });
+    return { code, text: out.join("\n"), put };
+  }
+
+  it("says the database was restored and why the files could not be, instead of a bare error", async () => {
+    // The blob index is damaged: the database restore never reads it, the file restore cannot go on without it.
+    const { code, text, put } = await blobsFailing((f) => changeFile(f.store, `${f.runPath}/blobs-index.json.gz`, (bytes) => flipByte(bytes, 4)));
+
+    expect(code).toBe(1);
+    expect(text).toContain("SCRATCH RESTORE VERIFIED");
+    expect(text).toContain("SCRATCH RESTORE FAILED: The database was restored; the uploaded files could not be:");
+    // The plain-English message of the known error, in full: its first line as well as the file it names.
+    expect(text).toContain("The backup failed its integrity check (1 problem):");
+    expect(text).toContain("blobs-index.json.gz");
+    expect(text).not.toContain("The restore stopped");
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("hides the details of an unexpected error and any secret in it, naming only its last line", async () => {
+    const f = await buildRun({ blobs: [{ store: "main", pathname: "archive/a.txt", bytes: Buffer.from("AAAA") }] });
+    const out: string[] = [];
+    const code = await runCli(["--dry-run", "--blobs"], { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...ENV, RESTORE_BLOB_READ_WRITE_TOKEN: "new-main", RESTORE_ASSETS_READ_WRITE_TOKEN: "new-assets" }, {
+      ask: null,
+      createStore: async () => f.store,
+      createClient: () => stubDb({ after: MATCHING_COUNTS }).client as never,
+      makeBlobTargets: () => {
+        throw new Error(`first line with a token\nsecond line: could not reach the store (${RESTORE_URL})`);
+      },
+      out: (l) => out.push(l),
+      err: (l) => out.push(l),
+    });
+    const text = out.join("\n");
+    expect(code).toBe(1);
+    expect(text).toContain("The database was restored; the uploaded files could not be: second line: could not reach the store ([hidden])");
+    expect(text).not.toContain("restore-pw-123");
+    expect(text).not.toContain("first line with a token");
+  });
+});
+
 describe("restore command: the code version of the backup", () => {
   const LINE = /Code version of this backup: /;
 

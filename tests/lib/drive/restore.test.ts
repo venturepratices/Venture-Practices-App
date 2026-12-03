@@ -26,6 +26,7 @@ import { CURRENT_SNAPSHOT_VERSION, SNAPSHOT_TABLE_KEYS } from "@/lib/restore-sna
 import {
   type Fixture,
   buildRun,
+  addDuplicate,
   changeFile,
   flipByte,
   fullTables,
@@ -844,6 +845,150 @@ describe("loadSnapshot", () => {
       expect(damaged.ok).toBe(false);
       expect(damaged.problems[0]).toContain("teamMembers.part-0001.json.gz");
     });
+  });
+});
+
+describe("several files with one name (a lost Drive answer can leave a copy behind)", () => {
+  const ORDERS = ["good copy listed first", "damaged copy listed first"] as const;
+
+  /** Leaves two files at `path`: the real bytes and a damaged copy of them, in the order asked for. */
+  async function twoCopies(f: Fixture, path: string, order: (typeof ORDERS)[number], damage: (bytes: Buffer) => Buffer = (bytes) => flipByte(bytes, 3)) {
+    const good = readFile(f.store, path);
+    if (order === ORDERS[0]) {
+      await addDuplicate(f.store, path, damage(good));
+    } else {
+      await changeFile(f.store, path, () => damage(good));
+      await addDuplicate(f.store, path, good);
+    }
+    expect(f.store.files().filter((file) => file.path === path)).toHaveLength(2);
+  }
+
+  describe.each(ORDERS)("%s", (order) => {
+    it("a table part: the copy that matches the manifest is the one read", async () => {
+      const f = await buildRun();
+      await twoCopies(f, `${f.runPath}/${PART_1}`, order);
+
+      expect(await verifyRun(f.store, f.runId, { masterKey: f.masterKey })).toMatchObject({ ok: true, problems: [] });
+      expect(await verifyRun(f.store, f.runId, { masterKey: null })).toMatchObject({ ok: true, problems: [] });
+      const { snapshot } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
+      expect(snapshot.tables.teamMembers.map((row) => row.id)).toEqual(["tm1", "tm2", "tm3"]);
+    });
+
+    it("the blob index: the copy that matches the manifest is the one read", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      await twoCopies(f, `${f.runPath}/blobs-index.json.gz`, order);
+
+      expect(await verifyRun(f.store, f.runId, { masterKey: f.masterKey })).toMatchObject({ ok: true, problems: [] });
+      const entries = await readBlobIndex(f.store, await run(f), { masterKey: f.masterKey });
+      expect(entries.map((e) => e.pathname)).toEqual(["archive/notes.txt", "assets/c1/logo.png"]);
+    });
+
+    it("a pooled file: the copy that opens and matches the index is the one restored, in memory", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      await twoCopies(f, `blobs/main/${f.blobEntries[0].driveFileName}`, order);
+
+      const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10 });
+      expect(report).toMatchObject({ ok: true, problems: [] });
+      const { target, stored } = fakeTarget();
+      const outcome = await restoreBlobs(f.store, await run(f), { main: target, assets: target }, { masterKey: f.masterKey });
+      expect(outcome).toMatchObject({ put: 2, problems: [] });
+      expect(stored.find((s) => s.pathname === "archive/notes.txt")?.bytes.toString()).toBe("AAAA");
+    });
+
+    it("a pooled file: and when it is streamed because it is big", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      await twoCopies(f, `blobs/main/${f.blobEntries[0].driveFileName}`, order);
+
+      const { target, stored } = fakeTarget();
+      const outcome = await restoreBlobs(f.store, await run(f), { main: target, assets: target }, { masterKey: f.masterKey, bufferLimit: 1 });
+      expect(outcome).toMatchObject({ put: 2, problems: [] });
+      expect(stored.every((s) => s.streamed)).toBe(true);
+      expect(stored.find((s) => s.pathname === "archive/notes.txt")?.bytes.toString()).toBe("AAAA");
+    });
+  });
+
+  it("a copy of the wrong size is passed over without being trusted, whichever way round", async () => {
+    for (const order of ORDERS) {
+      const f = await buildRun({ blobs: BLOBS });
+      await twoCopies(f, `blobs/main/${f.blobEntries[0].driveFileName}`, order, (bytes) => bytes.subarray(0, bytes.length - 1));
+      const { target, stored } = fakeTarget();
+      const opened = vi.spyOn(f.store, "openStream");
+      const outcome = await restoreBlobs(f.store, await run(f), { main: target, assets: target }, { masterKey: f.masterKey, bufferLimit: 1 });
+      expect(outcome, order).toMatchObject({ put: 2, problems: [] });
+      expect(stored.find((s) => s.pathname === "archive/notes.txt")?.bytes.toString()).toBe("AAAA");
+      // The size in the index settles which copy to stream, so no file is read twice to choose.
+      expect(opened).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("reads the copy of a part whose size is right first, and only that one when it is good", async () => {
+    for (const order of ORDERS) {
+      const f = await buildRun();
+      await twoCopies(f, `${f.runPath}/${PART_1}`, order, (bytes) => bytes.subarray(0, bytes.length - 1));
+      const resolved = await run(f);
+      const download = vi.spyOn(f.store, "download");
+      const { snapshot } = await loadSnapshot(f.store, resolved, { masterKey: f.masterKey });
+      expect(snapshot.tables.teamMembers).toHaveLength(3);
+      // Three part files (two of teamMembers, one of clients) and no extra read for the cut-short copy.
+      expect(download, order).toHaveBeenCalledTimes(3);
+    }
+  });
+
+  it("a copy that cannot be read does not end the search: the next copy is tried", async () => {
+    const f = await buildRun();
+    await twoCopies(f, `${f.runPath}/${PART_1}`, "damaged copy listed first");
+    const resolved = await run(f);
+    // The first download from here on (the damaged copy of teamMembers part 1, listed first) fails.
+    f.store.failNth("download", 1, new Error("connection reset"));
+    const { snapshot } = await loadSnapshot(f.store, resolved, { masterKey: f.masterKey });
+    expect(snapshot.tables.teamMembers.map((row) => row.id)).toEqual(["tm1", "tm2", "tm3"]);
+  });
+
+  it("a pooled file whose only copy is the wrong size is reported as cut short, never as missing", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    const pooled = `blobs/main/${f.blobEntries[0].driveFileName}`;
+    await changeFile(f.store, pooled, (bytes) => bytes.subarray(0, bytes.length - 1));
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10 });
+    // Read as a stream, a locked file that lost a byte fails its authentication check before its size can be compared.
+    expect(report.problems).toHaveLength(1);
+    expect(report.problems[0]).toContain(f.blobEntries[0].driveFileName);
+    expect(report.problems[0]).not.toMatch(/missing/);
+
+    for (const bufferLimit of [undefined, 1]) {
+      const { target } = fakeTarget();
+      const outcome = await restoreBlobs(f.store, await run(f), { main: target, assets: target }, { masterKey: f.masterKey, bufferLimit });
+      expect(outcome.problems, String(bufferLimit)).toHaveLength(1);
+      expect(outcome.problems[0], String(bufferLimit)).not.toMatch(/missing/);
+      // In memory the size is compared first.
+      if (bufferLimit === undefined) expect(outcome.problems[0]).toMatch(/bytes but the blob index says 4/);
+      expect(outcome.put).toBe(1);
+    }
+  });
+
+  it("when no copy is good the problem is the damage, not a missing file, and nothing damaged is handed over", async () => {
+    const f = await buildRun({ blobs: BLOBS });
+    const pooled = `blobs/main/${f.blobEntries[0].driveFileName}`;
+    await changeFile(f.store, pooled, (bytes) => flipByte(bytes, 1));
+    await addDuplicate(f.store, pooled, flipByte(readFile(f.store, pooled), 2));
+    const part = `${f.runPath}/${PART_1}`;
+    await changeFile(f.store, part, (bytes) => flipByte(bytes, 1));
+    await addDuplicate(f.store, part, flipByte(readFile(f.store, part), 2));
+
+    const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey, sampleBlobs: 10 });
+    expect(report.ok).toBe(false);
+    expect(report.problems.some((p) => p.includes("teamMembers.part-0001.json.gz") && /checksum/.test(p))).toBe(true);
+    expect(report.problems.some((p) => p.includes(f.blobEntries[0].driveFileName) && !/missing/.test(p))).toBe(true);
+    expect(report.problems.join("\n")).not.toMatch(/missing from/);
+
+    for (const bufferLimit of [undefined, 1]) {
+      const { target, stored } = fakeTarget();
+      const outcome = await restoreBlobs(f.store, await run(f), { main: target, assets: target }, { masterKey: f.masterKey, bufferLimit });
+      expect(outcome.put, String(bufferLimit)).toBe(1);
+      expect(outcome.problems, String(bufferLimit)).toHaveLength(1);
+      expect(outcome.problems[0]).toContain(f.blobEntries[0].driveFileName);
+      expect(stored.map((s) => s.pathname)).toEqual(["assets/c1/logo.png"]);
+    }
   });
 });
 

@@ -462,7 +462,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
       const where = describeTarget(restoreUrl);
       out(
         existing > 0
-          ? `Restoring into ${where}. Every table there will be emptied first (it holds ${plural(existing, "team member")}).`
+          ? `Restoring into ${where}. Every table there will be emptied first, except the Sales history log (it holds ${plural(existing, "team member")}).`
           : `Restoring into ${where}.`
       );
       let result: Awaited<ReturnType<typeof restoreSnapshot>>;
@@ -499,11 +499,18 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
 
       if (args.blobs) {
         out("Restoring the uploaded files into the new Blob stores...");
-        const blobs = await restoreBlobs(store, run, (deps.makeBlobTargets ?? createBlobTargets)(env), {
-          masterKey,
-          allowUnencrypted: args.allowUnencrypted,
-          prisma,
-        });
+        let blobs: Awaited<ReturnType<typeof restoreBlobs>>;
+        try {
+          blobs = await restoreBlobs(store, run, (deps.makeBlobTargets ?? createBlobTargets)(env), {
+            masterKey,
+            allowUnencrypted: args.allowUnencrypted,
+            prisma,
+          });
+        } catch (error) {
+          // The database is already back (and the final count matched), so this must not read like the whole restore failed.
+          err(`${label} FAILED: The database was restored; the uploaded files could not be: ${blobsFailure(error, secrets)}`);
+          return 1;
+        }
         out(`Put ${plural(blobs.put, "file")} into the new stores and pointed ${plural(blobs.rewritten, "asset link")} at them.`);
         if (blobs.problems.length > 0) {
           err(`${label} FAILED: ${plural(blobs.problems.length, "file")} could not be restored.`);
@@ -528,6 +535,19 @@ function readTimeout(env: Env): number {
     if (error instanceof RestoreTimeoutSettingError) throw new CliError(error.message);
     throw error;
   }
+}
+
+/** Why the file restore stopped: the plain-English message of a known error as it is, anything else as its redacted last line. */
+function blobsFailure(error: unknown, secrets: string[]): string {
+  if (
+    error instanceof BackupIntegrityError ||
+    error instanceof WrongKeyError ||
+    error instanceof EncryptionKeyRequiredError ||
+    error instanceof UnencryptedBackupError
+  ) {
+    return error.message;
+  }
+  return shortReason(error, secrets);
 }
 
 /** assertSafeTarget, its refusal printed as it is. */

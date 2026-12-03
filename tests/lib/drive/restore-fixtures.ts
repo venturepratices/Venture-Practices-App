@@ -90,6 +90,21 @@ export function readFile(store: MemoryDriveStore, path: string): Buffer {
   return file.bytes;
 }
 
+/**
+ * Adds a second file with the same name next to an existing one, listed after it (what a lost Drive answer
+ * leaves behind). MemoryDriveStore.upload would replace the first, so the node is added directly.
+ */
+export async function addDuplicate(store: MemoryDriveStore, path: string, bytes: Buffer): Promise<void> {
+  const { folderId, name } = await folderFor(store, path);
+  (store as unknown as { addNode(parent: string, name: string, isFolder: boolean, bytes: Buffer, props: Record<string, string>): unknown }).addNode(
+    folderId,
+    name,
+    false,
+    bytes,
+    {}
+  );
+}
+
 /** Replaces the bytes of an existing file, or trashes it when `change` returns null. */
 export async function changeFile(store: MemoryDriveStore, path: string, change: (bytes: Buffer) => Buffer | null): Promise<void> {
   const { folderId, name } = await folderFor(store, path);

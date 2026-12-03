@@ -270,11 +270,44 @@ async function downloadFile(store: DriveStore, file: DriveEntry): Promise<Buffer
   }
 }
 
-/** The files directly inside the folder `name` of `parentId`, or null when there is no such folder. */
-async function filesInFolder(store: DriveStore, parentId: string, name: string): Promise<Map<string, DriveEntry> | null> {
+/**
+ * The files directly inside the folder `name` of `parentId`, by name, or null when there is no such folder.
+ * Drive allows several files with one name (a lost answer can leave a second copy behind), so each name
+ * maps to ALL its copies, in the order listed; the caller picks the one that matches what it expects.
+ */
+async function filesInFolder(store: DriveStore, parentId: string, name: string): Promise<Map<string, DriveEntry[]> | null> {
   const folder = (await store.list(parentId)).find((e) => e.isFolder && e.name === name);
   if (!folder) return null;
-  return new Map((await store.list(folder.id)).filter((e) => !e.isFolder).map((e) => [e.name, e]));
+  const byName = new Map<string, DriveEntry[]>();
+  for (const entry of await store.list(folder.id)) {
+    if (!entry.isFolder) byName.set(entry.name, [...(byName.get(entry.name) ?? []), entry]);
+  }
+  return byName;
+}
+
+/**
+ * Reads the copies of one stored file until one has the size and sha256 the manifest says (copies whose listed
+ * size is already right are tried first). Returns that copy's bytes, or, when none matches, the problem of the
+ * last copy tried: damage is reported as damage, never as a missing file.
+ */
+async function readMatchingCopy(
+  store: DriveStore,
+  copies: DriveEntry[],
+  expected: { bytes: number; sha256: string }
+): Promise<{ stored: Buffer; problem: null } | { stored: null; problem: string }> {
+  const ordered = [...copies.filter((c) => c.size === expected.bytes), ...copies.filter((c) => c.size !== expected.bytes)];
+  let problem = "is missing";
+  for (const copy of ordered) {
+    try {
+      const stored = await downloadFile(store, copy);
+      const wrong = storedFileProblem(stored, expected);
+      if (!wrong) return { stored, problem: null };
+      problem = wrong;
+    } catch (error) {
+      problem = describeProblem(error);
+    }
+  }
+  return { stored: null, problem };
 }
 
 // ---------------------------------------------------------------------------
@@ -311,11 +344,11 @@ async function loadBlobIndex(
 
   const fail = (message: string) => ({ problems: [`${index.file} ${message}`], entries: null, present: true });
   try {
-    const file = (await store.list(run.folderId)).find((e) => !e.isFolder && e.name === index.file);
-    if (!file) return fail("is missing from the backup folder");
-    const stored = await downloadFile(store, file);
-    const storedProblem = storedFileProblem(stored, index);
-    if (storedProblem) return fail(storedProblem);
+    const copies = (await store.list(run.folderId)).filter((e) => !e.isFolder && e.name === index.file);
+    if (copies.length === 0) return fail("is missing from the backup folder");
+    const found = await readMatchingCopy(store, copies, index);
+    if (found.problem !== null) return fail(found.problem);
+    const stored = found.stored;
     if (!deep) return { problems: [], entries: null, present: true };
 
     let plain = stored;
@@ -353,20 +386,21 @@ async function readBlobIndexWith(store: DriveStore, run: ResolvedRun, dataKey: B
 
 /** Finds pooled files by name. The pool is `blobs/<store>/` in the vault root; each folder is listed once. */
 class PoolListings {
-  private readonly folders = new Map<"main" | "assets", Promise<Map<string, DriveEntry>>>();
+  private readonly folders = new Map<"main" | "assets", Promise<Map<string, DriveEntry[]>>>();
 
   constructor(private readonly store: DriveStore) {}
 
-  async find(poolStore: "main" | "assets", driveFileName: string): Promise<DriveEntry | null> {
+  /** Every copy of the pooled file (usually one), in listing order; empty when there is none. */
+  async find(poolStore: "main" | "assets", driveFileName: string): Promise<DriveEntry[]> {
     let folder = this.folders.get(poolStore);
     if (!folder) {
       folder = this.load(poolStore);
       this.folders.set(poolStore, folder);
     }
-    return (await folder).get(driveFileName) ?? null;
+    return (await folder).get(driveFileName) ?? [];
   }
 
-  private async load(poolStore: "main" | "assets"): Promise<Map<string, DriveEntry>> {
+  private async load(poolStore: "main" | "assets"): Promise<Map<string, DriveEntry[]>> {
     const blobs = (await this.store.list(this.store.rootId)).find((e) => e.isFolder && e.name === BLOBS_FOLDER);
     if (!blobs) return new Map();
     return (await filesInFolder(this.store, blobs.id, poolStore)) ?? new Map();
@@ -450,11 +484,18 @@ async function openPoolStream(
   };
 }
 
-/** Reads one pooled file to the end (never holding it whole) and checks it. Returns the problem sentence, or null when it is fine. */
-async function checkPoolFile(pool: PoolListings, store: DriveStore, entry: BlobIndexEntry, dataKey: Buffer | null): Promise<string | null> {
+/**
+ * The copies of a pooled file worth trying: those whose listed size is the one the (locked) blob index
+ * gives, or, when none is, all of them, so the real problem is still reported from one.
+ */
+function candidateCopies(copies: DriveEntry[], size: number): DriveEntry[] {
+  const fitting = copies.filter((copy) => copy.size === null || copy.size === size);
+  return fitting.length > 0 ? fitting : copies;
+}
+
+/** Reads one copy of a pooled file to the end (never holding it whole) and checks it. Returns the problem sentence, or null when it is fine. */
+async function checkPoolCopy(store: DriveStore, file: DriveEntry, entry: BlobIndexEntry, dataKey: Buffer | null): Promise<string | null> {
   try {
-    const file = await pool.find(entry.store, entry.driveFileName);
-    if (!file) return "is missing from the pool folder";
     const opened = await openPoolStream(store, file, entry, dataKey);
     for await (const chunk of opened.body) void chunk;
     const digest = opened.digest();
@@ -462,6 +503,50 @@ async function checkPoolFile(pool: PoolListings, store: DriveStore, entry: BlobI
   } catch (error) {
     return describeProblem(error);
   }
+}
+
+/** Checks a pooled file: the first copy that is fine settles it, otherwise the last copy's problem is reported. */
+async function checkPoolFile(pool: PoolListings, store: DriveStore, entry: BlobIndexEntry, dataKey: Buffer | null): Promise<string | null> {
+  try {
+    const copies = await pool.find(entry.store, entry.driveFileName);
+    if (copies.length === 0) return "is missing from the pool folder";
+    let problem: string | null = "is missing from the pool folder";
+    for (const copy of candidateCopies(copies, entry.size)) {
+      problem = await checkPoolCopy(store, copy, entry, dataKey);
+      if (problem === null) return null;
+    }
+    return problem;
+  } catch (error) {
+    return describeProblem(error);
+  }
+}
+
+/** The first copy that reads, opens and matches the index, held in memory. Throws the last copy's failure when none does. */
+async function firstGoodBuffer(store: DriveStore, copies: DriveEntry[], entry: BlobIndexEntry, dataKey: Buffer | null): Promise<Buffer> {
+  let failure: unknown = new FileProblem("is missing from the pool folder");
+  for (const copy of copies) {
+    try {
+      return await readPoolBuffer(store, copy, entry, dataKey);
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure;
+}
+
+/**
+ * The copy to stream: the only one when there is one, otherwise the first that reads to the end and matches
+ * the index (a streamed file cannot be checked before it is used, so with a choice it is checked first).
+ */
+async function firstGoodStream(store: DriveStore, copies: DriveEntry[], entry: BlobIndexEntry, dataKey: Buffer | null): Promise<DriveEntry> {
+  if (copies.length === 1) return copies[0];
+  let problem = "is missing from the pool folder";
+  for (const copy of copies) {
+    const found = await checkPoolCopy(store, copy, entry, dataKey);
+    if (found === null) return copy;
+    problem = found;
+  }
+  throw new FileProblem(problem);
 }
 
 /** `count` entries picked at random (all of them when there are fewer). */
@@ -488,19 +573,19 @@ type PartContext = {
   /** True when the contents can be opened: a plaintext run, or an encrypted run with its key. */
   deep: boolean;
   keepRows: boolean;
-  tableFiles: Map<string, DriveEntry>;
+  tableFiles: Map<string, DriveEntry[]>;
 };
 
 async function checkPart(ctx: PartContext, part: PartEntry): Promise<PartResult> {
   const label = `${TABLES_FOLDER}/${part.file}`;
   const fail = (message: string): PartResult => ({ problems: [`${label} ${message}`], count: null, rows: null });
   try {
-    const file = ctx.tableFiles.get(part.file);
-    if (!file) return fail("is missing from the backup folder");
+    const copies = ctx.tableFiles.get(part.file);
+    if (!copies || copies.length === 0) return fail("is missing from the backup folder");
 
-    const stored = await downloadFile(ctx.store, file);
-    const storedProblem = storedFileProblem(stored, part);
-    if (storedProblem) return fail(storedProblem);
+    const found = await readMatchingCopy(ctx.store, copies, part);
+    if (found.problem !== null) return fail(found.problem);
+    const stored = found.stored;
     if (!ctx.deep) return { problems: [], count: null, rows: null };
 
     let plain = stored;
@@ -614,7 +699,7 @@ async function inspectRun(
   let checked = 0;
   const tables: Record<string, Row[]> = {};
 
-  let tableFiles = new Map<string, DriveEntry>();
+  let tableFiles = new Map<string, DriveEntry[]>();
   try {
     tableFiles = (await filesInFolder(store, run.folderId, TABLES_FOLDER)) ?? tableFiles;
   } catch (error) {
@@ -848,14 +933,16 @@ export async function restoreBlobs(
     const label = poolLabel(entry);
 
     try {
-      const file = await pool.find(entry.store, entry.driveFileName);
-      if (!file) throw new FileProblem("is missing from the pool folder");
+      const copies = await pool.find(entry.store, entry.driveFileName);
+      if (copies.length === 0) throw new FileProblem("is missing from the pool folder");
+      const candidates = candidateCopies(copies, entry.size);
 
       let url: string;
       if (entry.size <= limit) {
-        const bytes = await readPoolBuffer(store, file, entry, dataKey);
+        const bytes = await firstGoodBuffer(store, candidates, entry, dataKey);
         url = (await putFile(target, entry.pathname, bytes)).url;
       } else {
+        const file = await firstGoodStream(store, candidates, entry, dataKey);
         const opened = await openPoolStream(store, file, entry, dataKey);
         try {
           url = (await putFile(target, entry.pathname, opened.body)).url;
