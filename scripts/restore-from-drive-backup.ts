@@ -21,7 +21,8 @@ import {
   restoreBlobs,
   verifyRun,
 } from "../src/lib/drive/restore";
-import type { DriveStore } from "../src/lib/drive/types";
+import type { DriveStore, Manifest } from "../src/lib/drive/types";
+import { isPrismaError } from "../src/lib/prisma-errors";
 import { RestoreCountError, restoreSnapshot } from "../src/lib/restore-snapshot";
 import { safeEqualSecret } from "../src/lib/secret-compare";
 
@@ -215,6 +216,30 @@ function readMasterKey(args: CliArgs, env: Env): Buffer | null {
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
+/** A git commit id as written in a manifest: plain hex, 7 to 64 characters (a short id, a sha1 or a sha256). */
+const COMMIT_ID = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * The commit of the app's code this backup was made from, or null when the manifest does not
+ * record one. A value that is not plain hex is treated as not recorded and never printed:
+ * a manifest is not locked, so no free text may travel from it into the operator's terminal.
+ */
+function codeVersion(manifest: Manifest): string | null {
+  const sha = manifest.commitSha;
+  return typeof sha === "string" && COMMIT_ID.test(sha) ? sha : null;
+}
+
+/**
+ * Prisma stopped the restore transaction because it ran out of time (the 120 second limit of
+ * restoreSnapshot) or could not get started in time. Prisma gives these error code P2028; the
+ * message text is the fallback for an error that lost its code on the way.
+ */
+function isTransactionTimeout(error: unknown): boolean {
+  if (isPrismaError(error, "P2028")) return true;
+  const message = error instanceof Error ? error.message : "";
+  return /expired transaction|Unable to start a transaction in the given time/i.test(message);
+}
+
 /** The last line of an error's message, with every secret hidden: Prisma puts the rows it was inserting at the top of a message and the reason at the end. */
 function shortReason(error: unknown, secrets: string[]): string {
   const message = error instanceof Error ? error.message : "unknown error";
@@ -280,6 +305,9 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
       `Backup ${manifest.runId} (${run.kind}), finished ${manifest.completedAt}: ${plural(Object.keys(manifest.tables).length, "table")}, ` +
         `${plural(rows, "row")}, ${manifest.encryption === "none" ? "NOT encrypted" : "encrypted"}${manifest.status === "partial" ? ", partial (some files were skipped)" : ""}.`
     );
+    // The app's code at this version is what the target's tables must be built from (see the no-tables hint below).
+    const version = codeVersion(manifest);
+    out(`Code version of this backup: ${version ?? "not recorded"}`);
 
     if (args.verifyOnly) {
       out("Checking every file of the backup against its manifest...");
@@ -311,9 +339,13 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
       try {
         existing = await prisma.teamMember.count();
       } catch (error) {
+        // Prisma's migrate command reads DATABASE_URL (never RESTORE_DATABASE_URL), and this command refuses to restore
+        // while DATABASE_URL is the target, so the address is set for the one command and removed again.
         throw new CliError(
-          "The target database could not be read, most likely because it has no tables yet. Create them first: run `npx prisma migrate deploy` " +
-            `against RESTORE_DATABASE_URL (the app's schema${manifest.commitSha ? ` as of commit ${manifest.commitSha}` : ""}), then run this again. ` +
+          "The target database could not be read, most likely because it has no tables yet. " +
+            `Create them from the app's code${version ? ` at commit ${version}` : ""}. In PowerShell: set $env:DATABASE_URL to the new empty database's DIRECT address ` +
+            "(the one without -pooler in it), run npx prisma migrate deploy, then run Remove-Item Env:DATABASE_URL " +
+            "(this command refuses to restore while DATABASE_URL is the target), and run this command again. " +
             `(${shortReason(error, secrets)})`
         );
       }
@@ -334,6 +366,13 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
         if (error instanceof RestoreCountError) {
           // The transaction committed: the target was wiped and refilled.
           err(`${label} FAILED: ${error.message} (${shortReason(error.cause, secrets)})`);
+        } else if (isTransactionTimeout(error)) {
+          // Rolled back too, but not a data problem: fixed text only, none of Prisma's message (it can hold the address).
+          err(
+            `${label} FAILED: the database stopped the restore before it finished: one pass took longer than the time allowed ` +
+              "(the database was too slow, or the backup is too big for one pass). Nothing was changed: the transaction was rolled back. " +
+              "Try again from a machine with a faster connection to the database, or on a bigger database tier."
+          );
         } else {
           // The transaction failed and rolled back.
           err(`${label} FAILED: the database refused the data, so nothing was changed. (${shortReason(error, secrets)})`);

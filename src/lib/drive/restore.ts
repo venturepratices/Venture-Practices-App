@@ -153,7 +153,9 @@ function assertFolderMatchesManifest(run: ResolvedRun): void {
 /**
  * The vault's data key, or WrongKeyError. A key whose id matches the vault but
  * will not unwrap points at a damaged copy of the wrapped key rather than a
- * wrong key, so the message says that and where the other copies are.
+ * wrong key, so the message says that and sends the operator to another night.
+ * The message never mentions vault-key.json: the restore command reads the
+ * wrapped key from manifest.json only, so a good copy of that file would not help.
  */
 function openDataKey(masterKey: Buffer, encryption: EncryptionInfo): Buffer {
   try {
@@ -161,8 +163,9 @@ function openDataKey(masterKey: Buffer, encryption: EncryptionInfo): Buffer {
   } catch (error) {
     if (error instanceof WrongKeyError && encryption.keyId === keyIdOf(masterKey)) {
       throw new WrongKeyError(
-        "BACKUP_ENCRYPTION_KEY looks like the right key for this vault, but this backup's copy of the locked data key is damaged. " +
-          "Every day's manifest.json carries its own copy: try another day with --run, or use a good copy of vault-key.json."
+        "BACKUP_ENCRYPTION_KEY does not open this backup, although it looks like the right key for this vault (this night's copy of the locked data key may be damaged). " +
+          "Check that BACKUP_ENCRYPTION_KEY (or --key-file) holds exactly the key from the password manager, then try another night with --run. " +
+          "If every night fails, the backups cannot be read without the right key."
       );
     }
     throw error;

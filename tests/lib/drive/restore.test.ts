@@ -453,7 +453,7 @@ describe("loadSnapshot", () => {
     expect(error).not.toBeInstanceOf(BackupIntegrityError);
   });
 
-  it("says the copy of the wrapped key is damaged, and where the other copies are, when the key is right but will not open it", async () => {
+  it("says the key does not open this backup, to check the key and try another night, and never points at vault-key.json (the command cannot read it)", async () => {
     const f = await buildRun();
     await rewriteManifest(f, (manifest) => {
       if (manifest.encryption === "none") throw new Error("fixture is encrypted");
@@ -463,7 +463,15 @@ describe("loadSnapshot", () => {
     const error = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(WrongKeyError);
     expect(error).not.toBeInstanceOf(BackupIntegrityError);
-    expect((error as Error).message).toMatch(/right key.*damaged.*another day with --run.*vault-key\.json/);
+    const message = (error as Error).message;
+    expect(message).toMatch(/does not open this backup/);
+    expect(message).toMatch(/looks like the right key.*damaged/);
+    expect(message).toMatch(/BACKUP_ENCRYPTION_KEY \(or --key-file\).*another night with --run/);
+    expect(message).toMatch(/every night fails.*cannot be read without the right key/);
+    // The restore command reads the key out of manifest.json only: pointing at a copy of vault-key.json would be a dead end.
+    expect(message).not.toMatch(/vault-key/);
+    // Fixed text: no key bytes.
+    expect(message).not.toContain(f.masterKey.toString("base64"));
   });
 
   it("throws BackupIntegrityError naming a flipped part, with no key needed to find it", async () => {
