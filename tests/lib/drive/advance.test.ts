@@ -6,10 +6,12 @@ import type { AdvanceDeps, AdvanceResult } from "@/lib/drive/advance";
 import { EncryptionKeyMissingError, VaultKeyMissingError, type TickResult } from "@/lib/drive/backup-run";
 import { WrongKeyError } from "@/lib/drive/crypto";
 import { DriveAccessError } from "@/lib/drive/errors";
+import { dateKey } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import type { DriveStore } from "@/lib/drive/types";
+import { LOCK_FILE } from "@/lib/drive/tick-lease";
+import type { DriveStore, Manifest } from "@/lib/drive/types";
 
-import { FakeBlobSource, fakeSnapshot } from "./backup-fixtures";
+import { FakeBlobSource, defaultTables, fakeSnapshot } from "./backup-fixtures";
 import { makeManifest } from "./fixtures";
 
 // advanceBackup is the one step of the Drive backup: the tick lease, one backup
@@ -48,7 +50,6 @@ const { advanceBackup } = await import("@/lib/drive/advance");
 
 const RUN = "2026-12-03";
 const NOW = new Date("2026-12-03T03:30:00Z");
-const LOCK_FILE = "_tick-lock.json";
 const MASTER_KEY = randomBytes(32);
 const MASTER_KEY_B64 = MASTER_KEY.toString("base64");
 
@@ -128,10 +129,15 @@ const quietRetention = { trashedDaily: [], trashedMonthly: [], trashedPool: 0, s
 const okHealth = { status: "ok", lastCompleteRunId: RUN, reasons: [] };
 const okReport = { ok: true, keyChecked: true, checked: 9, problems: [] };
 
-async function seedRun(store: MemoryDriveStore, runId: string, files: Record<string, string> = {}): Promise<string> {
+async function seedRun(
+  store: MemoryDriveStore,
+  runId: string,
+  files: Record<string, string> = {},
+  manifest: Partial<Manifest> = {}
+): Promise<string> {
   const daily = await store.ensureFolder(store.rootId, "daily");
   const folder = await store.ensureFolder(daily, runId);
-  await store.upload(folder, "manifest.json", Buffer.from(JSON.stringify(makeManifest({ runId }))));
+  await store.upload(folder, "manifest.json", Buffer.from(JSON.stringify(makeManifest({ runId, ...manifest }))));
   for (const [name, text] of Object.entries(files)) await store.upload(folder, name, Buffer.from(text));
   return folder;
 }
@@ -436,7 +442,7 @@ describe("advanceBackup: what happens after the tick", () => {
     const { deps, alerts } = rig({ mirror: true });
     m.runBackupTick.mockResolvedValue(tickResult({ status: "in-progress", remaining: 12, uploaded: 40 }));
     const result = asResult(await advanceBackup({ chain: 0, verify: true }, deps));
-    expect(result).toMatchObject({ status: "in-progress", remaining: 12, uploaded: 40, retention: null, mirror: null, health: null });
+    expect(result).toMatchObject({ status: "in-progress", remaining: 12, uploaded: 40, retention: null, mirror: null, health: null, tidyDeferred: false });
     expect(m.promoteMonthly).not.toHaveBeenCalled();
     expect(m.applyRetention).not.toHaveBeenCalled();
     expect(m.mirrorTick).not.toHaveBeenCalled();
@@ -485,7 +491,7 @@ describe("advanceBackup: what happens after the tick", () => {
   it("gives the mirror a time budget that fits what is left of the minute", async () => {
     const { deps, clock } = rig({ mirror: true });
     m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
-      clock.t += 30_000;
+      clock.t += 18_000;
       return tickResult({ runId: opts.runId });
     });
     await advanceBackup({ chain: 0, verify: false }, deps);
@@ -493,8 +499,7 @@ describe("advanceBackup: what happens after the tick", () => {
     expect(mirrorDeps.primary).toBe(deps.primary);
     expect(mirrorDeps.secondary).toBe(deps.mirror);
     expect(mirrorDeps.now()).toBeInstanceOf(Date);
-    expect(mirrorOpts.budgetMs).toBeGreaterThan(0);
-    expect(mirrorOpts.budgetMs).toBeLessThanOrEqual(20_000);
+    expect(mirrorOpts.budgetMs).toBe(32_000);
   });
 
   it("uses at most the normal 40 seconds for the mirror when the tick was quick", async () => {
@@ -503,15 +508,16 @@ describe("advanceBackup: what happens after the tick", () => {
     expect(m.mirrorTick.mock.calls[0][1].budgetMs).toBe(40_000);
   });
 
-  it("puts the mirror off to the next link when the tick used up the minute (and says it is still going)", async () => {
-    const { deps, clock } = rig({ mirror: true });
-    m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
-      clock.t += 48_000;
-      return tickResult({ runId: opts.runId });
+  it("puts the mirror off to the next link when the minute is nearly spent, and says it has not started (remaining -1)", async () => {
+    const { deps, first, clock } = rig({ mirror: true });
+    await seedRun(first, RUN);
+    m.verifyRun.mockImplementation(async () => {
+      clock.t += 46_000;
+      return okReport;
     });
-    const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    const result = asResult(await advanceBackup({ chain: 0, verify: true }, deps));
     expect(m.mirrorTick).not.toHaveBeenCalled();
-    expect(result.mirror).toEqual({ status: "in-progress", copied: 0, remaining: 0 });
+    expect(result.mirror).toEqual({ status: "in-progress", copied: 0, remaining: -1 });
   });
 
   it("on a later link of the chain that only finds the run already done, just carries the mirror on", async () => {
@@ -723,10 +729,35 @@ describe("advanceBackup: the read-back check (the 09:30 pass)", () => {
     expect(m.verifyRun).toHaveBeenCalledTimes(1);
     const [store, ref, opts] = m.verifyRun.mock.calls[0];
     expect(store).toBe(deps.primary);
-    expect(ref).toBe("latest");
+    expect(ref).toBe(RUN); // the run it will describe, never "latest"
     expect(opts.masterKey.equals(MASTER_KEY)).toBe(true);
     expect(opts.sampleBlobs).toBe(5);
-    expect(readFile(first, `daily/${RUN}/verified.json`)).toEqual({ verifiedAt: NOW.toISOString(), ok: true, keyChecked: true, problems: [] });
+    expect(readFile(first, `daily/${RUN}/verified.json`)).toEqual({
+      verifiedAt: NOW.toISOString(),
+      ok: true,
+      keyChecked: true,
+      checked: 9,
+      problemCount: 0,
+      files: [],
+    });
+    expect(alerts).toEqual([]);
+  });
+
+  it("checks, and writes verified.json for, the newest COMPLETE run, by its id, when a newer run is unfinished", async () => {
+    const { deps, first } = rig();
+    await seedRun(first, "2026-12-02");
+    const daily = await first.ensureFolder(first.rootId, "daily");
+    await first.upload(await first.ensureFolder(daily, RUN), "tables-in-progress.txt", Buffer.from("x"));
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(m.verifyRun.mock.calls[0][1]).toBe("2026-12-02");
+    expect(readFile(first, "daily/2026-12-02/verified.json")).toMatchObject({ ok: true });
+    expect(readFile(first, `daily/${RUN}/verified.json`)).toBeNull();
+  });
+
+  it("reads nothing back when the vault has no complete run to describe", async () => {
+    const { deps, alerts } = rig();
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(m.verifyRun).not.toHaveBeenCalled();
     expect(alerts).toEqual([]);
   });
 
@@ -747,23 +778,83 @@ describe("advanceBackup: the read-back check (the 09:30 pass)", () => {
     expect(m.calls).not.toContain("upload:verified.json");
   });
 
-  it("alerts and records the problems when the check fails", async () => {
+  it("records only the known file names of a failed check, never a problem's own text, and alerts without it", async () => {
     const { deps, first, alerts } = rig();
-    await seedRun(first, RUN);
+    const manifest = makeManifest({
+      runId: RUN,
+      tables: { tasks: { rows: 1, parts: [{ file: "tasks.part-0001.json.gz", rows: 1, bytes: 10, sha256: "a".repeat(64) }] } },
+    });
+    await seedRun(first, RUN, {}, { tables: manifest.tables });
     m.verifyRun.mockResolvedValue({
       ok: false,
       keyChecked: true,
       checked: 9,
-      problems: ["teamMembers.part-0001.json.gz does not match its checksum in the manifest: it was damaged or changed"],
+      problems: [
+        "tasks.part-0001.json.gz is damaged (upload_id=SECRET https://x)",
+        "blobs/main/clients__contract.pdf__ab12cd34 (clients/contract.pdf) could not be read (https://www.googleapis.com/upload?upload_id=SECRET2)",
+      ],
     });
+
     await advanceBackup({ chain: 0, verify: true }, deps);
-    expect(readFile(first, `daily/${RUN}/verified.json`)).toMatchObject({
+
+    const record = readFile(first, `daily/${RUN}/verified.json`);
+    expect(record).toEqual({
+      verifiedAt: NOW.toISOString(),
       ok: false,
-      problems: ["teamMembers.part-0001.json.gz does not match its checksum in the manifest: it was damaged or changed"],
+      keyChecked: true,
+      checked: 9,
+      problemCount: 2,
+      files: ["tables/tasks.part-0001.json.gz"],
     });
+    const stored = first.files().find((f) => f.path === `daily/${RUN}/verified.json`)!.bytes.toString("utf8");
+    for (const text of [stored, JSON.stringify(alerts)]) {
+      expect(text).not.toContain("SECRET");
+      expect(text).not.toContain("https");
+      expect(text).not.toContain("upload_id");
+      expect(text).not.toContain("contract.pdf");
+    }
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].lines.join(" ")).toMatch(/1/);
-    expect(JSON.stringify(alerts)).not.toContain("teamMembers.part-0001");
+    expect(alerts[0].lines.join(" ")).toContain("2 problems in the latest backup");
+    expect(alerts[0].lines.join(" ")).toContain("tables/tasks.part-0001.json.gz");
+    expect(alerts[0].lines.join(" ")).toMatch(/Backups page or the command line/);
+  });
+
+  it("recognises the manifest and the blob index by name, lists each file once, and keeps at most 20 of them", async () => {
+    const { deps, first, alerts } = rig();
+    const tables = Object.fromEntries(
+      Array.from({ length: 30 }, (_, i) => [`table${i}`, { rows: 1, parts: [{ file: `table${i}.part-0001.json.gz`, rows: 1, bytes: 10, sha256: "a".repeat(64) }] }])
+    );
+    await seedRun(first, RUN, {}, { tables });
+    m.verifyRun.mockResolvedValue({
+      ok: false,
+      keyChecked: true,
+      checked: 40,
+      problems: [
+        "manifest.json is missing",
+        "blobs-index.json.gz does not match its checksum",
+        "blobs-index.json.gz could not be unzipped",
+        ...Array.from({ length: 30 }, (_, i) => `table${i}.part-0001.json.gz is damaged`),
+        "table3.part-0001.json.gz is also too short",
+      ],
+    });
+
+    await advanceBackup({ chain: 0, verify: true }, deps);
+
+    const files = readFile(first, `daily/${RUN}/verified.json`)!.files as string[];
+    expect(files).toHaveLength(20);
+    expect(new Set(files).size).toBe(20);
+    expect(files.slice(0, 2)).toEqual(["manifest.json", "blobs-index.json.gz"]);
+    expect(readFile(first, `daily/${RUN}/verified.json`)).toMatchObject({ problemCount: 34 });
+    // The alert names at most 5 files.
+    expect(alerts[0].lines.join(" ").match(/table\d+\.part|manifest\.json|blobs-index/g)!.length).toBeLessThanOrEqual(5);
+  });
+
+  it("names no file when no problem mentions a known file, and still counts them", async () => {
+    const { deps, first } = rig();
+    await seedRun(first, RUN);
+    m.verifyRun.mockResolvedValue({ ok: false, keyChecked: true, checked: 3, problems: ["blobs/main/x__ab12cd34 (clients/x.pdf) is missing from the pool folder"] });
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(readFile(first, `daily/${RUN}/verified.json`)).toMatchObject({ problemCount: 1, files: [] });
   });
 
   it("alerts when the contents could not be opened although a key is configured", async () => {
@@ -781,14 +872,6 @@ describe("advanceBackup: the read-back check (the 09:30 pass)", () => {
     m.verifyRun.mockResolvedValue({ ok: true, keyChecked: false, checked: 9, problems: [] });
     await advanceBackup({ chain: 0, verify: true }, deps);
     expect(alerts).toEqual([]);
-  });
-
-  it("caps the problems it records so verified.json stays small", async () => {
-    const { deps, first } = rig();
-    await seedRun(first, RUN);
-    m.verifyRun.mockResolvedValue({ ok: false, keyChecked: true, checked: 500, problems: Array.from({ length: 300 }, (_, i) => `file-${i} is damaged`) });
-    await advanceBackup({ chain: 0, verify: true }, deps);
-    expect((readFile(first, `daily/${RUN}/verified.json`)?.problems as string[]).length).toBe(50);
   });
 
   it("alerts, without failing the response or the health check, when the check itself cannot run", async () => {
@@ -863,10 +946,249 @@ describe("advanceBackup: the result", () => {
       tickResult({ status: "partial", uploaded: 7, remaining: 0, skipped: [{ pathname: "clients/secret-contract.pdf", reason: "RAW-SKIP-REASON" }] })
     );
     const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
-    expect(result).toMatchObject({ runId: RUN, status: "partial", encrypted: true, uploaded: 7, remaining: 0, skippedFiles: 1 });
+    expect(result).toMatchObject({ runId: RUN, status: "partial", encrypted: true, uploaded: 7, remaining: 0, skippedFiles: 1, tidyDeferred: false });
     const text = JSON.stringify(result);
     expect(text).not.toContain("secret-contract");
     expect(text).not.toContain("RAW-SKIP-REASON");
     expect(text).not.toContain(MASTER_KEY_B64);
+  });
+});
+
+describe("advanceBackup: the lease around the whole step", () => {
+  it("is released after an in-progress result too", async () => {
+    const { deps, first } = rig();
+    m.runBackupTick.mockResolvedValue(tickResult({ status: "in-progress", remaining: 4 }));
+    await advanceBackup({ chain: 0, verify: false }, deps);
+    expect(m.calls.at(-1)).toBe("lock:release");
+    expect((await readLock(first, RUN))?.releasedAt).toBe(NOW.getTime());
+  });
+
+  it("a lease that could not be released holds the next link off with tick-in-progress (accepted rare stall until the 09:30 pass)", async () => {
+    const { deps, first } = rig();
+    m.runBackupTick.mockImplementation(async () => {
+      first.failNth("upload", 1, new Error("Drive went away while releasing"));
+      return tickResult({ status: "in-progress", remaining: 4 });
+    });
+    expect(asResult(await advanceBackup({ chain: 0, verify: false }, deps)).status).toBe("in-progress");
+    expect(await advanceBackup({ chain: 1, verify: false, runId: RUN }, deps)).toEqual({ skipped: "tick-in-progress" });
+  });
+
+  it("does not release a lease that a later tick has taken over", async () => {
+    const { deps, first } = rig();
+    m.runBackupTick.mockImplementation(async () => {
+      await seedLock(first, RUN, { startedAt: NOW.getTime(), holder: "later" });
+      return tickResult({ status: "in-progress", remaining: 4 });
+    });
+    await advanceBackup({ chain: 0, verify: false }, deps);
+    expect(m.calls).not.toContain("lock:release");
+    expect(await readLock(first, RUN)).toEqual({ startedAt: NOW.getTime(), holder: "later" });
+  });
+
+  it("backs off, running nothing, when another tick wrote its lease right after ours", async () => {
+    const { deps, first, clock } = rig();
+    const base = deps.primary as DriveStore;
+    deps.primary = new Proxy(base, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target) as (...args: unknown[]) => Promise<unknown>;
+        if (prop !== "upload") return typeof value === "function" ? value.bind(target) : value;
+        return async (...args: unknown[]) => {
+          const entry = await value.apply(target, args);
+          if (args[1] === LOCK_FILE) await first.upload(args[0] as string, LOCK_FILE, Buffer.from(JSON.stringify({ startedAt: clock.t, holder: "rival" })));
+          return entry;
+        };
+      },
+    });
+    expect(await advanceBackup({ chain: 0, verify: false }, deps)).toEqual({ skipped: "tick-in-progress" });
+    expect(m.runBackupTick).not.toHaveBeenCalled();
+    expect(m.calls).toEqual(["lock:acquire"]);
+    expect(await readLock(first, RUN)).toEqual({ startedAt: clock.t, holder: "rival" });
+  });
+});
+
+describe("advanceBackup: deferring the tidy-up when the minute is spent", () => {
+  /** A tick that takes `ms` and finishes the run. */
+  function slowTick(clock: { t: number }, ms: number, over: Partial<TickResult> = {}): void {
+    m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
+      m.calls.push("tick");
+      clock.t += ms;
+      return tickResult({ runId: opts.runId, ...over });
+    });
+  }
+  const count = (name: string) => m.calls.filter((c) => c === name).length;
+
+  it("tidies inline when the tick finished within 20 seconds", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    slowTick(clock, 20_000);
+    const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(result.tidyDeferred).toBe(false);
+    expect(m.calls).toEqual(expect.arrayContaining(["promote:first", "retention:first", "mirror", "health"]));
+  });
+
+  it("defers the whole tidy-up, and says so, when the tick finished after more than 20 seconds", async () => {
+    const { deps, clock, alerts } = rig({ mirror: true });
+    slowTick(clock, 20_001);
+    const result = asResult(await advanceBackup({ chain: 0, verify: true }, deps));
+    expect(result).toMatchObject({ status: "complete", retention: null, mirror: null, health: null, tidyDeferred: true });
+    expect(m.calls).toEqual(["lock:acquire", "checkWritable", "tick", "lock:release"]);
+    expect(alerts).toEqual([]);
+  });
+
+  it("defers a partial run in the same way", async () => {
+    const { deps, clock } = rig();
+    slowTick(clock, 30_000, { status: "partial", skipped: [{ pathname: "a.pdf", reason: "too big" }] });
+    expect(asResult(await advanceBackup({ chain: 0, verify: false }, deps))).toMatchObject({ status: "partial", tidyDeferred: true });
+  });
+
+  it("never defers an unfinished tick (there is no tidy-up to defer)", async () => {
+    const { deps, clock } = rig();
+    slowTick(clock, 44_000, { status: "in-progress", remaining: 9 });
+    expect(asResult(await advanceBackup({ chain: 0, verify: false }, deps)).tidyDeferred).toBe(false);
+  });
+
+  it("the tidy link then does the whole tidy-up, and across the two links it runs exactly once", async () => {
+    const first = rig({ mirror: true });
+    slowTick(first.clock, 25_000);
+    await advanceBackup({ chain: 0, verify: false }, first.deps);
+
+    // The next link finds the run already finished: its tick uploads nothing.
+    m.runBackupTick.mockResolvedValue(tickResult({ uploaded: 0 }));
+    const result = asResult(await advanceBackup({ chain: 1, verify: false, runId: RUN, tidy: true }, first.deps));
+
+    expect(result.tidyDeferred).toBe(false);
+    for (const step of ["promote:first", "retention:first", "mirror", "promote:second", "retention:second", "health"]) expect(count(step)).toBe(1);
+    expect(result).toMatchObject({ retention: { trashedDaily: 0 }, mirror: { status: "complete" }, health: { status: "ok" } });
+  });
+
+  it("without the tidy flag, a later link that only finds the run finished still does not tidy (the flag is what asks for it)", async () => {
+    const { deps } = rig();
+    m.runBackupTick.mockResolvedValue(tickResult({ uploaded: 0 }));
+    await advanceBackup({ chain: 1, verify: false, runId: RUN }, deps);
+    expect(m.calls).not.toContain("promote:first");
+    expect(m.calls).not.toContain("health");
+  });
+
+  it("a tidy link carries out the 09:30 read-back when it is asked to", async () => {
+    const { deps, first } = rig();
+    await seedRun(first, RUN);
+    m.runBackupTick.mockResolvedValue(tickResult({ uploaded: 0 }));
+    await advanceBackup({ chain: 1, verify: true, runId: RUN, tidy: true }, deps);
+    expect(m.verifyRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("a tidy link never repeats the backup's uploads (the real tick finds the finished manifest and stops)", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/drive/backup-run")>("@/lib/drive/backup-run");
+    m.runBackupTick.mockImplementation((...args: Parameters<typeof actual.runBackupTick>) => actual.runBackupTick(...args));
+    const { deps } = rig();
+    deps.snapshot = async () => fakeSnapshot(defaultTables());
+
+    const firstLink = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(firstLink.status).toBe("complete");
+    expect(firstLink.uploaded).toBeGreaterThan(0);
+
+    m.calls.length = 0;
+    const tidyLink = asResult(await advanceBackup({ chain: 1, verify: false, runId: RUN, tidy: true }, deps));
+    expect(tidyLink).toMatchObject({ status: "complete", uploaded: 0, tidyDeferred: false });
+    expect(m.calls.filter((c) => c.startsWith("upload:"))).toEqual([]);
+    expect(m.calls).toEqual(expect.arrayContaining(["promote:first", "retention:first", "health"]));
+  });
+
+  it("skips the second vault's tidy-up and the health check, and defers them, when under 8 seconds remain after the mirror", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    m.mirrorTick.mockImplementation(async () => {
+      m.calls.push("mirror");
+      clock.t += 48_000;
+      return { runId: RUN, status: "complete", copied: 9, remaining: 0 };
+    });
+    const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(result).toMatchObject({ mirror: { status: "complete" }, health: null, tidyDeferred: true });
+    expect(m.calls).toContain("mirror");
+    expect(m.calls).not.toContain("promote:second");
+    expect(m.calls).not.toContain("retention:second");
+    expect(m.calls).not.toContain("health");
+    expect(m.calls.at(-1)).toBe("lock:release");
+  });
+
+  it("defers only the health check when the second vault's tidy-up used the time", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    m.mirrorTick.mockImplementation(async () => {
+      m.calls.push("mirror");
+      clock.t += 44_000;
+      return { runId: RUN, status: "complete", copied: 9, remaining: 0 };
+    });
+    m.applyRetention.mockImplementation(async (store: DriveStore) => {
+      m.calls.push(`retention:${nameOf.get(store)}`);
+      if (nameOf.get(store) === "second") clock.t += 4_000;
+      return quietRetention;
+    });
+    const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(result).toMatchObject({ health: null, tidyDeferred: true });
+    expect(m.calls).toContain("promote:second");
+    expect(m.calls).toContain("retention:second");
+    expect(m.calls).not.toContain("health");
+  });
+
+  it("does not defer when exactly 8 seconds remain", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    m.mirrorTick.mockImplementation(async () => {
+      m.calls.push("mirror");
+      clock.t += 47_000;
+      return { runId: RUN, status: "complete", copied: 9, remaining: 0 };
+    });
+    const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(result.tidyDeferred).toBe(false);
+    expect(m.calls).toContain("retention:second");
+    expect(m.calls).toContain("health");
+  });
+});
+
+describe("advanceBackup: a vault that cannot be listed after a finished backup", () => {
+  it("alerts once and carries on instead of failing: no read-back and no health check, the mirror still runs", async () => {
+    const { deps, first, alerts } = rig({ mirror: true });
+    m.applyRetention.mockImplementation(async (store: DriveStore) => {
+      m.calls.push(`retention:${nameOf.get(store)}`);
+      if (nameOf.get(store) === "first") first.failNth("list", 1, new Error("SECRET-LIST-FAILURE-TEXT"));
+      return quietRetention;
+    });
+    const result = asResult(await advanceBackup({ chain: 0, verify: true }, deps));
+    expect(result).toMatchObject({ status: "complete", health: null, tidyDeferred: false });
+    expect(alerts).toHaveLength(1);
+    expect(JSON.stringify(alerts)).not.toContain("SECRET-LIST-FAILURE-TEXT");
+    expect(m.verifyRun).not.toHaveBeenCalled();
+    expect(m.assessHealth).not.toHaveBeenCalled();
+    expect(m.calls).toContain("mirror");
+    expect(m.calls.at(-1)).toBe("lock:release");
+  });
+});
+
+describe("advanceBackup: how far back it looks for a verified.json", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const dayId = (n: number) => dateKey(new Date(NOW.getTime() - n * DAY_MS));
+
+  async function seedDays(first: MemoryDriveStore, verifiedOnDay: number): Promise<void> {
+    for (let n = 0; n < 10; n++) {
+      await seedRun(first, dayId(n), n === verifiedOnDay ? { "verified.json": JSON.stringify({ verifiedAt: "2026-11-30T09:31:00.000Z" }) } : {});
+    }
+  }
+
+  it("finds one in the 8th newest complete run, and not in the 9th", async () => {
+    const found = rig();
+    await seedDays(found.first, 7);
+    await advanceBackup({ chain: 0, verify: false }, found.deps);
+    expect(m.assessHealth.mock.calls[0][2].lastVerifiedAt).toBe("2026-11-30T09:31:00.000Z");
+
+    m.assessHealth.mockClear();
+    const missed = rig();
+    await seedDays(missed.first, 8);
+    await advanceBackup({ chain: 0, verify: false }, missed.deps);
+    expect(m.assessHealth.mock.calls[0][2].lastVerifiedAt).toBeNull();
+  });
+
+  it("matches the health check's own window of 8 days (exactly 8 days is fine, older is stale)", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/drive/health")>("@/lib/drive/health");
+    const runs = [{ runId: RUN, folderId: "f", kind: "daily" as const, complete: true, manifest: makeManifest({ runId: RUN }), ageDays: 0 }];
+    const stale = (checkedAt: number) =>
+      actual.assessHealth(runs, NOW, { lastVerifiedAt: new Date(checkedAt).toISOString() }).reasons.some((r) => /not been checked/.test(r));
+    expect(stale(NOW.getTime() - 8 * DAY_MS)).toBe(false);
+    expect(stale(NOW.getTime() - 8 * DAY_MS - 1)).toBe(true);
   });
 });

@@ -53,6 +53,7 @@ const result = (over: Partial<AdvanceResult> = {}): AdvanceResult => ({
   retention: null,
   mirror: null,
   health: { status: "ok", reasons: [] },
+  tidyDeferred: false,
   ...over,
 });
 
@@ -144,7 +145,7 @@ describe("GET /api/cron/backup-to-drive: answers", () => {
 
   it("starts a fresh run: chain 0, no pinned run, no read-back outside the 09:30 hour", async () => {
     await route.GET(request());
-    expect(advance).toHaveBeenCalledWith({ chain: 0, verify: false, runId: undefined });
+    expect(advance).toHaveBeenCalledWith({ chain: 0, verify: false, runId: undefined, tidy: false });
   });
 });
 
@@ -170,9 +171,27 @@ describe("GET /api/cron/backup-to-drive: the query", () => {
     expect(advance.mock.calls[0][0].verify).toBe(false);
   });
 
+  it("asks for the read-back check on a tidy link in the 09:00 hour (the deferred tidy-up of the 09:30 pass), and not at other hours", async () => {
+    vi.setSystemTime(new Date("2026-12-03T09:31:00Z"));
+    await route.GET(request("?chain=1&run=2026-12-03&tidy=1"));
+    expect(advance).toHaveBeenLastCalledWith({ chain: 1, verify: true, runId: "2026-12-03", tidy: true });
+
+    vi.setSystemTime(new Date("2026-12-03T03:31:00Z"));
+    await route.GET(request("?chain=1&run=2026-12-03&tidy=1"));
+    expect(advance).toHaveBeenLastCalledWith({ chain: 1, verify: false, runId: "2026-12-03", tidy: true });
+  });
+
+  it("refuses a tidy value other than 1, without running anything", async () => {
+    for (const tidy of ["0", "2", "true", "", "yes"]) {
+      const res = await route.GET(request(`?chain=1&run=2026-12-03&tidy=${tidy}`));
+      expect(res.status).toBe(400);
+    }
+    expect(advance).not.toHaveBeenCalled();
+  });
+
   it("passes the chain number and a valid run id on to the backup", async () => {
     await route.GET(request("?chain=4&run=2026-12-02"));
-    expect(advance).toHaveBeenCalledWith({ chain: 4, verify: false, runId: "2026-12-02" });
+    expect(advance).toHaveBeenCalledWith({ chain: 4, verify: false, runId: "2026-12-02", tidy: false });
   });
 
   it("refuses a run id that is not a real date, without running anything", async () => {
@@ -239,6 +258,32 @@ describe("GET /api/cron/backup-to-drive: chaining the next slice", () => {
     await route.GET(request("?chain=5&run=2026-12-02"));
     await runScheduled();
     expect(fetchMock.mock.calls[0][0]).toBe(`${ORIGIN}/api/cron/backup-to-drive?chain=6&run=2026-12-02`);
+  });
+
+  it("asks for a tidy link (tidy=1) when the backup deferred its tidy-up, and for a plain link otherwise", async () => {
+    advance.mockResolvedValue(result({ status: "complete", tidyDeferred: true }));
+    await route.GET(request("?chain=2&run=2026-12-03"));
+    await runScheduled();
+    expect(fetchMock.mock.calls[0][0]).toBe(`${ORIGIN}/api/cron/backup-to-drive?chain=3&run=2026-12-03&tidy=1`);
+    expect(new Headers((fetchMock.mock.calls[0][1] as RequestInit).headers).get("authorization")).toBe(`Bearer ${SECRET}`);
+    expect((fetchMock.mock.calls[0][1] as RequestInit).signal).toBeInstanceOf(AbortSignal);
+
+    m.after.mockClear();
+    fetchMock.mockClear();
+    advance.mockResolvedValue(result({ status: "in-progress" }));
+    await route.GET(request("?chain=2&run=2026-12-03"));
+    await runScheduled();
+    expect(fetchMock.mock.calls[0][0]).not.toContain("tidy");
+  });
+
+  it("keeps the chain cap for a deferred tidy-up: none at chain 20, one more at chain 19", async () => {
+    advance.mockResolvedValue(result({ status: "complete", tidyDeferred: true }));
+    await route.GET(request("?chain=20&run=2026-12-03"));
+    expect(m.after).not.toHaveBeenCalled();
+
+    await route.GET(request("?chain=19&run=2026-12-03"));
+    await runScheduled();
+    expect(fetchMock.mock.calls[0][0]).toBe(`${ORIGIN}/api/cron/backup-to-drive?chain=20&run=2026-12-03&tidy=1`);
   });
 
   it("also carries on while the second vault is still being filled", async () => {

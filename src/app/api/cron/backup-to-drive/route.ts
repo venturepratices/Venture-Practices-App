@@ -24,8 +24,9 @@ const NEXT_LINK_WAIT_MS = 5_000;
  *
  * One call does at most about 40 seconds of copying. When the backup is not finished, this
  * route asks itself to continue (?chain=<n+1>&run=<run id>) after it has answered, up to 20
- * times. The chain is only a speed-up: whatever it leaves undone, the 09:30 cron continues,
- * because the state lives in the Drive folders, not in the chain.
+ * times. When a call ran out of time for the tidy-up that follows a finished backup, the next
+ * link carries tidy=1 and does only that. The chain is only a speed-up: whatever it leaves
+ * undone, the 09:30 cron continues, because the state lives in the Drive folders, not in the chain.
  *
  * Answers never carry error text, key material, URLs or file names: only counts and states.
  */
@@ -37,16 +38,18 @@ export async function GET(request: Request) {
   const query = new URL(request.url).searchParams;
   const chain = parseChain(query.get("chain"));
   const run = query.get("run");
-  if (chain === null || (run !== null && !isRunId(run))) {
+  const tidy = parseTidy(query.get("tidy"));
+  if (chain === null || tidy === null || (run !== null && !isRunId(run))) {
     return NextResponse.json({ ok: false, error: "Bad request" }, { status: 400 });
   }
 
   try {
     const result = await advanceBackup({
       chain,
-      // Only a fresh start in the 09:00 hour: a chained link is never the daily check.
-      verify: chain === 0 && new Date().getUTCHours() === VERIFY_HOUR_UTC,
+      // Only a fresh start or a tidy link in the 09:00 hour: other chained links are never the daily check.
+      verify: (chain === 0 || tidy) && new Date().getUTCHours() === VERIFY_HOUR_UTC,
       runId: run ?? undefined,
+      tidy,
     });
 
     if ("skipped" in result) {
@@ -57,7 +60,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ ok: true, skipped: result.skipped });
     }
 
-    if (needsAnotherLink(result) && chain < MAX_CHAIN) scheduleNextLink(request, chain + 1, result.runId);
+    if (needsAnotherLink(result) && chain < MAX_CHAIN) scheduleNextLink(request, chain + 1, result.runId, result.tidyDeferred);
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
     // advanceBackup has already alerted the admins. Only the kind of error is logged, never its text.
@@ -74,9 +77,15 @@ function parseChain(raw: string | null): number | null {
   return chain <= MAX_CHAIN ? chain : null;
 }
 
-/** The backup itself is unfinished, or it is finished and the second vault is still being filled. */
+/** Absent means no (false); "1" means a tidy link (true); anything else is not accepted (null). */
+function parseTidy(raw: string | null): boolean | null {
+  if (raw === null) return false;
+  return raw === "1" ? true : null;
+}
+
+/** The backup is unfinished, or the second vault is still being filled, or the tidy-up was put off for lack of time. */
 function needsAnotherLink(result: AdvanceResult): boolean {
-  return result.status === "in-progress" || result.mirror?.status === "in-progress";
+  return result.status === "in-progress" || result.mirror?.status === "in-progress" || result.tidyDeferred;
 }
 
 /**
@@ -85,8 +94,8 @@ function needsAnotherLink(result: AdvanceResult): boolean {
  * why its answer is not needed. If the call never arrives, nothing is lost: the 09:30 cron
  * carries on from the Drive folders. Errors are swallowed and the secret is never logged.
  */
-function scheduleNextLink(request: Request, nextChain: number, runId: string): void {
-  const url = `${new URL(request.url).origin}${PATH}?chain=${nextChain}&run=${runId}`;
+function scheduleNextLink(request: Request, nextChain: number, runId: string, tidy: boolean): void {
+  const url = `${new URL(request.url).origin}${PATH}?chain=${nextChain}&run=${runId}${tidy ? "&tidy=1" : ""}`;
   const secret = process.env.CRON_SECRET ?? "";
   after(async () => {
     try {
