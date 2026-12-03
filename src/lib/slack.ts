@@ -151,9 +151,15 @@ type SlackCardPayload = {
  * same `chat.postMessage` call as the plain-text variants above, just carrying
  * `attachments` for the coloured stripe and structured blocks. `text` still
  * goes along as the push-notification preview.
+ *
+ * Never throws. Returns true only when Slack answered `ok: true`; false for
+ * everything else (no token, a network error, an answer that is not JSON, a
+ * refusal such as `channel_not_found`). Callers that do not care can ignore it;
+ * the backup alerts read it to know whether anyone was really reached.
  */
-export async function postSlackCard(channel: string, payload: SlackCardPayload) {
-  await slackApi("chat.postMessage", { channel, ...payload });
+export async function postSlackCard(channel: string, payload: SlackCardPayload): Promise<boolean> {
+  const data = await slackApi<{ ok?: boolean }>("chat.postMessage", { channel, ...payload });
+  return data?.ok === true;
 }
 
 function slugifyChannelName(name: string): string {
