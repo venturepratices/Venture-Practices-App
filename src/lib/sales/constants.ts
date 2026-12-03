@@ -13,6 +13,8 @@ export const ACTIVITIES_PAGE_SIZE = 50;
 export const LEADS_PAGE_SIZE = 50;
 export const CONTACTS_PAGE_SIZE = 50;
 export const TIMELINE_PAGE_SIZE = 30;
+/** Events per page on the lead/deal history timeline (v2). */
+export const TIMELINE_V2_PAGE_SIZE = 40;
 export const CONTACT_SEARCH_LIMIT = 8;
 /** Possible duplicates the contact panel names at most. */
 export const DUPLICATE_MATCHES_MAX = 5;
