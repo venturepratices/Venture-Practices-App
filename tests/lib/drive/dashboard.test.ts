@@ -418,6 +418,21 @@ describe("loadBackupDashboard protection layers", () => {
     expect(data.health.reasons.join(" ")).not.toContain("second copy");
   });
 
+  it("second copy: unknown, not 'a day behind', when the second vault is AHEAD of the main one but lacks its newest backup", async () => {
+    const store = new MemoryDriveStore();
+    const mirror = new MemoryDriveStore();
+    await addDailies(store, 2, { first: 1 }); // main: dayId(1), dayId(2)
+    await addDailies(mirror, 1); // second vault: only dayId(0), a run the main vault no longer has
+    const data = await loadData(store, { mirror, env: { GOOGLE_DRIVE_MIRROR_FOLDER_ID: "folder-mirror-456" } });
+    const second = layer(data, "secondCopy");
+    expect(second.state).toBe("unknown");
+    expect(second.detail).toBe("The second copy holds a newer or different run, but not the newest backup of the main vault, so the app cannot say it is copied. Look at both vaults.");
+    expect(second.detail).not.toContain("at most a day behind");
+    expect(second.detail).not.toContain("newest backup is also");
+    expect(data.rows.every((r) => !r.onSecondCopy)).toBe(true);
+    expect(data.health.reasons.join(" ")).not.toContain("second copy");
+  });
+
   it("second copy: off at two days behind", async () => {
     const store = new MemoryDriveStore();
     const mirror = new MemoryDriveStore();

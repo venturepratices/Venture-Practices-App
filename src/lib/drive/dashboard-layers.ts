@@ -105,6 +105,15 @@ function secondCopyLayer(f: LayerFacts): BackupLayer {
   if (f.mirrorBehindDays !== null && f.mirrorBehindDays >= MIRROR_BEHIND_DAYS) {
     return layer("secondCopy", "off", `The second copy is ${dayWord(f.mirrorBehindDays)} behind: it has ${m.latestCompleteRunId}, but the main copy has ${f.newest.runId}.`);
   }
+  // The second vault is not behind but AHEAD: it holds a newer run than the main vault's newest, and
+  // not that newest one. Something is odd (a run left the main vault), so the app does not call it in place.
+  if (f.mirrorBehindDays !== null && f.mirrorBehindDays <= 0) {
+    return layer(
+      "secondCopy",
+      "unknown",
+      "The second copy holds a newer or different run, but not the newest backup of the main vault, so the app cannot say it is copied. Look at both vaults."
+    );
+  }
   return layer("secondCopy", "on", `The second copy has ${m.latestCompleteRunId}, at most a day behind the newest backup.`);
 }
 

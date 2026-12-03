@@ -448,8 +448,11 @@ describe("verifyBackupAction", () => {
       expect(result.ok).toBe(false);
       expect(result.problems.some((problem) => problem.startsWith("A stored file"))).toBe(true);
       const text = JSON.stringify(result);
-      for (const part of [pathname, pathname.replaceAll("/", "__"), poolName, "blobs/", "b.pdf", "logo", "SECRET", "report", "acme"]) {
-        if (pathname.includes(part) || poolName.includes(part)) expect(text).not.toContain(part);
+      // The pathname, the pool file name and the pool label prefix are never in the answer, whatever the pathname is.
+      for (const part of [pathname, pathname.replaceAll("/", "__"), poolName, "blobs/"]) expect(text).not.toContain(part);
+      // Pieces of this particular pathname (only those it really has) are not in the answer either.
+      for (const part of ["b.pdf", "logo", "SECRET", "report", "acme", "z.doc"]) {
+        if (pathname.includes(part)) expect(text).not.toContain(part);
       }
     }
   );
