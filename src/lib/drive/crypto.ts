@@ -113,6 +113,11 @@ export function aadBlobIndex(runId: string): string {
   return `blobs-index:${runId}`;
 }
 
+/** The AAD of a run's blobs-progress.json (the files earlier ticks of an unfinished run already settled). */
+export function aadBlobProgress(runId: string): string {
+  return `blobs-progress:${runId}`;
+}
+
 /** The AAD of one file in the shared blob pool (`blobs/<store>/<driveFileName>`). */
 export function aadPoolFile(store: "main" | "assets", driveFileName: string): string {
   return `pool:${store}/${driveFileName}`;

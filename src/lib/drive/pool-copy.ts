@@ -168,13 +168,24 @@ export async function hasLockedPoolFiles(store: DriveStore, root: DriveEntry[]):
   return false;
 }
 
-/** Lists the pool once, copies what is missing until the budget is spent, and says whether every file is now settled. */
-export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Timing) {
+/**
+ * Lists the pool once, copies what is missing until the budget is spent, and says whether
+ * every file is now settled. `earlier` is what earlier ticks of this same run already
+ * settled: for a Blob store that cannot be listed this tick, those entries are kept (when
+ * their pool file is still there and current), so a late listing failure never drops files
+ * the run already copied from its index and refs. The store is still skipped (partial run).
+ */
+export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Timing, earlier: BlobIndexEntry[] = []) {
   const [listed, pool] = await Promise.all([listBlobs(blobs), listPool(ctx.store)]);
   const entries: BlobIndexEntry[] = [];
   const skipped: Skipped[] = [...listed.skipped];
   const missing: Candidate[] = [];
   const keyed = ctx.dataKey !== null;
+
+  for (const entry of earlier.filter((e) => listed.failedStores.includes(e.store))) {
+    const found = pool.files.get(`${entry.store}/${entry.driveFileName}`);
+    if (found && isCurrent(found, entry, keyed)) entries.push(indexEntry(entry, entry.driveFileName, found.id, found.appProperties));
+  }
 
   for (const item of listed.items) {
     let chosen: string;
@@ -217,13 +228,17 @@ export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Tim
 }
 
 /** The Blob files. A store that cannot be listed becomes a skipped entry for that whole store instead of stopping the run. */
-async function listBlobs(blobs: BlobSource): Promise<{ items: BlobItem[]; skipped: Skipped[] }> {
+async function listBlobs(blobs: BlobSource): Promise<{ items: BlobItem[]; skipped: Skipped[]; failedStores: readonly BlobItem["store"][] }> {
   try {
-    return { items: await blobs.list(), skipped: [] };
+    return { items: await blobs.list(), skipped: [], failedStores: [] };
   } catch (error) {
     const known = error instanceof BlobListError;
     const stores = known ? error.failedStores : (["main", "assets"] as const);
-    return { items: known ? error.items : [], skipped: stores.map((store) => ({ pathname: `store:${store}`, reason: "could not list this store" })) };
+    return {
+      items: known ? error.items : [],
+      skipped: stores.map((store) => ({ pathname: `store:${store}`, reason: "could not list this store" })),
+      failedStores: stores,
+    };
   }
 }
 

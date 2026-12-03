@@ -2,7 +2,17 @@ import { createHash } from "node:crypto";
 
 import type { DatabaseSnapshot } from "../backup";
 import { README_FILE, README_TEXT } from "./backup-readme";
-import { VAULT_KEY_FILE, aadBlobIndex, aadPart, createVaultKey, encryptBuffer, openVaultKey, parseVaultKeyFile } from "./crypto";
+import {
+  VAULT_KEY_FILE,
+  aadBlobIndex,
+  aadBlobProgress,
+  aadPart,
+  createVaultKey,
+  decryptBuffer,
+  encryptBuffer,
+  openVaultKey,
+  parseVaultKeyFile,
+} from "./crypto";
 import { DriveIntegrityError } from "./errors";
 import {
   BLOBS_INDEX_FILE,
@@ -14,6 +24,7 @@ import {
   POOL_REFS_FILE,
   TABLES_FOLDER,
   dateKey,
+  gunzipJson,
   gzipJson,
   isRunId,
   parseManifest,
@@ -32,7 +43,19 @@ import {
   type Skipped,
 } from "./pool-copy";
 import { readManifest } from "./runs";
-import type { BlobIndexEntry, BlobSource, DbIndex, DriveEntry, DriveStore, EncryptionInfo, Manifest, PartEntry, TableEntry, VaultKeyFile } from "./types";
+import type {
+  BlobIndexEntry,
+  BlobSource,
+  CryptInfo,
+  DbIndex,
+  DriveEntry,
+  DriveStore,
+  EncryptionInfo,
+  Manifest,
+  PartEntry,
+  TableEntry,
+  VaultKeyFile,
+} from "./types";
 
 export { WrongKeyError } from "./crypto";
 export { README_FILE } from "./backup-readme";
@@ -41,6 +64,8 @@ export type { Skipped } from "./pool-copy";
 
 /** Internal resume marker: the database half of a run is finished. Plain JSON, written last of the database files. */
 export const DB_INDEX_FILE = "db-index.json";
+/** Internal resume record: the pool files an unfinished run has settled so far (locked when keyed). Readers ignore it. */
+export const BLOBS_PROGRESS_FILE = "blobs-progress.json";
 
 const DEFAULT_BUDGET_MS = 40_000;
 /** How long past the budget one file may keep copying (the hard cap in pool-copy.ts still applies). */
@@ -177,9 +202,10 @@ export async function runBackupTick(deps: BackupTickDeps, opts: { budgetMs?: num
   // (2) The database, unless an earlier tick already finished it (and, when keyed, finished it locked).
   const dbIndex = (await readDbIndex(store, runFolder, dataKey)) ?? (await writeDatabase(ctx, deps));
 
-  // (3) The files, until the time budget is spent.
-  const files = await copyBlobFiles(ctx, deps.blobs, timing);
+  // (3) The files, until the time budget is spent. What earlier ticks settled is kept for a store that cannot be listed now.
+  const files = await copyBlobFiles(ctx, deps.blobs, timing, await readProgress(store, runFolder, runId, dataKey));
   if (!files.finished) {
+    if (files.entries.length > 0) await writeProgress(ctx, files.entries);
     return { runId, status: "in-progress", uploaded: ctx.uploaded, remaining: files.remaining, skipped: files.skipped, encrypted };
   }
 
@@ -291,6 +317,41 @@ async function lockStaleParts(ctx: Ctx, dataKey: Buffer, tablesFolder: string, t
     }
   }
   return stale;
+}
+
+type ProgressFile = { formatVersion: 1; dataKeyId: string | null; entries: string; crypt?: CryptInfo };
+
+/**
+ * Saves the pool files an unfinished run has settled so far (copied or found present),
+ * so a later tick whose Blob listing fails can still put them in the index and refs.
+ * The entries hold pathnames, so they are locked like the blob index when keyed.
+ */
+async function writeProgress(ctx: Ctx, entries: BlobIndexEntry[]): Promise<void> {
+  const gzipped = gzipJson(entries);
+  const sealed = ctx.dataKey ? encryptBuffer(ctx.dataKey, gzipped, aadBlobProgress(ctx.runId)) : { data: gzipped, crypt: undefined };
+  const file: ProgressFile = {
+    formatVersion: 1,
+    dataKeyId: ctx.dataKey ? dataKeyId(ctx.dataKey) : null,
+    entries: sealed.data.toString("base64"),
+    ...(sealed.crypt && { crypt: sealed.crypt }),
+  };
+  await ctx.put(ctx.runFolder, BLOBS_PROGRESS_FILE, json(file));
+}
+
+/** What earlier ticks of this run settled, or nothing when there is no record, it is damaged, or it was written under another key (or none). */
+async function readProgress(store: DriveStore, runFolder: string, runId: string, dataKey: Buffer | null): Promise<BlobIndexEntry[]> {
+  const found = (await store.list(runFolder)).find((e) => !e.isFolder && e.name === BLOBS_PROGRESS_FILE);
+  if (!found) return [];
+  try {
+    const file = JSON.parse((await store.download(found.id)).toString("utf8")) as ProgressFile;
+    if (file.dataKeyId !== (dataKey ? dataKeyId(dataKey) : null)) return [];
+    const data = Buffer.from(file.entries, "base64");
+    const plain = dataKey ? decryptBuffer(dataKey, data, file.crypt as CryptInfo, aadBlobProgress(runId)) : data;
+    const entries = gunzipJson<BlobIndexEntry[]>(plain);
+    return Array.isArray(entries) ? entries : [];
+  } catch {
+    return []; // a damaged record only means fewer files are kept; the run is partial either way
+  }
 }
 
 /** Writes pool-refs.json (plain), the blob index (locked when keyed), then manifest.json LAST. */

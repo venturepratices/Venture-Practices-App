@@ -1348,6 +1348,91 @@ describe("runBackupTick: a Blob store that cannot be listed", () => {
     expect(paths(store)).toContain(`blobs/main/${poolFileName(item)}`);
   });
 
+  /** Two main-store blobs; opening the first one takes longer than the tick's budget, so tick 1 copies it and stops. */
+  function slowFirstCopy(blobs: FakeBlobSource) {
+    blobs.onOpen = async (item, content) => {
+      if (item.pathname === "sales-files/a.pdf") await new Promise((resolve) => setTimeout(resolve, 120));
+      return Readable.from([content]);
+    };
+  }
+
+  it.each([
+    ["every store", () => new Error("blob outage"), ["store:main", "store:assets"]],
+    ["the main store only", () => new BlobListError([], ["main"], new Error("main outage")), ["store:main"]],
+  ])(
+    "keeps the files earlier ticks of the same run copied when %s cannot be listed on a later tick",
+    async (_label, failure, skippedStores) => {
+      const blobs = new FakeBlobSource();
+      const a = blobs.add("sales-files/a.pdf", "copied on tick one!");
+      blobs.add("sales-files/zz.pdf", "never reached on tick one, a longer file");
+      slowFirstCopy(blobs);
+      const { store, deps } = setup({ blobs });
+
+      const first = await runBackupTick(deps, { budgetMs: 50 });
+      expect(first.status).toBe("in-progress");
+      expect(paths(store)).toContain(`blobs/main/${poolFileName(a)}`);
+
+      blobs.listError = failure();
+      const second = await runBackupTick(deps);
+
+      expect(second.status).toBe("partial");
+      expect(second.skipped.map((s) => s.pathname)).toEqual(skippedStores);
+      const manifest = manifestOf(store, RUN1);
+      expect(manifest.status).toBe("partial");
+      expect(manifest.blobs.count).toBe(1);
+      const entries = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN1}/blobs-index.json.gz`));
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ pathname: "sales-files/a.pdf", driveFileName: poolFileName(a), sha256: sha256Hex("copied on tick one!") });
+      expect(JSON.parse(read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8"))).toEqual([`main/${poolFileName(a)}`]);
+      expect((await verifyRun(store, RUN1, { masterKey: null, sampleBlobs: 10 })).problems).toEqual([]);
+    }
+  );
+
+  it("keeps them in a keyed run too, without writing a pathname anywhere in the clear", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "copied on tick one!");
+    blobs.add("sales-files/zz.pdf", "never reached on tick one, a longer file");
+    slowFirstCopy(blobs);
+    const { store, deps } = setup({ blobs, masterKey });
+
+    expect((await runBackupTick(deps, { budgetMs: 50 })).status).toBe("in-progress");
+    for (const file of store.files()) expect(file.bytes.includes(Buffer.from("sales-files/a.pdf")), file.path).toBe(false);
+    // The progress record is locked: its entries do not even unzip without the key.
+    const record = JSON.parse(read(store, `daily/${RUN1}/blobs-progress.json`).toString("utf8")) as { entries: string; crypt?: unknown };
+    expect(record.crypt).toBeDefined();
+    expect(() => gunzipSync(Buffer.from(record.entries, "base64"))).toThrow();
+
+    blobs.listError = new Error("blob outage");
+    const second = await runBackupTick(deps);
+
+    expect(second.status).toBe("partial");
+    const manifest = manifestOf(store, RUN1);
+    const dataKey = openVaultKey(masterKey, manifest.encryption as EncryptionInfo);
+    const stored = read(store, `daily/${RUN1}/blobs-index.json.gz`);
+    const entries = gunzipJson<BlobIndexEntry[]>(decryptBuffer(dataKey, stored, manifest.blobs.index!.crypt!, aadBlobIndex(RUN1)));
+    expect(entries.map((e) => e.pathname)).toEqual(["sales-files/a.pdf"]);
+    expect((await verifyRun(store, RUN1, { masterKey, sampleBlobs: 10 })).problems).toEqual([]);
+  });
+
+  it.each(["gone", "damaged"])("does not bring back an earlier tick's file whose pool copy is %s", async (what) => {
+    const blobs = new FakeBlobSource();
+    const a = blobs.add("sales-files/a.pdf", "copied on tick one!");
+    blobs.add("sales-files/zz.pdf", "never reached on tick one, a longer file");
+    slowFirstCopy(blobs);
+    const { store, deps } = setup({ blobs });
+    await runBackupTick(deps, { budgetMs: 50 });
+    const pooled = (await poolEntries(store, "main")).find((e) => e.name === poolFileName(a))!;
+    if (what === "gone") await store.trash(pooled.id);
+    else await store.upload(await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main"), pooled.name, Buffer.from("copied on tick one?"), { appProperties: pooled.appProperties });
+
+    blobs.listError = new Error("blob outage");
+    await runBackupTick(deps);
+
+    expect(manifestOf(store, RUN1).blobs.count).toBe(0);
+    expect(JSON.parse(read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8"))).toEqual([]);
+  });
+
   it("still throws when the DRIVE pool cannot be listed", async () => {
     const memory = new MemoryDriveStore();
     let mainFolder = "";
