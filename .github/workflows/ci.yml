@@ -93,3 +93,31 @@ jobs:
 
       - name: Backup and restore round trip
         run: npx vitest run tests/integration/drive-roundtrip.test.ts
+
+  backup-unit-tests:
+    name: Backup and restore unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The fast tests of the Drive backup vault and of the restore code: they use no database, no network and
+    # no real account (everything is in memory or a stand-in). The slow proof on a real database is the job
+    # above. The one value below is a placeholder; prisma generate only reads the schema file.
+    env:
+      DATABASE_URL: "postgresql://ci:ci@localhost:5432/ci"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Backup and restore unit tests
+        run: npx vitest run tests/lib/drive tests/lib/restore-snapshot.test.ts tests/lib/restore-helpers.test.ts tests/lib/restore-from-backup-script.test.ts tests/lib/backup-coverage.test.ts tests/api/backup-to-drive-route.test.ts tests/app/ops-backups-actions.test.ts tests/lib/api-route-auth-guard.test.ts
