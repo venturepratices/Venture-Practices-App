@@ -15,12 +15,16 @@ WHAT IS IN HERE
                   finish, so do not rely on it.
   monthly/        A longer-lasting copy of the first finished night of each month.
   blobs/          The uploaded files (pictures, videos, PDFs), each kept once and
-                  shared by every night that uses it. Locked ones end in .enc.
+                  shared by every night that uses it. Locked ones end in .enc
+                  and have meaningless names, so the names show nothing about
+                  the files. The locked file list of each night says which is
+                  which, and the restore script reads it for you.
   vault-key.json  The lock on this backup. Safe to keep here: it is useless
                   without the secret key below.
 
 A file that is too big to copy, or that could not be read that night, is not
-copied. It is listed under "skipped" in that night's manifest.json instead.
+copied. It is listed under "skipped" in that night's manifest.json instead. In
+a locked backup it is listed as "hidden:" and a code instead of its name.
 
 WHICH FILES ARE LOCKED
 

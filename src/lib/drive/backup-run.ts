@@ -37,6 +37,7 @@ import {
   dataKeyId,
   explainDriveError,
   hasLockedPoolFiles,
+  skippedLabel,
   storedIntact,
   sweepStaleTempDirs,
   type PoolCtx,
@@ -441,7 +442,8 @@ async function writeManifest(
     encryption,
     omittedTables: [...OMITTED_TABLES],
     tables: dbIndex.tables,
-    blobs: { index, count: entries.length, totalBytes: blobBytes, skipped },
+    // manifest.json is plain JSON: a keyed run lists skipped files by an opaque label, never by pathname.
+    blobs: { index, count: entries.length, totalBytes: blobBytes, skipped: skipped.map((s) => ({ ...s, pathname: skippedLabel(s.pathname, ctx.dataKey) })) },
     totalBytes: partBytes + index.bytes + blobBytes,
     ...(dbIndex.staleParts && dbIndex.staleParts.length > 0 ? { staleParts: dbIndex.staleParts } : {}),
   };

@@ -40,6 +40,7 @@ import {
 } from "@/lib/drive/crypto";
 import { OMITTED_TABLES, gunzipJson, gzipJson, parseManifest, poolFileName, sha256Hex } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
+import { isEncryptedPoolName } from "@/lib/drive/pool-copy";
 import { verifyRun } from "@/lib/drive/restore";
 import type { BlobIndexEntry, DriveStore, EncryptionInfo, Manifest } from "@/lib/drive/types";
 
@@ -865,7 +866,7 @@ describe("runBackupTick: encryption", () => {
       [png, "top secret picture"],
     ] as const) {
       const name = poolStoredName(item, dataKey);
-      expect(name).toBe(`${poolFileName(item)}.${dataKeyId(dataKey)}.enc`);
+      expect(name).toMatch(new RegExp(`^[0-9a-f]{32}\\.${dataKeyId(dataKey)}\\.enc$`));
       const stored = read(store, `blobs/${item.store}/${name}`);
       const entry = entries.find((e) => e.pathname === item.pathname)!;
       expect(entry.driveFileName).toBe(name);
@@ -1083,7 +1084,11 @@ describe("runBackupTick: pool names and the vault key", () => {
     const item = blobs.add("sales-files/a.pdf", "locked bytes", { etag: '"abcdef12-first"' });
     const { store, deps, clock } = setup({ blobs, masterKey });
     await runBackupTick(deps);
-    blobs.replace("sales-files/a.pdf", "locked bytes v2", '"abcdef12-second"');
+    // Damage the locked pool file (same size, same properties) so the next day copies to the .e<hex> name.
+    const [first] = await poolEntries(store, "main");
+    const flipped = Buffer.from(read(store, `blobs/main/${first.name}`));
+    flipped[0] ^= 0xff;
+    await store.upload(await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main"), first.name, flipped, { appProperties: first.appProperties });
     clock.now = DAY2;
     await runBackupTick(deps);
     // Leave only the disambiguated locked file in the pool, then lose the key file.
@@ -1727,5 +1732,76 @@ describe("runBackupTick: wave 2 hardening", () => {
     const second = await runBackupTick(deps);
     expect(second).toMatchObject({ status: "complete", skipped: [] });
     expect(manifestOf(memory, RUN1).blobs.count).toBe(2);
+  });
+});
+
+describe("runBackupTick: a keyed vault shows no uploaded file name", () => {
+  const SECRET_PATH = "clients/acme/secret-contract.pdf";
+  // No "clients" table here, so a path or the manifest can be searched for the planted pathname.
+  const ONLY_MEMBERS = { teamMembers: rows(1, "member") };
+  const PIECES = ["clients", "acme", "secret", "contract", ".pdf"];
+
+  it("writes pool files whose names hold no part of the pathname, and finds them again by name the next day", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add(SECRET_PATH, "the contract text");
+    blobs.add("assets/acme-logo.png", "logo bytes", { store: "assets" });
+    const { store, deps, clock } = setup({ tables: ONLY_MEMBERS, blobs, masterKey });
+
+    await runBackupTick(deps);
+    const day1Pool = paths(store).filter((p) => p.startsWith("blobs/"));
+    expect(day1Pool).toHaveLength(2);
+    for (const path of paths(store)) for (const piece of [...PIECES, "acme-logo", ".png"]) expect(path, path).not.toContain(piece);
+    for (const path of day1Pool) expect(isEncryptedPoolName(path.split("/").pop()!)).toBe(true);
+    const refs = read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8");
+    for (const piece of PIECES) expect(refs).not.toContain(piece);
+
+    clock.now = DAY2;
+    await runBackupTick(deps);
+    expect(blobs.opened.get(SECRET_PATH)).toBe(1);
+    expect(paths(store).filter((p) => p.startsWith("blobs/"))).toEqual(day1Pool);
+    expect((await verifyRun(store, RUN2, { masterKey, sampleBlobs: 10 })).problems).toEqual([]);
+  });
+
+  it("a new data key gives new names; an unkeyed vault keeps the readable ones", async () => {
+    const plain = setup({ tables: ONLY_MEMBERS, blobs: (() => { const b = new FakeBlobSource(); b.add(SECRET_PATH, "x"); return b; })() });
+    await runBackupTick(plain.deps);
+    expect(paths(plain.store)).toContain("blobs/main/clients__acme__secret-contract.pdf__etagclie");
+
+    const names = [];
+    for (let i = 0; i < 2; i++) {
+      const keyed = setup({ tables: ONLY_MEMBERS, masterKey: randomBytes(32), blobs: (() => { const b = new FakeBlobSource(); b.add(SECRET_PATH, "x"); return b; })() });
+      await runBackupTick(keyed.deps);
+      names.push(paths(keyed.store).find((p) => p.startsWith("blobs/main/")));
+    }
+    expect(names[0]).not.toBe(names[1]);
+  });
+
+  it("lists a skipped file in the plain manifest without its pathname when keyed, and with it when unkeyed", async () => {
+    const make = () => {
+      const b = new FakeBlobSource();
+      b.add(SECRET_PATH, "small", { size: MAX_BLOB_BYTES + 1 });
+      return b;
+    };
+    const keyed = setup({ tables: ONLY_MEMBERS, masterKey: randomBytes(32), blobs: make() });
+    const result = await runBackupTick(keyed.deps);
+    expect(result.status).toBe("partial");
+    const manifestText = read(keyed.store, `daily/${RUN1}/manifest.json`).toString("utf8");
+    for (const piece of PIECES) expect(manifestText).not.toContain(piece);
+    const [entry] = manifestOf(keyed.store, RUN1).blobs.skipped;
+    expect(entry.pathname).toMatch(/^hidden:[0-9a-f]{16}$/);
+    expect(entry.reason).toMatch(/limit/);
+
+    const plain = setup({ tables: ONLY_MEMBERS, blobs: make() });
+    await runBackupTick(plain.deps);
+    expect(manifestOf(plain.store, RUN1).blobs.skipped[0].pathname).toBe(SECRET_PATH);
+  });
+
+  it("keeps the store:main and store:assets entries readable when keyed (they name no file)", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.listError = new Error("blob outage");
+    const { store, deps } = setup({ tables: ONLY_MEMBERS, blobs, masterKey: randomBytes(32) });
+    await runBackupTick(deps);
+    expect(manifestOf(store, RUN1).blobs.skipped.map((s) => s.pathname)).toEqual(["store:main", "store:assets"]);
   });
 });

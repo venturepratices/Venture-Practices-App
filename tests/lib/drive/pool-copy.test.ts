@@ -38,12 +38,47 @@ describe("pool file names", () => {
     expect(poolStoredName(ITEM, null)).toBe(poolFileName(ITEM));
   });
 
-  it("a keyed run adds the data key id and .enc, so it never meets a plaintext file or one locked with another key", () => {
+  it("a keyed run uses an opaque keyed hash, then the data key id and .enc, so it never meets a plaintext file or one locked with another key", () => {
     const keyA = randomBytes(32);
     const keyB = randomBytes(32);
-    expect(poolStoredName(ITEM, keyA)).toBe(`${poolFileName(ITEM)}.${dataKeyId(keyA)}.enc`);
+    expect(poolStoredName(ITEM, keyA)).toMatch(new RegExp(`^[0-9a-f]{32}\\.${dataKeyId(keyA)}\\.enc$`));
     expect(poolStoredName(ITEM, keyA)).not.toBe(poolStoredName(ITEM, null));
     expect(poolStoredName(ITEM, keyA)).not.toBe(poolStoredName(ITEM, keyB));
+  });
+
+  describe("keyed names are opaque", () => {
+    const SECRET = { pathname: "clients/acme/secret-contract.pdf", etag: '"0123abcd-secret-etag"' };
+    const key = randomBytes(32);
+
+    it("contain no part of the pathname, the etag or the pool folder", () => {
+      const name = poolStoredName(SECRET, key);
+      for (const piece of ["clients", "acme", "secret", "contract", "pdf", "__", "0123abcd", "etag", "main", "assets", "/"]) expect(name).not.toContain(piece);
+      expect(name).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{8}\.enc$/);
+    });
+
+    it("are the same every time for the same file and key, and differ for another key, another etag or another pathname", () => {
+      expect(poolStoredName({ ...SECRET }, Buffer.from(key))).toBe(poolStoredName(SECRET, key));
+      expect(poolStoredName(SECRET, randomBytes(32))).not.toBe(poolStoredName(SECRET, key));
+      expect(poolStoredName({ ...SECRET, etag: '"0123abcd-other"' }, key)).not.toBe(poolStoredName(SECRET, key));
+      expect(poolStoredName({ ...SECRET, pathname: "clients/acme/other.pdf" }, key)).not.toBe(poolStoredName(SECRET, key));
+    });
+
+    it("are not the plain sha256 of the pathname and etag (a guesser without the key cannot test a name)", () => {
+      const name = poolStoredName(SECRET, key);
+      for (const guess of [`${SECRET.pathname}\n${SECRET.etag}`, `pool-name:v1\n${SECRET.pathname}\n${SECRET.etag}`, SECRET.pathname]) {
+        expect(name.startsWith(sha256Hex(guess).slice(0, 32))).toBe(false);
+      }
+    });
+
+    it("an unkeyed run keeps the readable name", () => {
+      expect(poolStoredName(SECRET, null)).toBe("clients__acme__secret-contract.pdf__0123abcd");
+    });
+
+    it("are still recognised as locked, plain and with the .e<hex> suffix", () => {
+      const name = poolStoredName(SECRET, key);
+      expect(isEncryptedPoolName(name)).toBe(true);
+      expect(isEncryptedPoolName(`${name}.e${sha256Hex(SECRET.etag).slice(0, 16)}`)).toBe(true);
+    });
   });
 
   it("still refuses an etag with nothing usable in it", () => {

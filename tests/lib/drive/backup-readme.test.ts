@@ -45,6 +45,12 @@ describe("the vault README", () => {
     expect(flat).toMatch(/version history/i);
   });
 
+  it("says locked uploaded files have meaningless names and locked skipped files show as hidden", () => {
+    const flat = README_TEXT.replace(/\s+/g, " ");
+    expect(flat).toMatch(/locked ones end in \.enc and have meaningless names/i);
+    expect(flat).toMatch(/hidden:/);
+  });
+
   it("is plain ASCII with no em or en dashes", () => {
     expect(README_TEXT).toMatch(/^[\x00-\x7F]*$/);
     for (const code of [0x2013, 0x2014]) expect(README_TEXT).not.toContain(String.fromCharCode(code));

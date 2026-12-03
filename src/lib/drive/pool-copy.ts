@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,13 +41,39 @@ export function dataKeyId(dataKey: Buffer): string {
 }
 
 /**
- * The name a blob gets in the pool: `poolFileName(item)` for a plaintext run,
- * and `<that>.<dataKeyId>.enc` for a keyed one, so a keyed run never reuses a
- * plaintext file (older plaintext runs keep theirs) or one locked with another key.
+ * The key for opaque names, derived from the data key so the same key is never used both
+ * to encrypt and to name (a guesser without it cannot test "does this vault hold file X").
+ */
+function nameKey(dataKey: Buffer): Buffer {
+  return createHmac("sha256", dataKey).update("pool-name-key:v1").digest();
+}
+
+/** 32 hex characters of a keyed hash: the same for the same input and key, meaningless without the key. */
+function keyedHex(dataKey: Buffer, message: string): string {
+  return createHmac("sha256", nameKey(dataKey)).update(message, "utf8").digest("hex").slice(0, 32);
+}
+
+/**
+ * The name a blob gets in the pool: `poolFileName(item)` (readable) for a plaintext run.
+ * For a keyed run the readable part is replaced by an opaque keyed hash of the pathname and
+ * full etag, then `.<dataKeyId>.enc`: Drive shows no uploaded file name, the name is stable
+ * for the same file and key (tomorrow finds it), and a keyed run never reuses a plaintext
+ * file or one locked with another key. The locked blob index maps pathnames to these names.
  */
 export function poolStoredName(item: Pick<BlobItem, "pathname" | "etag">, dataKey: Buffer | null): string {
-  const base = poolFileName(item);
-  return dataKey ? `${base}.${dataKeyId(dataKey)}.enc` : base;
+  const base = poolFileName(item); // also refuses a blob with no usable etag
+  return dataKey ? `${keyedHex(dataKey, `pool-name:v1\n${item.pathname}\n${item.etag}`)}.${dataKeyId(dataKey)}.enc` : base;
+}
+
+/**
+ * How a skipped file is named in the plain manifest.json: its pathname for a plaintext run,
+ * `hidden:<16 hex keyed hash>` for a keyed one (the same file gets the same label every
+ * night, and only someone with the key can tell which file it is). Whole-store entries
+ * (`store:main`, `store:assets`) name no file and stay as they are.
+ */
+export function skippedLabel(pathname: string, dataKey: Buffer | null): string {
+  if (!dataKey || /^store:(main|assets)$/.test(pathname)) return pathname;
+  return `hidden:${keyedHex(dataKey, `skipped:v1\n${pathname}`).slice(0, 16)}`;
 }
 
 /** How many pool names one blob may try before it is skipped (the chosen one, then the `.e<hex>` ones). */
