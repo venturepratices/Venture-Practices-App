@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { DateJumper } from "@/components/sales/timeline/date-jumper";
 import { DayGroup } from "@/components/sales/timeline/day-group";
@@ -19,14 +19,14 @@ import {
   unpinTimelineEventRequest,
   type PinRequestBody,
 } from "@/lib/sales/api-client";
-import { applyFilters, groupByDay, monthsFromGroups, splitRecentAndEarlier, type GroupedDay } from "@/lib/sales/timeline-client";
+import { applyFilters, groupByDay, isInRecent, monthsFromGroups, splitRecentAndEarlier, type GroupedDay } from "@/lib/sales/timeline-client";
 import { TIMELINE_EVENT_KINDS, type TimelineEventKind, type TimelineEventV2 } from "@/lib/sales/timeline-sources";
 import type { TimelineV2Page } from "@/lib/sales/timeline-v2";
 
 type KindKey = TimelineEventKind | "all";
 const pinKey = (kind: string, sourceId: string) => `${kind}:${sourceId}`;
 
-export function TimelineV2({ target, initial }: { target: { kind: "lead" | "deal"; id: string }; initial: TimelineV2Page; onReload?: () => void }) {
+export function TimelineV2({ target, initial }: { target: { kind: "lead" | "deal"; id: string }; initial: TimelineV2Page }) {
   const [now] = useState(() => new Date());
   const [page, setPage] = useState<TimelineV2Page>(initial);
   const [query, setQuery] = useState("");
@@ -36,6 +36,7 @@ export function TimelineV2({ target, initial }: { target: { kind: "lead" | "deal
   const [openEventId, setOpenEventId] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [activeMonth, setActiveMonth] = useState<string | null>(null);
+  const pendingJumpRef = useRef<{ kind: "month" | "event"; key: string } | null>(null);
 
   const filtered = useMemo(() => applyFilters(page.events, { query, kinds, actors }), [page.events, query, kinds, actors]);
   const grouped = useMemo(() => groupByDay(filtered, now), [filtered, now]);
@@ -70,15 +71,45 @@ export function TimelineV2({ target, initial }: { target: { kind: "lead" | "deal
     });
   }, []);
 
-  const onJumpTo = useCallback((eventId: string) => {
-    document.querySelector(`[data-event-id="${CSS.escape(eventId)}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-    window.setTimeout(() => setOpenEventId(eventId), 350);
+  const runJump = useCallback((kind: "month" | "event", key: string) => {
+    const sel = kind === "month" ? `section[data-month="${CSS.escape(key)}"]` : `[data-event-id="${CSS.escape(key)}"]`;
+    const el = document.querySelector(sel);
+    el?.scrollIntoView({ behavior: "smooth", block: kind === "month" ? "start" : "center" });
+    if (kind === "month" && el) setActiveMonth(key);
+    if (kind === "event") window.setTimeout(() => setOpenEventId(key), 350);
   }, []);
 
-  const onJumpMonth = useCallback((monthKey: string) => {
-    setActiveMonth(monthKey);
-    document.querySelector(`section[data-month="${monthKey}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, []);
+  const onJumpTo = useCallback(
+    (eventId: string) => {
+      if (!showingEarlier && earlier.some((d) => d.events.some((e) => e.id === eventId))) {
+        pendingJumpRef.current = { kind: "event", key: eventId };
+        setShowingEarlier(true);
+        return;
+      }
+      runJump("event", eventId);
+    },
+    [showingEarlier, earlier, runJump],
+  );
+
+  const onJumpMonth = useCallback(
+    (monthKey: string) => {
+      if (!showingEarlier && !isInRecent(monthKey, recent) && earlier.some((d) => d.monthKey === monthKey)) {
+        pendingJumpRef.current = { kind: "month", key: monthKey };
+        setShowingEarlier(true);
+        return;
+      }
+      runJump("month", monthKey);
+    },
+    [showingEarlier, recent, earlier, runJump],
+  );
+
+  useEffect(() => {
+    if (!showingEarlier || !pendingJumpRef.current) return;
+    const { kind, key } = pendingJumpRef.current;
+    pendingJumpRef.current = null;
+    const frame = requestAnimationFrame(() => runJump(kind, key));
+    return () => cancelAnimationFrame(frame);
+  }, [showingEarlier, runJump]);
 
   const onToggleStar = useCallback(
     async (event: TimelineEventV2) => {
@@ -91,8 +122,13 @@ export function TimelineV2({ target, initial }: { target: { kind: "lead" | "deal
         });
       setPinned(!wasPinned);
       const body: PinRequestBody = { targetKind: target.kind, targetId: target.id, eventKind: event.kind, eventId: event.sourceId };
-      const res = await (wasPinned ? unpinTimelineEventRequest(body) : pinTimelineEventRequest(body));
-      if (!res.ok) {
+      let ok = false;
+      try {
+        ok = (await (wasPinned ? unpinTimelineEventRequest(body) : pinTimelineEventRequest(body))).ok;
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
         setPinned(wasPinned);
         toast.error("Could not update pin");
       }
@@ -104,13 +140,18 @@ export function TimelineV2({ target, initial }: { target: { kind: "lead" | "deal
     if (loadingMore || page.nextCursor === null) return;
     setLoadingMore(true);
     const load = target.kind === "lead" ? getLeadTimelineV2 : getDealTimelineV2;
-    const res = await load(target.id, page.nextCursor);
-    setLoadingMore(false);
-    if (!res.ok) {
+    try {
+      const res = await load(target.id, page.nextCursor);
+      if (!res.ok) {
+        toast.error("Could not load more history");
+        return;
+      }
+      setPage((p) => ({ ...p, events: [...p.events, ...res.data.events], nextCursor: res.data.nextCursor }));
+    } catch {
       toast.error("Could not load more history");
-      return;
+    } finally {
+      setLoadingMore(false);
     }
-    setPage((p) => ({ ...p, events: [...p.events, ...res.data.events], nextCursor: res.data.nextCursor }));
   }, [loadingMore, page.nextCursor, target.kind, target.id]);
 
   const dayGroup = (day: GroupedDay) => (

@@ -91,3 +91,8 @@ export function monthsFromGroups(groups: GroupedDay[]): Array<{ key: string; lab
   }
   return [...out.values()];
 }
+
+/** True when a rendered recent day group belongs to this month. */
+export function isInRecent(monthKey: string, recent: GroupedDay[]): boolean {
+  return recent.some((d) => d.monthKey === monthKey);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyFilters, groupByDay, monthsFromGroups, splitRecentAndEarlier, teamActorKey, type TimelineFilterState } from "@/lib/sales/timeline-client";
+import { applyFilters, groupByDay, isInRecent, monthsFromGroups, splitRecentAndEarlier, teamActorKey, type TimelineFilterState } from "@/lib/sales/timeline-client";
 import type { TimelineEventV2 } from "@/lib/sales/timeline-sources";
 
 const NOW = new Date(2026, 9, 21, 12, 0, 0);
@@ -86,5 +86,19 @@ describe("teamActorKey", () => {
   it("falls back to role:name", () => {
     expect(teamActorKey({ actorId: null, name: "HighLevel", role: "auto" })).toBe("auto:HighLevel");
     expect(teamActorKey({ actorId: "u9", name: "X", role: "team" })).toBe("u9");
+  });
+});
+
+describe("earlier history", () => {
+  it("filtered events that are old land in earlier", () => {
+    const events = [ev({ kind: "call", occurredAt: at(2026, 9, 21) }), ev({ kind: "call", occurredAt: at(2026, 5, 1) }), ev({ kind: "note", occurredAt: at(2026, 5, 2) })];
+    const { recent, earlier } = splitRecentAndEarlier(groupByDay(applyFilters(events, all({ kinds: new Set(["call"]) })), NOW), NOW);
+    expect(recent).toHaveLength(1);
+    expect(earlier.map((d) => d.monthKey)).toEqual(["2026-06"]);
+  });
+  it("isInRecent only matches months present in recent", () => {
+    const { recent } = splitRecentAndEarlier(groupByDay([ev({ occurredAt: at(2026, 9, 21) }), ev({ occurredAt: at(2026, 5, 1) })], NOW), NOW);
+    expect(isInRecent("2026-10", recent)).toBe(true);
+    expect(isInRecent("2026-06", recent)).toBe(false);
   });
 });
