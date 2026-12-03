@@ -117,15 +117,21 @@ function textOf(value: unknown): string | null {
   return trimmed === "" ? null : trimmed;
 }
 
-/** The first alias (in the order given) found in any bag (in the order given) that holds text. */
-function pick(bags: Bag[], aliases: readonly string[], max?: number): string | null {
+/** Every alias (in the order given) found in any bag (in the order given) that holds text. */
+function pickAll(bags: Bag[], aliases: readonly string[], max?: number): string[] {
+  const found: string[] = [];
   for (const alias of aliases) {
     for (const bag of bags) {
       const text = textOf(bag.get(alias));
-      if (text) return max ? text.slice(0, max) : text;
+      if (text) found.push(max ? text.slice(0, max) : text);
     }
   }
-  return null;
+  return found;
+}
+
+/** The first of `pickAll`, or null. */
+function pick(bags: Bag[], aliases: readonly string[], max?: number): string | null {
+  return pickAll(bags, aliases, max)[0] ?? null;
 }
 
 function bagsOf(body: Record<string, unknown>): { top: Bag; custom: Bag; contact: Bag; search: Bag[] } {
@@ -189,15 +195,21 @@ function parseAppointment(event: AppointmentEvent, bags: ReturnType<typeof bagsO
   if (!appointmentId) return { kind: "rejected", error: "Send appointment_id with an appointment event." };
 
   const zone = resolveZone(pick([custom, top, calendar, contact], ALIASES.timeZone));
+  // The first value that reads as a time: an unreadable one in Custom Data (a merge field HighLevel did not fill, say) must not hide a good one in the calendar block.
   const readTime = (aliases: readonly string[]) => {
-    const text = pick(from, aliases, TIME_TEXT_MAX);
-    return text ? parseAppointmentTime(text, zone) : null;
+    for (const text of pickAll(from, aliases, TIME_TEXT_MAX)) {
+      const time = parseAppointmentTime(text, zone);
+      if (time) return time;
+    }
+    return null;
   };
   const start = readTime(ALIASES.appointmentStart);
   if (event === "booked" && !start) {
+    // Says what arrived: HighLevel's workflow history shows this answer, so it is the one place the real text can be seen.
+    const sent = pick(from, ALIASES.appointmentStart, TIME_TEXT_MAX);
     return {
       kind: "rejected",
-      error: "Send appointment_start as a date and time that can be read, for example 2026-11-30T14:00:00-05:00.",
+      error: `Send appointment_start as a date and time that can be read, for example 2026-11-30T14:00:00-05:00. Received ${sent ? JSON.stringify(sent) : "nothing"}.`,
     };
   }
 
