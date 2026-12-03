@@ -16,6 +16,7 @@ const OPEN_TO_BOTS: Record<string, string> = {
   "POST deals": "create",
   "GET deals/[dealId]": "read",
   "GET deals/[dealId]/timeline": "read",
+  "GET deals/[dealId]/timeline-v2": "read",
   "POST deals/[dealId]/notes": "notes",
   "POST deals/[dealId]/activities": "activities",
   "POST deals/[dealId]/move": "move",

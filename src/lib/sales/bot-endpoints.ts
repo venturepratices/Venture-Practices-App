@@ -13,6 +13,7 @@ export const BOT_SCOPE_ENDPOINTS: readonly { scope: BotScope; endpoints: BotEndp
       { method: "GET", path: "/api/sales/deals", what: "List deals" },
       { method: "GET", path: "/api/sales/deals/{dealId}", what: "Open one deal" },
       { method: "GET", path: "/api/sales/deals/{dealId}/timeline", what: "A deal's history" },
+      { method: "GET", path: "/api/sales/deals/{dealId}/timeline-v2", what: "One page of a deal's rich timeline (v2): events, snapshot, journey, next-up, pins, team" },
       { method: "GET", path: "/api/sales/leads", what: "List leads" },
       { method: "GET", path: "/api/sales/leads/{leadId}", what: "Open one lead" },
       { method: "GET", path: "/api/sales/leads/{leadId}/timeline", what: "A lead's history" },
