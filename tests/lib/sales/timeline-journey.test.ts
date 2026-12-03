@@ -94,7 +94,7 @@ describe("buildJourney", () => {
   test("lead with only an ad event", () => {
     const j = buildJourney([ev("ad", "2026-12-01T12:00:00Z")], null, NOW);
     expect(j.steps.map((s) => s.state)).toEqual(["done", "active", "upcoming", "upcoming", "upcoming"]);
-    expect(j.subtitle).toBe("1 days active");
+    expect(j.subtitle).toBe("1 day active");
     expect(buildJourney([], null, NOW).subtitle).toBe("");
   });
 });

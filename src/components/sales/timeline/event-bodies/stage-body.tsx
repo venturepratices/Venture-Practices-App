@@ -1,30 +1,41 @@
-// Fields in this body read from `event.raw` keys that only appear once a Meta Ads / Form webhook / Calendar webhook / Pipeline event enricher is wired up. Until then most fields show "Not available"; the layout is the final target.
+// Reads the real audit-row shape produced by auditEvents: raw = { action, entityType, before, after }.
+// Stage-move audit rows store the new stage name at `after.stageName`; the previous stage is on `before.stageName`.
+// Richer fields (pipeline name, time-in-stage) land in a later PR once the stage-move enricher writes them.
+import type { ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
-import { Badge, KV, Related, na, str, when, type BodyProps } from "./body-parts";
+import { Badge, KV, Related, na, when, type BodyProps } from "./body-parts";
+
+function rec(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+}
+function pickString(v: unknown): string | null {
+  return typeof v === "string" && v !== "" ? v : null;
+}
 
 export function StageBody({ event, onJump }: BodyProps) {
   const r = event.raw;
+  const before = rec(r.before);
+  const after = rec(r.after);
+  const fromStage = pickString(before.stageName);
+  const toStage = pickString(after.stageName);
+  const action = pickString(r.action);
+  const reason = pickString(after.lostReason) ?? pickString(after.lostComment);
+  const rows: Array<{ k: string; v: ReactNode }> = [
+    { k: "Moved by", v: event.actor.name },
+    { k: "When", v: when(event.occurredAt) },
+    { k: "Action", v: na(action) },
+    { k: "From stage", v: na(fromStage) },
+    { k: "To stage", v: na(toStage) },
+  ];
+  if (reason) rows.push({ k: "Reason", v: reason });
   return (
     <div>
       <div className="mb-3 flex items-center gap-2">
-        <Badge>{na(str(r, "from"))}</Badge>
+        <Badge>{na(fromStage)}</Badge>
         <ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" />
-        <Badge>{na(str(r, "to"))}</Badge>
+        <Badge>{na(toStage)}</Badge>
       </div>
-      <KV
-        rows={[
-          { k: "Moved by", v: event.actor.name },
-          { k: "When", v: when(event.occurredAt) },
-          { k: "Pipeline", v: na(str(r, "pipeline")) },
-          { k: "From stage", v: na(str(r, "from")) },
-          { k: "To stage", v: na(str(r, "to")) },
-          { k: "Time in prev stage", v: na(str(r, "timeInPrevStage")) },
-          { k: "Age in new stage", v: na(str(r, "ageInNewStage")) },
-          { k: "Reason", v: na(str(r, "reason")) },
-          { k: "Auto-assigned", v: na(str(r, "autoAssigned")) },
-          { k: "Deal", v: na(str(r, "deal")) },
-        ]}
-      />
+      <KV rows={rows} />
       <Related raw={r} onJump={onJump} />
     </div>
   );

@@ -117,7 +117,8 @@ function buildSubtitle(events: TimelineEventV2[], deal: DealFacts | null, now: D
   }
   const oldest = earliest(events, () => true)!;
   const days = wholeDays(Date.parse(oldest.occurredAt), now.getTime());
-  return deal ? `${days} days in pipeline` : `${days} days active`;
+  const dayWord = days === 1 ? "day" : "days";
+  return deal ? `${days} ${dayWord} in pipeline` : `${days} ${dayWord} active`;
 }
 
 /** The journey bar: ordered steps (deal: 6, lead: 5) plus a one-line summary. */

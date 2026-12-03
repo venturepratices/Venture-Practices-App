@@ -76,7 +76,7 @@ export function computeSnapshot(events: TimelineEventV2[], deal: DealFacts | nul
 
   return {
     dealValue: deal ? { amountLabel: compactMoney(deal.valueCents), status: dealStatus(deal) } : null,
-    totalTouches: { count: touches.length, spanLabel: oldest === null ? "No touches yet" : `Across ${spanDays} days` },
+    totalTouches: { count: touches.length, spanLabel: oldest === null ? "No touches yet" : `Across ${spanDays} ${spanDays === 1 ? "day" : "days"}` },
     responseRate: {
       percent: outreach.length ? Math.round((gaps.length / outreach.length) * 100) : 0,
       detail: outreach.length ? `${gaps.length} of ${outreach.length} outreach` : "No outreach yet",
