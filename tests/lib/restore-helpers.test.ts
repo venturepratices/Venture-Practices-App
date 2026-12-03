@@ -117,7 +117,7 @@ describe("older snapshots (v1/v2) without the v3 tables", () => {
   });
 
   it("restore script wipes each v3 table only when the snapshot has it", () => {
-    const script = readFileSync(join(__dirname, "../../scripts/restore-from-backup.ts"), "utf8");
+    const script = readFileSync(join(__dirname, "../../src/lib/restore-snapshot.ts"), "utf8");
     for (const { key, model } of V3_SNAPSHOT_TABLES) {
       expect(script, key).toContain(`if (has("${key}")) await tx.${model}.deleteMany();`);
       expect(script, key).not.toMatch(new RegExp(String.raw`^\s*await tx\.${model}\.deleteMany\(\);`, "m"));
@@ -126,7 +126,7 @@ describe("older snapshots (v1/v2) without the v3 tables", () => {
 });
 
 describe("Sales tables in the restore script", () => {
-  const script = readFileSync(join(__dirname, "../../scripts/restore-from-backup.ts"), "utf8");
+  const script = readFileSync(join(__dirname, "../../src/lib/restore-snapshot.ts"), "utf8");
   // [snapshot key, Prisma delegate], in the order they must be inserted.
   const SALES = [
     ["salesPipelines", "salesPipeline"],
@@ -171,7 +171,7 @@ describe("Sales tables in the restore script", () => {
 });
 
 describe("Sales history log in the restore script", () => {
-  const script = readFileSync(join(__dirname, "../../scripts/restore-from-backup.ts"), "utf8");
+  const script = readFileSync(join(__dirname, "../../src/lib/restore-snapshot.ts"), "utf8");
 
   it("never wipes the locked history log", () => {
     expect(script).not.toMatch(/salesAuditLog.deleteMany/);
@@ -189,7 +189,7 @@ describe("Sales history log in the restore script", () => {
 });
 
 describe("Bot keys in the restore script", () => {
-  const script = readFileSync(join(__dirname, "../../scripts/restore-from-backup.ts"), "utf8");
+  const script = readFileSync(join(__dirname, "../../src/lib/restore-snapshot.ts"), "utf8");
   const at = (needle: string) => {
     const i = script.indexOf(needle);
     expect(i, needle).toBeGreaterThan(-1);
@@ -231,7 +231,7 @@ describe("Bot keys in the restore script", () => {
 });
 
 describe("Sales settings in the restore script", () => {
-  const script = readFileSync(join(__dirname, "../../scripts/restore-from-backup.ts"), "utf8");
+  const script = readFileSync(join(__dirname, "../../src/lib/restore-snapshot.ts"), "utf8");
 
   it("wipes, refills and counts the settings row", () => {
     expect(BACKUP_MODEL_KEYS).toContain("salesSettings");
