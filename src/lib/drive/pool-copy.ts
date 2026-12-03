@@ -50,10 +50,26 @@ export function poolStoredName(item: Pick<BlobItem, "pathname" | "etag">, dataKe
   return dataKey ? `${base}.${dataKeyId(dataKey)}.enc` : base;
 }
 
-/** A pool file is never overwritten in place: if the chosen name holds a file for another etag (a prefix clash, or a blob that changed), use a name made from the full etag. */
-function resolveName(item: BlobItem, chosen: string, pool: Pool): string {
-  const existing = pool.files.get(`${item.store}/${chosen}`);
-  return existing && existing.appProperties.etag !== etagProperty(item.etag) ? `${chosen}.e${sha256Hex(item.etag).slice(0, 16)}` : chosen;
+/** How many pool names one blob may try before it is skipped (the chosen one, then the `.e<hex>` ones). */
+const NAME_TRIES = 4;
+
+/**
+ * Where a blob goes in the pool. A pool file is never overwritten in place, because an
+ * older run may reference it: a name that holds a file for another etag (a prefix clash,
+ * a blob that changed), or one that fails the currency check (damaged, short, or not
+ * locked the way this run is), is passed over for the next name. The first next name is
+ * made from the full etag (`<chosen>.e<16 hex of sha256(etag)>`), later ones from the
+ * etag and a counter, in the same `.e<16 hex>` shape. Returns the current file to reuse,
+ * a free name to copy to, or null when every name is taken.
+ */
+function placeInPool(item: BlobItem, chosen: string, pool: Pool, keyed: boolean): { name: string; found?: DriveEntry } | null {
+  for (let n = 1; n <= NAME_TRIES; n++) {
+    const name = n === 1 ? chosen : `${chosen}.e${sha256Hex(n === 2 ? item.etag : `${item.etag}#${n}`).slice(0, 16)}`;
+    const found = pool.files.get(`${item.store}/${name}`);
+    if (!found) return { name };
+    if (isCurrent(found, item, keyed)) return { name, found };
+  }
+  return null;
 }
 
 /** Present: same size, same etag (or its hash), a plaintext hash on record, and locked exactly when this run is. */
@@ -166,10 +182,10 @@ export async function copyBlobFiles(ctx: PoolCtx, blobs: BlobSource, timing: Tim
       skipped.push({ pathname: item.pathname, reason: `larger than the ${MAX_BLOB_BYTES / MB} MB limit (${Math.ceil(item.size / MB)} MB), not copied` });
       continue;
     }
-    const name = resolveName(item, chosen, pool);
-    const found = pool.files.get(`${item.store}/${name}`);
-    if (found && isCurrent(found, item, keyed)) entries.push(indexEntry(item, name, found.id, found.appProperties));
-    else missing.push({ item, name });
+    const place = placeInPool(item, chosen, pool, keyed);
+    if (!place) skipped.push({ pathname: item.pathname, reason: "every pool name it could use holds another or a damaged copy, which is never overwritten" });
+    else if (place.found) entries.push(indexEntry(item, place.name, place.found.id, place.found.appProperties));
+    else missing.push({ item, name: place.name });
   }
 
   // Smallest first: a file too big to finish in time then comes last and cannot starve the rest.

@@ -38,6 +38,7 @@ import {
 } from "@/lib/drive/crypto";
 import { OMITTED_TABLES, gunzipJson, gzipJson, parseManifest, poolFileName, sha256Hex } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
+import { verifyRun } from "@/lib/drive/restore";
 import type { BlobIndexEntry, DriveStore, EncryptionInfo, Manifest } from "@/lib/drive/types";
 
 import { FakeBlobSource, defaultTables, fakeSnapshot, recordUploads, rows } from "./backup-fixtures";
@@ -542,6 +543,80 @@ describe("runBackupTick: resuming and failing", () => {
     expect(JSON.parse(read(store, `daily/${RUN2}/pool-refs.json`).toString("utf8"))).toEqual([`main/${newName}`]);
   });
 
+  it("never overwrites a same-name, same-etag pool file that fails the currency check: the new run uses a new name", async () => {
+    const blobs = new FakeBlobSource();
+    const item = blobs.add("sales-files/a.pdf", "the real bytes", { etag: '"abcdef12-first"' });
+    const { store, deps, clock } = setup({ blobs });
+    await runBackupTick(deps);
+    // Damage the pool file in place, keeping its properties (same name, same etag): it is now short.
+    const folder = await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main");
+    const [before] = await poolEntries(store, "main");
+    await store.upload(folder, before.name, Buffer.from("short"), { appProperties: before.appProperties });
+    const damaged = (await poolEntries(store, "main")).find((e) => e.name === before.name)!;
+
+    clock.now = DAY2;
+    const second = await runBackupTick(deps);
+
+    expect(second.status).toBe("complete");
+    const newName = `${poolFileName(item)}.e${sha256Hex(item.etag).slice(0, 16)}`;
+    const after = await poolEntries(store, "main");
+    expect(after.map((e) => e.name).sort()).toEqual([before.name, newName].sort());
+    // The old file is exactly as it was, and the older run's reference still resolves to it.
+    const old = after.find((e) => e.name === before.name)!;
+    expect(old.id).toBe(damaged.id);
+    expect(read(store, `blobs/main/${before.name}`).toString("utf8")).toBe("short");
+    const day1 = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN1}/blobs-index.json.gz`));
+    expect(day1[0]).toMatchObject({ driveFileName: before.name, driveFileId: old.id });
+    // The new run references the fresh copy, which restores correctly.
+    const day2 = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN2}/blobs-index.json.gz`));
+    expect(day2[0]).toMatchObject({ driveFileName: newName, sha256: sha256Hex("the real bytes") });
+    expect(read(store, `blobs/main/${newName}`).toString("utf8")).toBe("the real bytes");
+    expect(JSON.parse(read(store, `daily/${RUN2}/pool-refs.json`).toString("utf8"))).toEqual([`main/${newName}`]);
+    const report = await verifyRun(store, RUN2, { masterKey: null, sampleBlobs: 10 });
+    expect(report.problems).toEqual([]);
+  });
+
+  it("moves on to a further name when the disambiguated one is also a damaged copy, and overwrites neither", async () => {
+    const blobs = new FakeBlobSource();
+    const item = blobs.add("sales-files/a.pdf", "the real bytes", { etag: '"abcdef12-first"' });
+    const { store, deps } = setup({ blobs });
+    const folder = await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main");
+    const props = { sha256: sha256Hex("the real bytes"), etag: item.etag };
+    const first = poolFileName(item);
+    const second = `${first}.e${sha256Hex(item.etag).slice(0, 16)}`;
+    await store.upload(folder, first, Buffer.from("bad one"), { appProperties: props });
+    await store.upload(folder, second, Buffer.from("bad two"), { appProperties: props });
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    expect(read(store, `blobs/main/${first}`).toString("utf8")).toBe("bad one");
+    expect(read(store, `blobs/main/${second}`).toString("utf8")).toBe("bad two");
+    const [entry] = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN1}/blobs-index.json.gz`));
+    expect([first, second]).not.toContain(entry.driveFileName);
+    expect(entry.driveFileName).toMatch(/\.e[0-9a-f]{16}$/);
+    expect(read(store, `blobs/main/${entry.driveFileName}`).toString("utf8")).toBe("the real bytes");
+  });
+
+  it("skips the file (partial run) rather than overwrite when every name it may use holds a damaged copy", async () => {
+    const blobs = new FakeBlobSource();
+    const item = blobs.add("sales-files/a.pdf", "the real bytes", { etag: '"abcdef12-first"' });
+    const { store, deps } = setup({ blobs });
+    const folder = await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main");
+    const props = { sha256: sha256Hex("the real bytes"), etag: item.etag };
+    const first = poolFileName(item);
+    const names = [first, `${first}.e${sha256Hex(item.etag).slice(0, 16)}`, ...[3, 4].map((n) => `${first}.e${sha256Hex(`${item.etag}#${n}`).slice(0, 16)}`)];
+    for (const name of names) await store.upload(folder, name, Buffer.from(`bad ${name}`), { appProperties: props });
+    const before = store.files().map((f) => `${f.path}:${f.md5}`);
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("partial");
+    expect(result.skipped).toEqual([{ pathname: "sales-files/a.pdf", reason: expect.stringMatching(/never overwritten/) }]);
+    for (const line of before) expect(store.files().map((f) => `${f.path}:${f.md5}`)).toContain(line);
+    expect(blobs.opened.get("sales-files/a.pdf")).toBeUndefined();
+  });
+
   it("does not touch a file it did not write, even one sitting at the name a blob would get", async () => {
     const blobs = new FakeBlobSource();
     const item = blobs.add("sales-files/a.pdf", "our bytes");
@@ -902,13 +977,20 @@ describe("runBackupTick: pool names and the vault key", () => {
       appProperties: { sha256: file.appProperties.sha256, etag: file.appProperties.etag },
     });
 
+    const damaged = (await poolEntries(store, "main"))[0];
+
     clock.now = DAY2;
     await runBackupTick(deps);
 
     expect(blobs.opened.get("sales-files/a.pdf")).toBe(2);
-    const [after] = await poolEntries(store, "main");
-    expect(after.appProperties.nonce).toBeTruthy();
-    expect(after.appProperties.tag).toBeTruthy();
+    // The damaged file stays as it was (an older run may use it); the fresh copy gets its own name.
+    const after = await poolEntries(store, "main");
+    expect(after).toHaveLength(2);
+    expect(after.find((e) => e.name === file.name)).toEqual(damaged);
+    const fresh = after.find((e) => e.name !== file.name)!;
+    expect(fresh.name.startsWith(`${file.name}.e`)).toBe(true);
+    expect(fresh.appProperties.nonce).toBeTruthy();
+    expect(fresh.appProperties.tag).toBeTruthy();
   });
 
   it.each([
