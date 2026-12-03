@@ -68,8 +68,10 @@ export function isBackupRef(value: unknown): value is string {
 /**
  * Cleans problem sentences for the page. Each sentence names a file and may quote Drive's own
  * error, which can hold a URL, an upload address, a token or a key. So: a sentence that mentions
- * a private key is dropped; URLs are cut out; any run of 24 or more base64, hex or url-safe
- * characters becomes "[removed]"; a sentence is cut at 200 characters and the list at 20 entries.
+ * a private key is dropped; a problem about a pooled file becomes a fixed sentence (it names the
+ * file's pathname); a parenthesised tail is cut off (it is a thrown error's text); URLs are cut
+ * out; any run of 24 or more base64, hex or url-safe characters becomes "[removed]"; a sentence is
+ * cut at 200 characters and the list at 20 entries.
  */
 export function redactProblems(problems: string[]): string[] {
   const kept: string[] = [];
@@ -82,8 +84,40 @@ export function redactProblems(problems: string[]): string[] {
   return [...kept.slice(0, MAX_PROBLEMS - 1), MESSAGES.moreProblems(kept.length - (MAX_PROBLEMS - 1))];
 }
 
+/**
+ * A problem about a pooled file starts with its label, "blobs/<store>/<pool file name> (<pathname>)",
+ * and both the pool file name and the parentheses hold the file's original pathname (a client's
+ * file name, which can have dots, spaces and brackets the 24 character rule would never catch). So
+ * such a problem is not cleaned, it is replaced: the label and everything else in it are dropped
+ * and one fixed sentence says what kind of problem it was. The kind is read from the earliest
+ * known phrase in the text (the real one follows the label; Drive's error text comes later).
+ */
+const POOL_LABEL = /\bblobs\/(?:main|assets)\//i;
+const POOL_PROBLEMS: [RegExp, string][] = [
+  [/is missing from the pool folder/i, "A stored file is missing from the pool folder."],
+  [/is \d+ bytes but the blob index says/i, "A stored file has the wrong size: it was cut short or changed."],
+  [/does not match its checksum/i, "A stored file does not match its checksum: it was damaged or changed."],
+  [/failed its authentication check/i, "A stored file failed its authentication check."],
+  [/has no encryption details/i, "A stored file has no encryption details, so it cannot be opened."],
+  [/could not be read to the end/i, "A stored file could not be read to the end."],
+  [/could not be read/i, "A stored file could not be read."],
+];
+const POOL_PROBLEM_UNKNOWN = "A stored file failed its check.";
+
+function poolProblem(problem: string): string {
+  let best: { at: number; sentence: string } | null = null;
+  for (const [pattern, sentence] of POOL_PROBLEMS) {
+    const at = problem.search(pattern);
+    if (at >= 0 && (best === null || at < best.at)) best = { at, sentence };
+  }
+  return best ? best.sentence : POOL_PROBLEM_UNKNOWN;
+}
+
 function scrub(problem: string): string {
+  if (POOL_LABEL.test(problem)) return poolProblem(problem);
   const text = problem
+    // From the first "(" to the end: that tail holds a thrown error's own text (it can name the account or quote Drive).
+    .replace(/\s*\([\s\S]*$/, "")
     .replace(/[a-z][a-z0-9+.-]*:\/\/\S*/gi, "")
     .replace(/\bwww\.\S*/gi, "")
     .replace(/\S*upload_id\S*/gi, "")

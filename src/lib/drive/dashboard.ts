@@ -125,6 +125,7 @@ async function load(primary: DriveStore, mirrorStore: DriveStore | null | "bad",
     key: keyState,
     newest: newest ? { runId: newest.runId, locked: newest.manifest !== null && newest.manifest.encryption !== "none" } : null,
     mirror: mirror.fact,
+    newestOnMirror: newest !== undefined && mirror.complete.has(key(newest)),
     mirrorBehindDays:
       newest && mirror.fact.kind === "ok" && mirror.fact.latestCompleteRunId !== null
         ? Math.round((runIdToDate(newest.runId).getTime() - runIdToDate(mirror.fact.latestCompleteRunId).getTime()) / MS_PER_DAY)

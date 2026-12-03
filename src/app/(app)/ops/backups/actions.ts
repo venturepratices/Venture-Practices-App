@@ -3,6 +3,7 @@
 import { after } from "next/server";
 
 import { MESSAGES, driveSetup, scratchRestore, verifyBackup } from "@/lib/drive/backup-admin";
+import { chainTarget, requestNextLink, wantsNextLink } from "@/lib/drive/chain";
 import { requireAdmin } from "@/lib/permissions";
 
 /**
@@ -15,7 +16,12 @@ import { requireAdmin } from "@/lib/permissions";
  * so does the work scheduled through after(). A practice restore has to finish inside that.
  */
 
-/** Starts one backup step in the background (the same step the cron runs) and answers at once. */
+/**
+ * Starts the backup in the background and answers at once. The first step runs inside after()
+ * itself (so progress is guaranteed), then, when the backup is not finished, it asks the cron route
+ * for the next link exactly as the cron route does for itself (src/lib/drive/chain.ts). Without
+ * NEXT_PUBLIC_APP_URL and CRON_SECRET it does only the first step and the 03:30 and 09:30 crons carry on.
+ */
 export async function runBackupNowAction(): Promise<{ ok: boolean; message: string }> {
   await requireAdmin();
   const setup = driveSetup();
@@ -26,7 +32,10 @@ export async function runBackupNowAction(): Promise<{ ok: boolean; message: stri
       // Loaded here, not at the top: it pulls in the database code, which the check path must never load.
       const { advanceBackup } = await import("@/lib/drive/advance");
       // The tick lease inside advanceBackup stops two of these (or one and the cron) from overlapping.
-      await advanceBackup({ chain: 0, verify: false });
+      const result = await advanceBackup({ chain: 0, verify: false });
+      if ("skipped" in result || !wantsNextLink(result, 0)) return;
+      const target = chainTarget();
+      if (target) await requestNextLink({ ...target, chain: 1, runId: result.runId, tidy: result.tidyDeferred });
     } catch (error) {
       // advanceBackup has already alerted the admins. Only the kind of error is logged, never its text.
       console.warn(`The backup started from the Backups page failed (${error instanceof Error ? error.name : "unknown error"})`);

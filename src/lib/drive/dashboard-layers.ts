@@ -39,6 +39,8 @@ export type LayerFacts = {
   /** The newest complete daily run: its id, its age, whether it is locked. Null when there is none. */
   newest: { runId: string; locked: boolean } | null;
   mirror: MirrorFact;
+  /** The newest complete daily run is also complete in the second vault. */
+  newestOnMirror: boolean;
   /** Days the second copy trails the main one (rounded), or null when not known. */
   mirrorBehindDays: number | null;
   /** The store's right to trash: false means add-only. Null when Drive could not be asked. */
@@ -97,10 +99,13 @@ function secondCopyLayer(f: LayerFacts): BackupLayer {
   if (m.kind === "unreadable") return layer("secondCopy", "unknown", "The second copy could not be read just now. Try again in a minute.");
   if (!f.newest) return layer("secondCopy", "off", "There is no finished backup to copy yet.");
   if (m.latestCompleteRunId === null) return layer("secondCopy", "off", "The second copy has no complete backup yet.");
+  // Only say the newest backup is in the second account when it is. A day behind is normal between
+  // the main backup finishing and the second copy catching up, and counts as in place (as in health.ts).
+  if (f.newestOnMirror) return layer("secondCopy", "on", "The newest backup is also in the second Google account.");
   if (f.mirrorBehindDays !== null && f.mirrorBehindDays >= MIRROR_BEHIND_DAYS) {
     return layer("secondCopy", "off", `The second copy is ${dayWord(f.mirrorBehindDays)} behind: it has ${m.latestCompleteRunId}, but the main copy has ${f.newest.runId}.`);
   }
-  return layer("secondCopy", "on", "The newest backup also has a copy in the second Google account.");
+  return layer("secondCopy", "on", `The second copy has ${m.latestCompleteRunId}, at most a day behind the newest backup.`);
 }
 
 function addOnlyLayer(f: LayerFacts): BackupLayer {

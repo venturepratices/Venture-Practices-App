@@ -1,6 +1,7 @@
-import { NextResponse, after } from "next/server";
+import { NextResponse } from "next/server";
 
-import { advanceBackup, type AdvanceResult } from "@/lib/drive/advance";
+import { advanceBackup } from "@/lib/drive/advance";
+import { MAX_CHAIN, scheduleNextLink, wantsNextLink } from "@/lib/drive/chain";
 import { isRunId } from "@/lib/drive/format";
 import { checkBearer } from "@/lib/secret-compare";
 
@@ -10,12 +11,8 @@ export const dynamic = "force-dynamic";
 // Hobby caps functions at 60 seconds; a slice of the backup spends at most about 40 of them.
 export const maxDuration = 60;
 
-const PATH = "/api/cron/backup-to-drive";
-/** The last link of a chain (a fresh start is link 0). Past it, the 09:30 cron picks the backup up. */
-const MAX_CHAIN = 20;
 /** The read-back check runs in this UTC hour (the 09:30 cron). */
 const VERIFY_HOUR_UTC = 9;
-const NEXT_LINK_WAIT_MS = 5_000;
 
 /**
  * Daily backup of the database and the uploaded files into Google Drive, triggered by the two
@@ -60,7 +57,15 @@ export async function GET(request: Request) {
       return NextResponse.json({ ok: true, skipped: result.skipped });
     }
 
-    if (needsAnotherLink(result) && chain < MAX_CHAIN) scheduleNextLink(request, chain + 1, result.runId, result.tidyDeferred);
+    if (wantsNextLink(result, chain)) {
+      scheduleNextLink({
+        origin: new URL(request.url).origin,
+        secret: process.env.CRON_SECRET ?? "",
+        chain: chain + 1,
+        runId: result.runId,
+        tidy: result.tidyDeferred,
+      });
+    }
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
     // advanceBackup has already alerted the admins. Only the kind of error is logged, never its text.
@@ -81,27 +86,4 @@ function parseChain(raw: string | null): number | null {
 function parseTidy(raw: string | null): boolean | null {
   if (raw === null) return false;
   return raw === "1" ? true : null;
-}
-
-/** The backup is unfinished, or the second vault is still being filled, or the tidy-up was put off for lack of time. */
-function needsAnotherLink(result: AdvanceResult): boolean {
-  return result.status === "in-progress" || result.mirror?.status === "in-progress" || result.tidyDeferred;
-}
-
-/**
- * After this answer is sent, asks the same route to do the next slice. The 5 second abort only
- * stops WAITING: the called function is not cancelled and keeps running to its own end, which is
- * why its answer is not needed. If the call never arrives, nothing is lost: the 09:30 cron
- * carries on from the Drive folders. Errors are swallowed and the secret is never logged.
- */
-function scheduleNextLink(request: Request, nextChain: number, runId: string, tidy: boolean): void {
-  const url = `${new URL(request.url).origin}${PATH}?chain=${nextChain}&run=${runId}${tidy ? "&tidy=1" : ""}`;
-  const secret = process.env.CRON_SECRET ?? "";
-  after(async () => {
-    try {
-      await fetch(url, { headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(NEXT_LINK_WAIT_MS) });
-    } catch {
-      // Timed out waiting (expected) or could not connect. Nothing to do either way.
-    }
-  });
 }

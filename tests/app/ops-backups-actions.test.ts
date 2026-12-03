@@ -100,6 +100,8 @@ const ENV_NAMES = [
   "BACKUP_ENCRYPTION_KEY",
   "BACKUP_SCRATCH_DATABASE_URL",
   "DATABASE_URL",
+  "NEXT_PUBLIC_APP_URL",
+  "CRON_SECRET",
 ];
 const saved: Record<string, string | undefined> = {};
 
@@ -262,6 +264,92 @@ describe("runBackupNowAction", () => {
   });
 });
 
+describe("runBackupNowAction keeps a long backup going", () => {
+  const CRON = "test-cron-secret-value-12345";
+  const ORIGIN = "https://app.example.com";
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fullEnv();
+    setEnv({ NEXT_PUBLIC_APP_URL: ORIGIN, CRON_SECRET: CRON });
+    fetchMock.mockReset().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Presses the button and runs what it handed to after(), with this answer from the first backup slice. */
+  async function press(answer: unknown): Promise<unknown> {
+    m.advanceBackup.mockResolvedValue(answer);
+    await actions.runBackupNowAction();
+    expect(m.after).toHaveBeenCalledTimes(1);
+    return await (m.after.mock.calls[0][0] as () => Promise<void>)();
+  }
+
+  const unfinished = { runId: "2026-12-03", status: "in-progress", uploaded: 3, remaining: 40, tidyDeferred: false, mirror: null };
+
+  it("runs the first slice itself, then calls the cron route for the next link with the bearer secret", async () => {
+    await press(unfinished);
+    expect(m.advanceBackup).toHaveBeenCalledWith({ chain: 0, verify: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${ORIGIN}/api/cron/backup-to-drive?chain=1&run=2026-12-03`);
+    expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${CRON}`);
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("asks for a tidy-up link when the slice put the tidy-up off", async () => {
+    await press({ ...unfinished, status: "complete", remaining: 0, tidyDeferred: true });
+    expect(fetchMock.mock.calls[0][0]).toBe(`${ORIGIN}/api/cron/backup-to-drive?chain=1&run=2026-12-03&tidy=1`);
+  });
+
+  it("asks for another link while the second vault is still being filled", async () => {
+    await press({ ...unfinished, status: "complete", remaining: 0, mirror: { status: "in-progress", copied: 2, remaining: 9 } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call anything when the backup is finished", async () => {
+    await press({ ...unfinished, status: "complete", remaining: 0 });
+    await Promise.resolve();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not call anything when another backup holds the lease or Drive is not set up", async () => {
+    await press({ skipped: "tick-in-progress" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does nothing more, quietly, when NEXT_PUBLIC_APP_URL is missing (the cron carries on)", async () => {
+    setEnv({ NEXT_PUBLIC_APP_URL: undefined });
+    await expect(press(unfinished)).resolves.toBeUndefined();
+    expect(m.advanceBackup).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does nothing more, quietly, when CRON_SECRET is missing", async () => {
+    setEnv({ CRON_SECRET: undefined });
+    await expect(press(unfinished)).resolves.toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("never throws out of after(), and never logs or returns the secret, when the call or the backup fails", async () => {
+    fetchMock.mockRejectedValue(new Error(`connect failed with ${CRON}`));
+    await expect(press(unfinished)).resolves.toBeUndefined();
+
+    m.after.mockClear();
+    m.advanceBackup.mockRejectedValue(new Error(`failed with ${CRON} and ${MASTER_B64}`));
+    await actions.runBackupNowAction();
+    await expect((m.after.mock.calls[0][0] as () => Promise<void>)()).resolves.toBeUndefined();
+
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).not.toContain(CRON);
+    expect(logged).not.toContain(MASTER_B64);
+    expect(JSON.stringify(await actions.runBackupNowAction())).not.toContain(CRON);
+  });
+});
+
 describe("verifyBackupAction", () => {
   it("reports an intact run as ok and checked with the key", async () => {
     fullEnv();
@@ -347,6 +435,25 @@ describe("verifyBackupAction", () => {
     expect(JSON.stringify(result)).not.toContain("googleapis");
   });
 
+  it.each([["a/b.pdf"], ["clients/acme/logo.png"], ["My Logo (1).png"], ["(SECRET) report v2.pdf"], ["x y/z.doc"]])(
+    "does not show the pathname %j of a damaged pool file",
+    async (pathname) => {
+      fullEnv();
+      const blobbed = await buildRun({ runId: "2026-12-04", masterKey: MASTER, blobs: [{ store: "main", pathname, bytes: Buffer.from("file contents here") }] });
+      m.createGoogleDriveStore.mockImplementation(() => blobbed.store);
+      const poolName = blobbed.blobEntries[0].driveFileName;
+      await changeFile(blobbed.store, `blobs/main/${poolName}`, (bytes) => flipByte(bytes, 2));
+
+      const result = clean(await actions.verifyBackupAction("2026-12-04"));
+      expect(result.ok).toBe(false);
+      expect(result.problems.some((problem) => problem.startsWith("A stored file"))).toBe(true);
+      const text = JSON.stringify(result);
+      for (const part of [pathname, pathname.replaceAll("/", "__"), poolName, "blobs/", "b.pdf", "logo", "SECRET", "report", "acme"]) {
+        if (pathname.includes(part) || poolName.includes(part)) expect(text).not.toContain(part);
+      }
+    }
+  );
+
   it("strips URLs, tokens and keys from a problem sentence that quotes Drive's own error", async () => {
     fullEnv();
     // The first download is the manifest; the second is a table part, which verifyRun turns into a problem sentence.
@@ -403,6 +510,11 @@ describe("scratchRestoreAction refuses", () => {
     await refused();
   });
 
+  it("when it is the live database with the host written in capital letters", async () => {
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: "postgresql://live_user:LIVEPASSWORD456@EP-LIVE-XYZ.US-EAST-2.AWS.NEON.TECH/livedb" });
+    await refused();
+  });
+
   it("when the live database address is not set, so nothing can be told apart", async () => {
     fullEnv({ DATABASE_URL: undefined });
     expect((await refused()).message).toContain("DATABASE_URL is not set");
@@ -433,6 +545,14 @@ describe("scratchRestoreAction restores", () => {
     expect(Object.keys(snapshot.counts).sort()).toEqual(["clients", "teamMembers"]);
     expect(prisma.$disconnect).toHaveBeenCalledTimes(1);
     expect(m.prismaTouched).not.toHaveBeenCalled();
+  });
+
+  it("accepts the live host under a different database name (a separate database on the same server)", async () => {
+    const sameHostOtherDatabase = "postgresql://scratch_user:SCRATCHPASSWORD123@ep-live-xyz.us-east-2.aws.neon.tech/scratchdb";
+    fullEnv({ BACKUP_SCRATCH_DATABASE_URL: sameHostOtherDatabase });
+    const result = clean(await actions.scratchRestoreAction("2026-12-03"));
+    expect(result.ok).toBe(true);
+    expect(m.createScratchClient).toHaveBeenCalledWith(sameHostOtherDatabase);
   });
 
   it("returns the tables that did not come back with the right number of rows", async () => {
@@ -550,6 +670,29 @@ describe("redactProblems", () => {
     expect(out[0]).toBe("problem number 0");
     expect(out[18]).toBe("problem number 18");
     expect(out[19]).toContain("6 more");
+  });
+
+  it("replaces a problem about a pooled file with a fixed sentence, whatever the pathname looks like", () => {
+    const cases: [string, string][] = [
+      ["blobs/main/clients__acme__logo.png__abc12345 (clients/acme/logo.png) is 12 bytes but the blob index says 20: it was cut short or changed", "A stored file has the wrong size: it was cut short or changed."],
+      ["blobs/assets/My Logo (1).png__abc12345 (My Logo (1).png) does not match its checksum in the blob index: it was damaged or changed", "A stored file does not match its checksum: it was damaged or changed."],
+      ["blobs/main/a__b.pdf__tag00001 (a/b.pdf) is missing from the pool folder", "A stored file is missing from the pool folder."],
+      ["blobs/main/a__b.pdf__tag00001 (a/b.pdf) could not be read to the end", "A stored file could not be read to the end."],
+      ["blobs/main/a__b.pdf__tag00001 (a/b.pdf) could not be read (socket hang up)", "A stored file could not be read."],
+      ["blobs/main/a__b.pdf__tag00001 (a/b.pdf) A backup file failed its authentication check: it was changed, damaged or swapped for another file, or it was locked with a different key.", "A stored file failed its authentication check."],
+      ["blobs/main/a__b.pdf__tag00001 (a/b.pdf) has no encryption details in the blob index, so it cannot be opened", "A stored file has no encryption details, so it cannot be opened."],
+      ["blobs/main/a__b.pdf__tag00001 (a/b.pdf) something nobody has seen before", "A stored file failed its check."],
+    ];
+    for (const [input, expected] of cases) expect(redactProblems([input])).toEqual([expected]);
+  });
+
+  it("drops everything from the first parenthesis on, because it can carry raw error text", () => {
+    const out = redactProblems([
+      "The tables folder could not be listed (socket hang up talking to vp-backup@proj.iam.gserviceaccount.com)",
+      "teamMembers-0001.json.gz could not be read (a short Drive message (nested) with the account name)",
+      "teamMembers-0002.json.gz could not be read (never closed, then more text",
+    ]);
+    expect(out).toEqual(["The tables folder could not be listed", "teamMembers-0001.json.gz could not be read", "teamMembers-0002.json.gz could not be read"]);
   });
 
   it("drops a problem that is nothing but a URL", () => {

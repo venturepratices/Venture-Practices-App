@@ -394,6 +394,40 @@ describe("loadBackupDashboard protection layers", () => {
     expect(data.health.reasons.join(" ")).toContain("second copy");
   });
 
+  it("second copy: on, saying the newest backup is in the second account, only when it really is", async () => {
+    const store = new MemoryDriveStore();
+    const mirror = new MemoryDriveStore();
+    await addDailies(store, 3);
+    await addDailies(mirror, 3);
+    const data = await loadData(store, { mirror, env: { GOOGLE_DRIVE_MIRROR_FOLDER_ID: "folder-mirror-456" } });
+    expect(layer(data, "secondCopy")).toMatchObject({ state: "on", detail: "The newest backup is also in the second Google account." });
+  });
+
+  it("second copy: on but truthful when the second vault is one day behind, never claiming it has the newest", async () => {
+    const store = new MemoryDriveStore();
+    const mirror = new MemoryDriveStore();
+    await addDailies(store, 3); // dayId(0), dayId(1), dayId(2)
+    await addDailies(mirror, 2, { first: 1 }); // dayId(1), dayId(2): yesterday's run is the newest it has
+    const data = await loadData(store, { mirror, env: { GOOGLE_DRIVE_MIRROR_FOLDER_ID: "folder-mirror-456" } });
+    const second = layer(data, "secondCopy");
+    expect(second.state).toBe("on");
+    expect(second.detail).toBe(`The second copy has ${dayId(1)}, at most a day behind the newest backup.`);
+    expect(second.detail).not.toContain("newest backup is also");
+    expect(data.rows[0].onSecondCopy).toBe(false);
+    expect(data.rows[1].onSecondCopy).toBe(true);
+    expect(data.health.reasons.join(" ")).not.toContain("second copy");
+  });
+
+  it("second copy: off at two days behind", async () => {
+    const store = new MemoryDriveStore();
+    const mirror = new MemoryDriveStore();
+    await addDailies(store, 4);
+    await addDailies(mirror, 2, { first: 2 });
+    const data = await loadData(store, { mirror, env: { GOOGLE_DRIVE_MIRROR_FOLDER_ID: "folder-mirror-456" } });
+    expect(layer(data, "secondCopy").state).toBe("off");
+    expect(layer(data, "secondCopy").detail).toContain("2 days behind");
+  });
+
   it("second copy: off when the second vault is empty", async () => {
     const store = new MemoryDriveStore();
     await addDailies(store, 1);
@@ -440,6 +474,19 @@ describe("loadBackupDashboard protection layers", () => {
 
     await putFile(store, `daily/${dayId(0)}/verified.json`, verifiedJson("2026-12-02T09:30:00.000Z", { ok: false, problemCount: 3 }));
     expect(layer(await loadData(store), "checked").state).toBe("off");
+  });
+
+  it("checked: a record without keyChecked is not treated as opened with the key", async () => {
+    const store = new MemoryDriveStore();
+    await addDailies(store, 1);
+    const record = { verifiedAt: "2026-12-02T09:30:00.000Z", ok: true, checked: 9, problemCount: 0, files: [] }; // no keyChecked field
+    await putFile(store, `daily/${dayId(0)}/verified.json`, Buffer.from(JSON.stringify(record), "utf8"));
+    const checked = layer(await loadData(store), "checked");
+    expect(checked.state).toBe("on");
+    expect(checked.detail).toContain("Only sizes and checksums were checked");
+
+    await putFile(store, `daily/${dayId(0)}/verified.json`, verifiedJson("2026-12-02T09:30:00.000Z", { keyChecked: true }));
+    expect(layer(await loadData(store), "checked").detail).not.toContain("Only sizes and checksums");
   });
 
   it("checked: off when the last check is more than 8 days old", async () => {
@@ -490,6 +537,14 @@ describe("loadBackupDashboard practice database", () => {
     expect(await ready(env(live, live))).toBe(false);
     expect(await ready(env("postgresql://user:other@ep-live-abc-pooler.us-east-2.aws.neon.tech/neondb", live))).toBe(false);
     expect(await ready(env("postgresql://user:p@ep-scratch-xyz.us-east-2.aws.neon.tech/scratch", undefined))).toBe(false);
+  });
+
+  it("is not ready when the live database is written with its host in capital letters", async () => {
+    expect(await ready(env("postgresql://user:p@EP-LIVE-ABC.US-EAST-2.AWS.NEON.TECH/neondb", live))).toBe(false);
+  });
+
+  it("is ready for the live host under a different database name (a separate database on the same server)", async () => {
+    expect(await ready(env("postgresql://user:p@ep-live-abc.us-east-2.aws.neon.tech/scratch", live))).toBe(true);
   });
 });
 

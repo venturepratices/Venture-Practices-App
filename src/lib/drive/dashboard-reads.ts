@@ -80,7 +80,8 @@ export async function readCheck(store: DriveStore, folderId: string): Promise<Ch
       at: new Date(at).toISOString(),
       ok: typeof r.ok === "boolean" ? r.ok : null,
       checked: typeof r.checked === "number" && Number.isFinite(r.checked) ? r.checked : 0,
-      keyChecked: r.keyChecked !== false,
+      // Fail safe: a record that does not say the contents were opened with the key is not taken to have been.
+      keyChecked: r.keyChecked === true,
     };
   } catch {
     return null;

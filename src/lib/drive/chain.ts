@@ -1,0 +1,79 @@
+import { after } from "next/server";
+
+import type { AdvanceResult } from "./advance";
+
+/**
+ * The chained links of the Drive backup, shared by the cron route (src/app/api/cron/backup-to-drive)
+ * and the Backups page's "Back up now" action. One call does at most about 40 seconds of copying.
+ * When the backup is not finished, the caller asks the cron route to continue
+ * (?chain=<n+1>&run=<run id>, plus tidy=1 when only the tidy-up was put off), up to MAX_CHAIN times.
+ * The chain is only a speed-up: whatever it leaves undone, the 09:30 cron continues, because the
+ * state lives in the Drive folders. Nothing here logs or returns the secret, an error or a URL.
+ */
+
+export const CRON_PATH = "/api/cron/backup-to-drive";
+/** The last link of a chain (a fresh start is link 0). Past it, the 09:30 cron picks the backup up. */
+export const MAX_CHAIN = 20;
+const NEXT_LINK_WAIT_MS = 5_000;
+
+export type NextLink = {
+  /** Scheme and host of this app, no path. */
+  origin: string;
+  /** The CRON_SECRET, sent as the bearer. */
+  secret: string;
+  /** The number of the link to start. */
+  chain: number;
+  runId: string;
+  /** The link exists only to do the tidy-up a slow link put off. */
+  tidy: boolean;
+};
+
+/** The backup is unfinished, or the second vault is still being filled, or the tidy-up was put off for lack of time. */
+export function needsAnotherLink(result: AdvanceResult): boolean {
+  return result.status === "in-progress" || result.mirror?.status === "in-progress" || result.tidyDeferred;
+}
+
+/** True when `result`, the answer of link `chain`, calls for a next link and the chain has not reached its cap. */
+export function wantsNextLink(result: AdvanceResult, chain: number): boolean {
+  return needsAnotherLink(result) && chain < MAX_CHAIN;
+}
+
+/**
+ * Asks the cron route to do link `link.chain`. The 5 second abort only stops WAITING: the called
+ * function is not cancelled and keeps running to its own end, which is why its answer is not
+ * needed. If the call never arrives nothing is lost: the 09:30 cron carries on from the Drive
+ * folders. Errors are swallowed and the secret is never logged.
+ */
+export async function requestNextLink(link: NextLink): Promise<void> {
+  const url = `${link.origin}${CRON_PATH}?chain=${link.chain}&run=${link.runId}${link.tidy ? "&tidy=1" : ""}`;
+  try {
+    await fetch(url, { headers: { authorization: `Bearer ${link.secret}` }, signal: AbortSignal.timeout(NEXT_LINK_WAIT_MS) });
+  } catch {
+    // Timed out waiting (expected) or could not connect. Nothing to do either way.
+  }
+}
+
+/** After the current answer is sent, asks the cron route for the next link. */
+export function scheduleNextLink(link: NextLink): void {
+  after(() => requestNextLink(link));
+}
+
+type Env = Record<string, string | undefined>;
+
+/**
+ * Where an action (which has no incoming cron request to copy the origin from) sends the next link:
+ * the app's own address from NEXT_PUBLIC_APP_URL, never from the request's Host header (that would
+ * let a forged header decide where the secret goes), with CRON_SECRET. Null when either is missing
+ * or the address is not http or https: the caller then does nothing and the cron carries on.
+ */
+export function chainTarget(env: Env = process.env): { origin: string; secret: string } | null {
+  const secret = env.CRON_SECRET;
+  const address = env.NEXT_PUBLIC_APP_URL?.trim();
+  if (!secret || secret.trim() === "" || !address) return null;
+  try {
+    const url = new URL(address);
+    return url.protocol === "https:" || url.protocol === "http:" ? { origin: url.origin, secret } : null;
+  } catch {
+    return null;
+  }
+}
