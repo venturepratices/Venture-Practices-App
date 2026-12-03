@@ -107,7 +107,7 @@ describe("assertSafeTarget", () => {
 
 describe("parseArgs", () => {
   it("defaults to the latest run and no flags", () => {
-    expect(parseArgs([])).toEqual({ run: "latest", fromFolder: null, verifyOnly: false, dryRun: false, allowWipe: false, blobs: false, keyFile: null });
+    expect(parseArgs([])).toEqual({ run: "latest", fromFolder: null, verifyOnly: false, dryRun: false, allowWipe: false, allowFuture: false, blobs: false, keyFile: null });
   });
 
   it("reads every flag, with a space or an equals sign", () => {
@@ -117,10 +117,12 @@ describe("parseArgs", () => {
       verifyOnly: true,
       dryRun: false,
       allowWipe: false,
+      allowFuture: false,
       blobs: false,
       keyFile: "key.txt",
     });
     expect(parseArgs(["--dry-run", "--allow-wipe", "--blobs"])).toMatchObject({ dryRun: true, allowWipe: true, blobs: true, verifyOnly: false });
+    expect(parseArgs(["--allow-future"])).toMatchObject({ allowFuture: true });
   });
 
   it("rejects what it does not know, and flags that are missing their value", () => {
@@ -444,6 +446,56 @@ describe("restore command: refusals before anything is touched", () => {
     expect(await h.run(["--blobs"], { ...ENV, RESTORE_BLOB_READ_WRITE_TOKEN: "x" })).toBe(1);
     expect(h.text()).toContain("RESTORE_ASSETS_READ_WRITE_TOKEN");
     expect(h.createClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("restore command: choosing the backup", () => {
+  it("latest ignores a run dated in the future, and the night it used is printed", async () => {
+    const real = await buildRun({ runId: "2026-12-01" });
+    await buildRun({ store: real.store, masterKey: real.masterKey, runId: "2099-01-01" });
+    const h = harness(real);
+
+    expect(await h.run(["--verify-only"])).toBe(0);
+    expect(h.text()).toContain("Backup 2026-12-01 (daily)");
+    expect(h.text()).not.toContain("2099-01-01");
+  });
+
+  it("refuses a future-dated run named outright, before any database call, and --allow-future lets it through", async () => {
+    const f = await buildRun({ runId: "2099-01-01" });
+
+    for (const mode of ["--verify-only", "--dry-run"]) {
+      const refused = harness(f, stubDb({ after: MATCHING_COUNTS }));
+      expect(await refused.run(["--run", "2099-01-01", mode], ENV), mode).toBe(1);
+      expect(refused.text()).toContain("is dated in the future");
+      expect(refused.text()).toContain("--allow-future");
+      expect(refused.text()).not.toContain("The restore stopped");
+      expect(refused.createClient).not.toHaveBeenCalled();
+    }
+
+    const verify = harness(f);
+    expect(await verify.run(["--run", "2099-01-01", "--verify-only", "--allow-future"])).toBe(0);
+    expect(verify.text()).toContain("BACKUP VERIFIED");
+
+    const restore = harness(f, stubDb({ after: MATCHING_COUNTS }));
+    expect(await restore.run(["--run", "2099-01-01", "--dry-run", "--allow-future"], ENV)).toBe(0);
+    expect(restore.text()).toContain("SCRATCH RESTORE VERIFIED");
+  });
+
+  it("does not restore a night whose manifest names another day: latest passes over it, a named run is refused", async () => {
+    const real = await buildRun({ runId: "2026-12-01" });
+    const swapped = await buildRun({ store: real.store, masterKey: real.masterKey, runId: "2026-12-02" });
+    await rewriteManifest(swapped, (manifest) => {
+      manifest.runId = "2026-11-20";
+    });
+
+    const latest = harness(real);
+    expect(await latest.run(["--verify-only"])).toBe(0);
+    expect(latest.text()).toContain("Backup 2026-12-01 (daily)");
+
+    const named = harness(real);
+    expect(await named.run(["--run", "2026-12-02", "--verify-only"])).toBe(1);
+    expect(named.text()).toMatch(/never finished/);
+    expect(named.text()).not.toContain("BACKUP VERIFIED");
   });
 });
 

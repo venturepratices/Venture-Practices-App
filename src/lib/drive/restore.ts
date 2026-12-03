@@ -15,7 +15,7 @@ import {
   openVaultKey,
 } from "./crypto";
 import { BLOBS_FOLDER, TABLES_FOLDER, gunzipJson, isMonthId, isRunId, sha256Hex } from "./format";
-import { listRuns } from "./runs";
+import { isFutureRunId, listRuns } from "./runs";
 import type { BlobIndexEntry, DriveEntry, DriveStore, EncryptionInfo, Manifest, PartEntry, RunSummary } from "./types";
 
 // Relative imports on purpose: this file also runs under `tsx` from scripts/, which does not know the "@/" alias.
@@ -95,26 +95,54 @@ class FileProblem extends Error {
 // Finding a run
 // ---------------------------------------------------------------------------
 
+/** A run is dated in the future (see isFutureRunId) and the caller did not allow that. Fixed text: nothing from the manifest. */
+export class FutureRunError extends Error {
+  constructor(kind: "daily" | "monthly", ref: string) {
+    super(
+      `The ${kind} backup ${ref} is dated in the future, and a real backup never is: it may have been planted to pass as the newest one. ` +
+        "If this computer's clock is wrong and you are sure the backup is real, run again with --allow-future."
+    );
+    this.name = "FutureRunError";
+  }
+}
+
+export type ResolveRunOptions = {
+  /** Restore a run dated in the future when it is named outright. It never applies to "latest". */
+  allowFuture?: boolean;
+  /** The current time, for the future-date rule. A test seam. */
+  now?: Date;
+};
+
 /**
  * `latest` is the newest COMPLETE daily run (a folder with a valid manifest;
  * an unfinished one is skipped, and so is a monthly copy). A date like
  * 2026-12-03 is that daily run, a month like 2026-12 that monthly copy.
  *
- * The folder's name must agree with the manifest inside it (daily/<id> holds
- * the manifest of run <id>; monthly/<YYYY-MM> a run from that month), or this
- * throws BackupIntegrityError: a moved or swapped folder must never make
- * `latest` restore another day's data.
+ * "Complete" includes that the manifest names the run it sits in (listRuns): a
+ * folder holding another day's manifest counts as unfinished, so it can never
+ * make `latest` restore another day's data.
+ *
+ * A run dated in the future (isFutureRunId) is never `latest`, and naming one
+ * is refused with FutureRunError unless `allowFuture`: someone who can add
+ * files to the vault could plant a fake "newest" backup dated 2099 to hide the real ones.
  */
-export async function resolveRun(store: DriveStore, ref: "latest" | string): Promise<ResolvedRun> {
-  const runs = await listRuns(store, new Date());
+export async function resolveRun(store: DriveStore, ref: "latest" | string, opts: ResolveRunOptions = {}): Promise<ResolvedRun> {
+  const now = opts.now ?? new Date();
+  const runs = await listRuns(store, now);
   const complete = (run: RunSummary): run is ResolvedRun => run.complete && run.manifest !== null;
 
   if (ref === "latest") {
-    const newest = runs.find((run) => run.kind === "daily" && complete(run));
-    if (!newest || !complete(newest)) {
-      throw new Error("No complete daily backup was found in this vault. A run only counts once its manifest.json has been written.");
+    const dailies = runs.filter((run): run is ResolvedRun => run.kind === "daily" && complete(run));
+    const newest = dailies.find((run) => !isFutureRunId(run.runId, now));
+    if (!newest) {
+      const future = dailies.length;
+      throw new Error(
+        "No complete daily backup was found in this vault. A run only counts once its manifest.json has been written." +
+          (future > 0
+            ? ` (${future} dated in the future ${future === 1 ? "was" : "were"} ignored. If this computer's clock is wrong, name the backup with --run and add --allow-future.)`
+            : "")
+      );
     }
-    assertFolderMatchesManifest(newest);
     return newest;
   }
 
@@ -123,27 +151,22 @@ export async function resolveRun(store: DriveStore, ref: "latest" | string): Pro
 
   const run = runs.find((r) => r.kind === kind && r.runId === ref);
   if (!run) {
-    const available = runs.filter((r) => r.kind === kind && r.complete).slice(0, 10).map((r) => r.runId);
+    const available = runs
+      .filter((r) => r.kind === kind && r.complete && !isFutureRunId(r.runId, now))
+      .slice(0, 10)
+      .map((r) => r.runId);
     throw new Error(
       `There is no ${kind} backup named ${ref} in this vault. ` +
         (available.length > 0 ? `The newest ${kind} backups are: ${available.join(", ")}.` : `There are no complete ${kind} backups.`)
     );
   }
   if (!complete(run)) {
-    throw new Error(`The ${kind} backup ${ref} was never finished (it has no valid manifest.json), so it cannot be restored. Pick another one.`);
+    throw new Error(
+      `The ${kind} backup ${ref} was never finished (it has no manifest.json, or the one in it is damaged or names another backup), so it cannot be restored. Pick another one.`
+    );
   }
-  assertFolderMatchesManifest(run);
+  if (!opts.allowFuture && isFutureRunId(run.runId, now)) throw new FutureRunError(kind, ref);
   return run;
-}
-
-/** Only the two ids go into the message, never anything else from the manifest. */
-function assertFolderMatchesManifest(run: ResolvedRun): void {
-  const manifestId = run.manifest.runId;
-  const matches = run.kind === "daily" ? manifestId === run.runId : manifestId.startsWith(run.runId);
-  if (matches) return;
-  throw new BackupIntegrityError([
-    `The ${run.kind} folder ${run.runId} holds the manifest of run ${manifestId}. A folder was moved or swapped, so this backup is not trusted and will not be restored.`,
-  ]);
 }
 
 // ---------------------------------------------------------------------------

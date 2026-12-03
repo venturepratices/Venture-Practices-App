@@ -15,6 +15,7 @@ import {
   type BlobTarget,
   BackupIntegrityError,
   EncryptionKeyRequiredError,
+  FutureRunError,
   assertSafeTarget,
   loadSnapshot,
   resolveRun,
@@ -48,6 +49,8 @@ import { safeEqualSecret } from "../src/lib/secret-compare";
  *                                      already has data also needs --allow-wipe.
  *   --allow-wipe                       allow restoring into a database that already has data (every
  *                                      table in it is erased first), with or without --dry-run
+ *   --allow-future                     restore a backup dated in the future when it is named with --run (refused otherwise:
+ *                                      a real backup is never dated in the future; one may have been planted)
  *   --blobs                            also put the uploaded files into NEW Blob stores
  *   --key-file <path>                  read the master key from a file (keeps it out of shell history)
  *
@@ -72,6 +75,7 @@ export type CliArgs = {
   verifyOnly: boolean;
   dryRun: boolean;
   allowWipe: boolean;
+  allowFuture: boolean;
   blobs: boolean;
   keyFile: string | null;
 };
@@ -89,13 +93,14 @@ const USAGE = [
   "  --verify-only                      check the backup is intact; touches no database",
   "  --dry-run                          restore into the scratch database and compare every table",
   "  --allow-wipe                       allow erasing a target that already has data (also needed with --dry-run)",
+  "  --allow-future                     restore a backup dated in the future when named with --run (refused otherwise)",
   "  --blobs                            also put the uploaded files into new Blob stores",
   "  --key-file <path>                  read the master key from a file",
   "Example for a scratch database that already has data: --dry-run --allow-wipe",
 ];
 
 const VALUE_FLAGS = new Set(["--run", "--from-folder", "--key-file"]);
-const SWITCHES = new Set(["--verify-only", "--dry-run", "--allow-wipe", "--blobs"]);
+const SWITCHES = new Set(["--verify-only", "--dry-run", "--allow-wipe", "--allow-future", "--blobs"]);
 
 export function parseArgs(argv: string[]): CliArgs {
   const values = new Map<string, string>();
@@ -120,6 +125,7 @@ export function parseArgs(argv: string[]): CliArgs {
     verifyOnly: switches.has("--verify-only"),
     dryRun: switches.has("--dry-run"),
     allowWipe: switches.has("--allow-wipe"),
+    allowFuture: switches.has("--allow-future"),
     blobs: switches.has("--blobs"),
     keyFile: values.get("--key-file") ?? null,
   };
@@ -298,7 +304,7 @@ export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Prom
     }
 
     const store = await (deps.createStore ?? createStore)(args, env);
-    const run = await resolveRun(store, args.run);
+    const run = await resolveRun(store, args.run, { allowFuture: args.allowFuture });
     const manifest = run.manifest;
     const rows = Object.values(manifest.tables).reduce((sum, table) => sum + table.rows, 0);
     out(
@@ -447,7 +453,8 @@ function report(error: unknown, err: (line: string) => void, secrets: string[]):
     error instanceof CryptoConfigError ||
     error instanceof DriveConfigError ||
     error instanceof WrongKeyError ||
-    error instanceof BackupIntegrityError
+    error instanceof BackupIntegrityError ||
+    error instanceof FutureRunError
   ) {
     err(error.message);
     return 1;

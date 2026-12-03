@@ -12,6 +12,7 @@ import { MemoryDriveStore } from "@/lib/drive/memory-store";
 import {
   BackupIntegrityError,
   EncryptionKeyRequiredError,
+  FutureRunError,
   loadSnapshot,
   readBlobIndex,
   resolveRun,
@@ -109,8 +110,8 @@ describe("resolveRun", () => {
     expect(monthly.manifest.runId).toBe("2026-11-02");
   });
 
-  describe("a folder whose manifest belongs to another day", () => {
-    it("refuses latest rather than restore another day's data, naming both ids", async () => {
+  describe("a folder whose manifest names another run is not a finished backup", () => {
+    it("latest passes over it and restores the newest honest night instead", async () => {
       const store = new MemoryDriveStore();
       await buildRun({ store, runId: "2026-12-01", encrypt: false });
       const newest = await buildRun({ store, runId: "2026-12-02", encrypt: false });
@@ -118,19 +119,25 @@ describe("resolveRun", () => {
         manifest.runId = "2026-11-20";
       });
 
-      const error = (await resolveRun(store, "latest").catch((e: unknown) => e)) as BackupIntegrityError;
-      expect(error).toBeInstanceOf(BackupIntegrityError);
-      expect(error.problems).toHaveLength(1);
-      expect(error.message).toContain("2026-12-02");
-      expect(error.message).toContain("2026-11-20");
+      const resolved = await resolveRun(store, "latest");
+      expect(resolved.runId).toBe("2026-12-01");
+      expect(resolved.manifest.runId).toBe("2026-12-01");
     });
 
-    it("refuses a daily run asked for by date", async () => {
+    it("says there is no complete backup when that was the only folder", async () => {
       const f = await buildRun({ runId: "2026-12-02", encrypt: false });
       await rewriteManifest(f, (manifest) => {
         manifest.runId = "2026-12-01";
       });
-      await expect(resolveRun(f.store, "2026-12-02")).rejects.toBeInstanceOf(BackupIntegrityError);
+      await expect(resolveRun(f.store, "latest")).rejects.toThrow(/No complete daily backup/);
+    });
+
+    it("refuses a daily run asked for by date, as never finished", async () => {
+      const f = await buildRun({ runId: "2026-12-02", encrypt: false });
+      await rewriteManifest(f, (manifest) => {
+        manifest.runId = "2026-12-01";
+      });
+      await expect(resolveRun(f.store, "2026-12-02")).rejects.toThrow(/never finished.*names another backup/);
     });
 
     it("refuses a monthly copy whose manifest is from another month, and accepts one from its own month", async () => {
@@ -140,20 +147,76 @@ describe("resolveRun", () => {
       await rewriteManifest(f, (manifest) => {
         manifest.runId = "2026-10-30";
       });
-      const error = (await resolveRun(f.store, "2026-11").catch((e: unknown) => e)) as BackupIntegrityError;
-      expect(error).toBeInstanceOf(BackupIntegrityError);
-      expect(error.message).toContain("2026-11");
-      expect(error.message).toContain("2026-10-30");
+      await expect(resolveRun(f.store, "2026-11")).rejects.toThrow(/never finished/);
     });
 
-    it("never copies anything from the manifest but the two ids into the message", async () => {
+    it("never copies anything from the manifest into the message", async () => {
       const f = await buildRun({ runId: "2026-12-02", encrypt: false });
       await rewriteManifest(f, (manifest) => {
         manifest.runId = "2026-12-01";
         manifest.commitSha = "secret-looking-sha";
       });
-      const error = (await resolveRun(f.store, "latest").catch((e: unknown) => e)) as Error;
-      expect(error.message).not.toContain("secret-looking-sha");
+      for (const ref of ["latest", "2026-12-02"]) {
+        const error = (await resolveRun(f.store, ref).catch((e: unknown) => e)) as Error;
+        expect(error.message).not.toContain("secret-looking-sha");
+        expect(error.message).not.toContain("2026-12-01");
+      }
+    });
+  });
+
+  describe("a run dated in the future", () => {
+    // A made-up "today" far from the real one, so a test that ignored it would see different answers.
+    const NOW = new Date("2026-01-10T10:00:00.000Z");
+
+    it("is never latest: the newest real night wins over a planted 2099 one", async () => {
+      const store = new MemoryDriveStore();
+      await buildRun({ store, runId: "2026-12-01", encrypt: false });
+      await buildRun({ store, runId: "2099-01-01", encrypt: false });
+      expect((await resolveRun(store, "latest")).runId).toBe("2026-12-01");
+    });
+
+    it("leaves latest with nothing to restore when every run is dated in the future, and says why", async () => {
+      const store = new MemoryDriveStore();
+      await buildRun({ store, runId: "2099-01-01", encrypt: false });
+      const error = (await resolveRun(store, "latest").catch((e: unknown) => e)) as Error;
+      expect(error.message).toMatch(/No complete daily backup/);
+      expect(error.message).toMatch(/1 dated in the future was ignored/);
+      expect(error.message).toContain("--allow-future");
+      // allowFuture is for a run named outright, never for latest.
+      await expect(resolveRun(store, "latest", { allowFuture: true })).rejects.toThrow(/No complete daily backup/);
+    });
+
+    it("refuses a future date or month named outright, with a fixed message, unless allowFuture is given", async () => {
+      const store = new MemoryDriveStore();
+      await buildRun({ store, runId: "2099-01-01", encrypt: false });
+      await buildRun({ store, runId: "2099-02-03", folder: "monthly", encrypt: false });
+
+      for (const ref of ["2099-01-01", "2099-02"]) {
+        const error = (await resolveRun(store, ref).catch((e: unknown) => e)) as Error;
+        expect(error, ref).toBeInstanceOf(FutureRunError);
+        expect(error.message).toContain(ref);
+        expect(error.message).toContain("--allow-future");
+        expect((await resolveRun(store, ref, { allowFuture: true })).runId).toBe(ref);
+      }
+    });
+
+    it("tolerates tomorrow's date (clock skew) and refuses the day after", async () => {
+      const store = new MemoryDriveStore();
+      await buildRun({ store, runId: "2026-01-11", encrypt: false });
+      await buildRun({ store, runId: "2026-01-12", encrypt: false });
+
+      expect((await resolveRun(store, "2026-01-11", { now: NOW })).runId).toBe("2026-01-11");
+      await expect(resolveRun(store, "2026-01-12", { now: NOW })).rejects.toBeInstanceOf(FutureRunError);
+      expect((await resolveRun(store, "latest", { now: NOW })).runId).toBe("2026-01-11");
+    });
+
+    it("is not offered in the list of backups that exist", async () => {
+      const store = new MemoryDriveStore();
+      await buildRun({ store, runId: "2026-01-05", encrypt: false });
+      await buildRun({ store, runId: "2099-01-01", encrypt: false });
+      const error = (await resolveRun(store, "2026-01-06", { now: NOW }).catch((e: unknown) => e)) as Error;
+      expect(error.message).toContain("2026-01-05");
+      expect(error.message).not.toContain("2099-01-01");
     });
   });
 
