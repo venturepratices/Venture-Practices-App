@@ -26,9 +26,12 @@
  *      left bar next to "Services", press "+" and add "Drive API" (version v3, keep the
  *      name Drive).
  *  (2) Project Settings, Script Properties, add VAULT_FOLDER_ID (the id of the "Venture
- *      Practices App Backup" folder: the text after /folders/ in its address) and, if you
- *      use the second vault, MIRROR_FOLDER_ID (its folder id). The same watchdog and
- *      janitor then run on both.
+ *      Practices App Backup" folder: the text after /folders/ in its address).
+ *      ONE GUARDIAN PER GOOGLE ACCOUNT: if you keep a second vault in another Google account,
+ *      install a second copy of this script while signed in to THAT account, with its own
+ *      VAULT_FOLDER_ID, so that no single account can delete both copies.
+ *      MIRROR_FOLDER_ID is optional and only for one person who manages both vaults: it makes
+ *      this one script check both, which removes the protection of two separate accounts.
  *  (3) In the editor choose installTrigger, press Run and accept the permission prompt
  *      (Drive, send email as you, calls to Google's own Drive API to read manifest.json
  *      files, and triggers). Google will probably say "Google hasn't verified this app".
@@ -36,10 +39,13 @@
  *      name> (unsafe)", then Allow. After that, open the Triggers page (the clock icon in
  *      the left bar) and check there is exactly one trigger, for dailyGuardian.
  *      Finally run dryRunGuardian once and read the log: it lists the runs it found and
- *      what it would trash, and emails nothing. The first real trash only happens once a
- *      31st daily run exists, about a month from now, so for now it says "nothing to
- *      trash". It must list your runs and must NOT say "cannot trash": if it does, the
- *      account is not a Manager of the Shared Drive.
+ *      what it would trash, and emails nothing. The first real trash usually only happens
+ *      once a 31st daily run exists, about a month from now (an old unused file or an
+ *      abandoned unfinished run can go earlier), so for now it says "nothing to trash".
+ *      It must list your runs and must NOT say "cannot trash": if it does, the account is
+ *      not a Manager of the Shared Drive. It also looks at the parent folder of everything it
+ *      would trash (or, with nothing to trash, of a small sample). Each vault should say
+ *      "parent check works": that proves the last safety look before a real trash.
  *
  * Why the Drive advanced service and not DriveApp: Google's DriveApp reference says that
  * to access files or folders in shared drives you should use the advanced Drive service,
@@ -90,7 +96,7 @@ const PROP_SOFT_SENT = 'SOFT_ALERT_LAST_SENT_MS';
 /** The daily trigger fires in this hour of the script's time zone (after the app's 03:30 and 09:30 UTC backups for most zones). */
 const TRIGGER_HOUR = 11;
 /** Bump this whenever the script changes. It is logged by dryRunGuardian and printed in the footer of every email. */
-const GUARDIAN_VERSION = '2026-12-03-1';
+const GUARDIAN_VERSION = '2026-12-03-2';
 /**
  * Apps Script stops a run after 6 minutes; stop cleanly after 5. The 5 minutes are shared by the
  * vaults in slices: with two, the first may use up to half, the second gets everything that remains.
@@ -620,6 +626,21 @@ function alertsForReport(report) {
         ': stopped early because the time limit was reached before the guardian could check whether a recent complete backup exists, so the backups were NOT checked this time. The next daily run tries again.',
     });
   }
+  if (report.parentCheck && report.parentCheck.problems.length > 0) {
+    // Dry run only (a real run turns a moved item into an error). It never sends an email, it only shows in the log.
+    alerts.push({
+      level: 'critical',
+      title: 'parent check failed (' + label + ')',
+      text:
+        label +
+        ': the dry run could not confirm that ' +
+        report.parentCheck.problems.length +
+        ' of ' +
+        report.parentCheck.checked +
+        ' item(s) are still in their folders (the last safety look before a real trash), so a real run would stop at them. ' +
+        names(report.parentCheck.problems),
+    });
+  }
   return alerts;
 }
 
@@ -677,7 +698,7 @@ function withRetry_(fn) {
 
 /** Drive ids are letters, digits, dash and underscore. Anything else is refused before it can reach a query. */
 function assertDriveId_(id) {
-  if (!/^[A-Za-z0-9_-]{1,100}$/.test(String(id))) throw new Error('That is not a Drive id.');
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw new Error('That is not a Drive id.');
 }
 
 /** What the account running this script may do in the vault folder: can it move things to the trash. */
@@ -734,18 +755,28 @@ function readText_(fileId, run) {
   });
 }
 
-/** Moves a file or folder to the Drive trash. This is the ONLY write this script makes, and it can be undone for 30 days. */
-function trashItem_(id, expectedParentId, run) {
+const MOVED_MESSAGE = 'A backup file or folder was moved out of its folder after the guardian listed it, so it was left alone and the guardian stopped.';
+
+/**
+ * The last look before a trash, read only: null when the item is still in the folder it was listed in,
+ * otherwise a short reason. The real run (trashItem_) and the dry run both use this one helper.
+ */
+function parentProblem_(id, expectedParentId, run) {
   assertDriveId_(id);
   assertDriveId_(expectedParentId);
   checkTime_(run);
-  // The last look: the item must still be in the folder it was listed in (someone may have moved it meanwhile).
   const current = withRetry_(function () {
     return Drive.Files.get(id, { fields: 'id, parents', supportsAllDrives: true });
   });
-  if (!current || !current.parents || current.parents.indexOf(expectedParentId) < 0) {
-    throw new Error('A backup file or folder was moved out of its folder after the guardian listed it, so it was left alone and the guardian stopped.');
-  }
+  if (!current || !current.parents || current.parents.indexOf(expectedParentId) < 0) return MOVED_MESSAGE;
+  return null;
+}
+
+/** Moves a file or folder to the Drive trash. This is the ONLY write this script makes, and it can be undone for 30 days. */
+function trashItem_(id, expectedParentId, run) {
+  // The last look: the item must still be in the folder it was listed in (someone may have moved it meanwhile).
+  const problem = parentProblem_(id, expectedParentId, run);
+  if (problem !== null) throw new Error(problem);
   withRetry_(function () {
     Drive.Files.update({ trashed: true }, id, null, { supportsAllDrives: true });
   });
@@ -872,14 +903,18 @@ function guardVault(vault, run) {
     watchdog: null,
     watchdogAssessed: false,
     runs: [],
+    parentCheck: null,
     retention: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] },
     wanted: { daily: [], monthly: [], pool: 0 },
     timedOut: false,
     error: null,
     alerts: [],
   };
+  const ctx = { rootEntries: [], runs: [], dryItems: [] };
   try {
-    guardVaultSteps_(vault, run, report);
+    guardVaultSteps_(vault, run, report, ctx);
+    // A dry run also takes the read only last look at what it would trash (or at a sample), so the live path is proven on day one.
+    if (run.dryRun && !report.timedOut) dryRunParentChecks_(ctx, run, report);
   } catch (e) {
     if (e && e.isTimeLimit) report.timedOut = true;
     else report.error = describeError_(e);
@@ -888,16 +923,55 @@ function guardVault(vault, run) {
   return report;
 }
 
-function guardVaultSteps_(vault, run, report) {
+/**
+ * Dry run only: the parents check the real run makes before every trash, done now for everything the pass
+ * would trash. With nothing to trash it checks a small sample instead (the newest run folder and one pool file,
+ * if there is one), so the live path is proven long before the first real trash. A failing check is recorded as a
+ * problem; it never stops the dry run. Nothing is written.
+ */
+function dryRunParentChecks_(ctx, run, report) {
+  const items = ctx.dryItems.slice();
+  const sample = items.length === 0;
+  if (sample) {
+    const newest = ctx.runs[0];
+    if (newest) items.push({ id: newest.folderId, parentId: newest.parentId, what: newest.kind + '/' + newest.runId });
+    const pool = listPoolEntries_(ctx.rootEntries, run)[0];
+    if (pool) items.push({ id: pool.id, parentId: pool.parentId, what: 'a pool file' });
+  }
+  const problems = [];
+  items.forEach(function (item) {
+    let problem;
+    try {
+      problem = parentProblem_(item.id, item.parentId, run);
+    } catch (e) {
+      if (e && e.isTimeLimit) throw e;
+      problem = 'the parent check failed: ' + describeError_(e);
+    }
+    if (problem !== null) problems.push(item.what + ': ' + problem);
+  });
+  report.parentCheck = { sample: sample, checked: items.length, problems: problems };
+}
+
+function guardVaultSteps_(vault, run, report, ctx) {
   const canTrash = canTrashChildren_(vault.folderId); // also proves the folder can be read at all
   const listing = gatherRunFolders_(vault.folderId, run);
 
   // Newest first, so if time runs out the newest runs, the ones the watchdog needs, are known.
   const runs = [];
+  ctx.rootEntries = listing.rootEntries;
+  ctx.runs = runs;
   let classified = true;
   try {
     listing.found.forEach(function (item) {
-      runs.push(classifyRun_(item, run));
+      const classifiedRun = classifyRun_(item, run);
+      runs.push(classifiedRun);
+      // Logged as it goes, so an error halfway through still shows the runs read before it.
+      report.runs.push({
+        kind: classifiedRun.kind,
+        runId: classifiedRun.runId,
+        complete: classifiedRun.complete,
+        hasManifestFile: classifiedRun.hasManifestFile,
+      });
     });
   } catch (e) {
     if (!(e && e.isTimeLimit)) throw e;
@@ -905,9 +979,6 @@ function guardVaultSteps_(vault, run, report) {
     classified = false;
   }
 
-  report.runs = runs.map(function (r) {
-    return { kind: r.kind, runId: r.runId, complete: r.complete, hasManifestFile: r.hasManifestFile };
-  });
   const watchdog = assessWatchdog(runs, run.nowMs);
   // A listing cut short cannot prove that no backup exists: then the watchdog has not been answered at all.
   report.watchdogAssessed = classified || !(watchdog && watchdog.kind === 'none');
@@ -932,7 +1003,8 @@ function guardVaultSteps_(vault, run, report) {
   const done = [];
   try {
     pass.trashFolders.forEach(function (item) {
-      if (!run.dryRun) trashItem_(item.id, item.parentId, run);
+      if (run.dryRun) ctx.dryItems.push({ id: item.id, parentId: item.parentId, what: item.kind + '/' + item.runId });
+      else trashItem_(item.id, item.parentId, run);
       done.push(item);
     });
   } finally {
@@ -967,7 +1039,8 @@ function guardVaultSteps_(vault, run, report) {
   let trashed = 0;
   try {
     sweep.trashIds.forEach(function (id) {
-      if (!run.dryRun) trashItem_(id, poolParent.get(id), run);
+      if (run.dryRun) ctx.dryItems.push({ id: id, parentId: poolParent.get(id), what: 'a pool file' });
+      else trashItem_(id, poolParent.get(id), run);
       trashed += 1;
     });
   } finally {
@@ -990,6 +1063,7 @@ function configReport_(label, message) {
     watchdog: null,
     watchdogAssessed: false,
     runs: [],
+    parentCheck: null,
     retention: { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] },
     wanted: { daily: [], monthly: [], pool: 0 },
     timedOut: false,
@@ -1017,7 +1091,20 @@ function logReport_(report, dryRun) {
   const completeCount = report.runs.filter(function (x) {
     return x.complete;
   }).length;
-  Logger.log(report.label + ': found ' + report.runs.length + ' run folder(s), ' + completeCount + ' complete.');
+  // A check that did not finish (an error, the time limit) says how far it got, and says nothing when it got nowhere.
+  const partial = report.error !== null || report.timedOut;
+  if (!partial || report.runs.length > 0) {
+    Logger.log(
+      report.label +
+        ': ' +
+        (partial ? 'read ' : 'found ') +
+        report.runs.length +
+        ' run folder(s)' +
+        (partial ? ' so far, ' : ', ') +
+        completeCount +
+        (partial ? ' complete (the check did not finish).' : ' complete.')
+    );
+  }
   if (dryRun) {
     report.runs.forEach(function (x) {
       Logger.log(report.label + ':   ' + x.kind + '/' + x.runId + (x.complete ? ' complete' : x.hasManifestFile ? ' manifest unreadable' : ' unfinished'));
@@ -1035,6 +1122,26 @@ function logReport_(report, dryRun) {
     Logger.log(report.label + ': ' + verb + ' ' + r.trashedPool + ' unused file(s) in blobs/');
     quiet = false;
   }
+  if (dryRun && report.parentCheck) {
+    const pc = report.parentCheck;
+    if (pc.problems.length > 0) {
+      Logger.log(report.label + ': PROBLEM: parent check failed for ' + pc.problems.length + ' of ' + pc.checked + ' item(s):');
+      pc.problems.forEach(function (problem) {
+        Logger.log(report.label + ':   ' + problem);
+      });
+    } else if (pc.checked === 0) {
+      Logger.log(report.label + ': parent check: nothing to look at.');
+    } else if (pc.sample) {
+      Logger.log(
+        report.label +
+          ': parent check works (nothing to trash, so a sample of ' +
+          pc.checked +
+          ' item(s), the newest run folder and a pool file if there is one, all still in their folders).'
+      );
+    } else {
+      Logger.log(report.label + ': parent check works (' + pc.checked + ' item(s) that would be trashed are all still in their folders).');
+    }
+  }
   report.alerts.forEach(function (a) {
     Logger.log(report.label + ' (' + a.level + '): ' + a.title);
     quiet = false;
@@ -1043,7 +1150,7 @@ function logReport_(report, dryRun) {
 }
 
 /**
- * Checks the main vault and, when MIRROR_FOLDER_ID is set, the second vault. opts:
+ * Checks the main vault and, when MIRROR_FOLDER_ID is set (only for one person who manages both vaults), the second vault. opts:
  * { nowMs, dryRun, budgetMs }. Emails once, only when there is something to say.
  * Returns { dryRun, reports, mail } where mail is what was (or in a dry run, would be) sent.
  */

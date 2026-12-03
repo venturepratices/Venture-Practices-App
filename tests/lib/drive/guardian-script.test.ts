@@ -84,7 +84,21 @@ class FakeDrive {
   pageLimit = 1000;
   /** The script's clock runs this many milliseconds ahead of the real one, plus msPerCall for every Drive call it makes. */
   clockOffsetMs = 0;
-  msPerCall = 0;
+  /** When set, the script's clock starts here instead of at the real time, so a time budget test never mixes two clocks. */
+  fixedClockMs: number | null = null;
+  private perCallMs = 0;
+  get msPerCall(): number {
+    return this.perCallMs;
+  }
+  /** Setting a cost per call also freezes the clock at NOW, so the only time that passes is the cost of the calls. */
+  set msPerCall(value: number) {
+    this.perCallMs = value;
+    if (value > 0 && this.fixedClockMs === null) this.fixedClockMs = NOW.getTime();
+  }
+  /** Drive leaves incompleteSearch out of the answer altogether (an absent flag means the listing is complete). */
+  omitIncompleteSearch = false;
+  /** The ids the script asked the parents of (its last look before a trash, or a dry run's check), in order. */
+  readonly parentChecks: string[] = [];
   /** After a successful trash the script's clock jumps this far (to run out the time limit between two trashes). */
   afterTrashJumpMs = 0;
   /** How many Drive.Files.list calls the script made. */
@@ -107,7 +121,7 @@ class FakeDrive {
   }
 
   private tick(): void {
-    this.clockOffsetMs += this.msPerCall;
+    this.clockOffsetMs += this.perCallMs;
   }
 
   private maybeFail(op: Op, id: string): void {
@@ -186,8 +200,8 @@ class FakeDrive {
       mimeType: n.isFolder ? FOLDER_MIME : "application/octet-stream",
       modifiedTime: Number.isNaN(n.modifiedMs) ? "not a date" : new Date(n.modifiedMs).toISOString(),
     }));
-    const incompleteSearch = this.incompleteFor.has(folderId);
-    return start + size < kids.length ? { files: page, nextPageToken: String(start + size), incompleteSearch } : { files: page, incompleteSearch };
+    const flag = this.omitIncompleteSearch ? {} : { incompleteSearch: this.incompleteFor.has(folderId) };
+    return start + size < kids.length ? { files: page, nextPageToken: String(start + size), ...flag } : { files: page, ...flag };
   }
 
   // Drive.Files.get: what the account may do in a folder, or the parents of a file (the last look before trashing it)
@@ -196,7 +210,10 @@ class FakeDrive {
     if (args?.supportsAllDrives !== true || typeof args.fields !== "string") this.refuse("Drive.Files.get without the Shared Drive flag or fields");
     this.maybeFail("get", id);
     const wantsParents = args.fields.includes("parents");
-    if (wantsParents) this.beforeParentCheck?.(id);
+    if (wantsParents) {
+      this.parentChecks.push(id);
+      this.beforeParentCheck?.(id);
+    }
     const node = this.nodes.get(id);
     if (!node || node.trashed) throw new Error(`File not found: ${id}`);
     if (wantsParents) this.recheckedId = id;
@@ -271,7 +288,7 @@ function makeEnv(drive: FakeDrive, initialProps: Record<string, string> = { VAUL
   // The script's Date.now() is the real clock plus whatever the fake drive has added, so a test can run out the time budget.
   class ClockDate extends Date {
     static now(): number {
-      return Date.now() + drive.clockOffsetMs;
+      return (drive.fixedClockMs ?? Date.now()) + drive.clockOffsetMs;
     }
   }
 
@@ -399,6 +416,8 @@ type Report = {
   watchdog: { kind: "none" | "stale"; newestCompleteRunId: string | null; ageDays: number | null; message: string } | null;
   retention: { trashedDaily: string[]; trashedMonthly: string[]; trashedPool: number; skipped: string | null; keptUnreadable: string[] };
   wanted: { daily: string[]; monthly: string[]; pool: number };
+  runs: { kind: string; runId: string; complete: boolean; hasManifestFile: boolean }[];
+  parentCheck: { sample: boolean; checked: number; problems: string[] } | null;
   timedOut: boolean;
   error: string | null;
   alerts: { level: "critical" | "soft"; title: string; text: string }[];
@@ -493,8 +512,19 @@ describe("docs/backup-guardian.gs: the file", () => {
   it("says the first real trash is about a month away and what the first dry run must show", () => {
     const head = source().slice(0, 6000);
     expect(head).toContain("31st daily run");
+    expect(head).toMatch(/usually only happens/);
+    expect(head).toContain("parent check works");
     expect(head).toContain('must NOT say "cannot trash"');
     expect(head).toMatch(/list(s)? the runs/);
+  });
+
+  it("recommends one guardian per Google account and presents MIRROR_FOLDER_ID as an optional exception", () => {
+    const head = source().slice(0, 6000);
+    expect(head).toContain("ONE GUARDIAN PER GOOGLE ACCOUNT");
+    expect(head).toContain("second copy of this script");
+    expect(head).toContain("no single account can delete both copies");
+    expect(head).toContain("MIRROR_FOLDER_ID is optional");
+    expect(head).toContain("removes the protection of two separate accounts");
   });
 
   it("has a version constant: a date and a counter", () => {
@@ -2155,7 +2185,7 @@ describe("the dry run", () => {
     const log = g.logs.join("\n");
     for (let i = 0; i < 10; i += 1) expect(log).toContain(dayId(i));
     expect(log).toContain(monthId(1));
-    expect(log).toMatch(/nothing to trash/i);
+    expect(log).toMatch(/healthy, nothing to trash\./);
     expect(log).not.toMatch(/cannot trash/i);
   });
 
@@ -2285,6 +2315,286 @@ describe("an incomplete listing is an error, not a smaller vault", () => {
 
     expect(result.reports[0].error).toMatch(/incomplete/i);
     expect(drive.trashCalls).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Wave 3: the dry run proves the live path, log honesty, id checks, more edge cases
+// ---------------------------------------------------------------------------
+
+describe("the dry run takes the last look at what it would trash", () => {
+  const folderOf = (drive: FakeDrive, name: string) => [...drive.nodes.values()].find((n) => n.isFolder && n.name === name)?.id ?? "";
+
+  it("asks Drive for the parents of every item it would trash, trashes nothing and emails nothing", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 32; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    const orphan = drive.addPool("main", "unused.png__aaaa1111", 30);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g, { dryRun: true });
+
+    expect([...drive.parentChecks].sort()).toEqual([folders[30], folders[31], orphan].sort());
+    expect(result.reports[0].parentCheck).toEqual({ sample: false, checked: 3, problems: [] });
+    expect(drive.trashCalls).toEqual([]);
+    expect(g.mails).toEqual([]);
+    expect(g.logs.join("\n")).toMatch(/Main vault: parent check works \(3 item\(s\) that would be trashed/);
+    expectNoForbiddenCalls(drive);
+  });
+
+  it("with nothing to trash it still checks a sample: the newest run folder and one pool file", () => {
+    const drive = new FakeDrive();
+    healthyVault(drive);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g, { dryRun: true });
+
+    expect(drive.parentChecks).toHaveLength(2);
+    expect(drive.parentChecks[0]).toBe(folderOf(drive, dayId(0)));
+    const poolIds = [...drive.nodes.values()].filter((n) => !n.isFolder && n.name.includes("png__")).map((n) => n.id);
+    expect(poolIds).toContain(drive.parentChecks[1]);
+    expect(result.reports[0].parentCheck).toEqual({ sample: true, checked: 2, problems: [] });
+    expect(g.logs.join("\n")).toMatch(/Main vault: parent check works \(nothing to trash, so a sample of 2 item\(s\)/);
+    expect(g.mails).toEqual([]);
+  });
+
+  it("samples just the newest run folder when the vault has no pool file, and nothing when it is empty", () => {
+    const withRuns = new FakeDrive();
+    for (let i = 0; i < 3; i += 1) withRuns.addRun("daily", dayId(i));
+    const g1 = loadGuardian(withRuns);
+    expect(runGuardian(g1, { dryRun: true }).reports[0].parentCheck).toEqual({ sample: true, checked: 1, problems: [] });
+
+    const empty = new FakeDrive();
+    const g2 = loadGuardian(empty);
+    const result = runGuardian(g2, { dryRun: true });
+    expect(result.reports[0].parentCheck).toEqual({ sample: true, checked: 0, problems: [] });
+    expect(g2.logs.join("\n")).toMatch(/parent check: nothing to look at/);
+  });
+
+  it("flags an item whose parents do not hold its container as a problem line, with no email", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 32; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    drive.beforeParentCheck = (id) => {
+      const node = drive.nodes.get(id);
+      if (id === folders[30] && node) node.parentId = "root";
+    };
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g, { dryRun: true });
+
+    const log = g.logs.join("\n");
+    expect(result.reports[0].parentCheck?.problems).toHaveLength(1);
+    expect(result.reports[0].parentCheck?.problems[0]).toContain(`daily/${dayId(30)}`);
+    expect(log).toMatch(/Main vault: PROBLEM: parent check failed for 1 of 2 item\(s\)/);
+    expect(log).not.toMatch(/parent check works/);
+    expect(g.mails).toEqual([]);
+    expect(result.mail).not.toBeNull();
+    expect(result.reports[0].alerts.some((a) => a.level === "critical" && /parent check failed/.test(a.title))).toBe(true);
+    expect(drive.trashCalls).toEqual([]);
+  });
+
+  it("flags missing parents on the sample too", () => {
+    const drive = new FakeDrive();
+    healthyVault(drive);
+    const newest = [...drive.nodes.values()].find((n) => n.isFolder && n.name === dayId(0));
+    drive.beforeParentCheck = (id) => {
+      const node = drive.nodes.get(id);
+      if (node && newest && id === newest.id) node.parentId = null;
+    };
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g, { dryRun: true });
+
+    expect(result.reports[0].parentCheck).toMatchObject({ sample: true, checked: 2 });
+    expect(result.reports[0].parentCheck?.problems).toHaveLength(1);
+    expect(g.logs.join("\n")).toMatch(/PROBLEM: parent check failed for 1 of 2 item\(s\)/);
+  });
+
+  it("a failing read is a problem line too, and the other items are still checked", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 32; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    drive.failNext("get", Number.POSITIVE_INFINITY, folders[30]);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g, { dryRun: true });
+
+    expect(result.reports[0].error).toBeNull();
+    expect(result.reports[0].parentCheck).toMatchObject({ sample: false, checked: 2 });
+    expect(result.reports[0].parentCheck?.problems).toHaveLength(1);
+    expect(result.reports[0].parentCheck?.problems[0]).toMatch(/the parent check failed/);
+    expect(drive.parentChecks).toContain(folders[31]);
+  });
+
+  it("a live run makes no extra checks: only the last look before each real trash", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 31; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    drive.addPool("main", "unused.png__aaaa1111", 1);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(drive.parentChecks).toEqual([folders[30]]);
+    expect(result.reports[0].parentCheck).toBeNull();
+    expect(drive.trashCalls).toEqual([folders[30]]);
+  });
+
+  it("the sample and the planned checks share the helper of the real run: a moved item blocks a live trash with the same words", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 31; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    drive.beforeParentCheck = (id) => {
+      const node = drive.nodes.get(id);
+      if (id === folders[30] && node) node.parentId = "root";
+    };
+    const dryDrive = new FakeDrive();
+    for (let i = 0; i < 31; i += 1) dryDrive.addRun("daily", dayId(i));
+    const victim = [...dryDrive.nodes.values()].find((n) => n.isFolder && n.name === dayId(30));
+    dryDrive.beforeParentCheck = (id) => {
+      const node = dryDrive.nodes.get(id);
+      if (victim && id === victim.id && node) node.parentId = "root";
+    };
+
+    const live = runGuardian(loadGuardian(drive));
+    const dry = runGuardian(loadGuardian(dryDrive), { dryRun: true });
+
+    const sentence = "was moved out of its folder after the guardian listed it";
+    expect(live.reports[0].error).toContain(sentence);
+    expect(dry.reports[0].parentCheck?.problems[0]).toContain(sentence);
+  });
+});
+
+describe("the run listing in the log", () => {
+  it("a non time error in the middle of reading the runs logs the runs read so far, not found 0", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 5; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    const third = [...drive.nodes.values()].find((n) => n.parentId === folders[2] && n.name === MANIFEST_FILE);
+    drive.failNext("fetch", Number.POSITIVE_INFINITY, third?.id);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g, { dryRun: true });
+
+    const log = g.logs.join("\n");
+    expect(result.reports[0].error).not.toBeNull();
+    expect(result.reports[0].runs.map((r) => r.runId)).toEqual([dayId(0), dayId(1)]);
+    expect(log).not.toMatch(/found 0 run folder/);
+    expect(log).toMatch(/read 2 run folder\(s\) so far, 2 complete \(the check did not finish\)/);
+    expect(log).toContain(dayId(1));
+  });
+
+  it("says nothing about run folders when the check got nowhere (a missing property, a time-out before the first run)", () => {
+    const noId = loadGuardian(new FakeDrive(), {});
+    runGuardian(noId, { dryRun: true });
+    expect(noId.logs.join("\n")).not.toMatch(/run folder/);
+
+    const drive = new FakeDrive();
+    healthyVault(drive);
+    const timedOut = loadGuardian(drive);
+    runGuardian(timedOut, { dryRun: true, budgetMs: 0 });
+    expect(timedOut.logs.join("\n")).not.toMatch(/run folder/);
+  });
+
+  it("a run that finished says found, not read so far", () => {
+    const drive = new FakeDrive();
+    healthyVault(drive);
+    const g = loadGuardian(drive);
+
+    runGuardian(g, { dryRun: true });
+
+    expect(g.logs.join("\n")).toMatch(/found 10 run folder\(s\), 10 complete\./);
+    expect(g.logs.join("\n")).not.toMatch(/so far/);
+  });
+});
+
+describe("Drive id checks", () => {
+  it("assertDriveId_ accepts a normal id and refuses anything that is not a non empty string of id characters", () => {
+    const g = loadGuardian();
+    const check = (value: unknown) => () => g.call("assertDriveId_", value);
+
+    expect(check("1AbCdEf_-9")).not.toThrow();
+    for (const bad of [undefined, null, 7, {}, [], "", "a b", "a'b", "x".repeat(101)]) {
+      expect(check(bad), JSON.stringify(bad) ?? "undefined").toThrow(/not a Drive id/);
+    }
+  });
+
+  it("trashItem_ with a missing parent refuses before it makes any Drive call", () => {
+    const g = loadGuardian();
+
+    expect(() => g.call("trashItem_", "abc", undefined, { nowMs: 0, dryRun: false })).toThrow(/not a Drive id/);
+
+    expect(g.drive.parentChecks).toEqual([]);
+    expect(g.drive.trashCalls).toEqual([]);
+    expectNoForbiddenCalls(g.drive);
+  });
+});
+
+describe("listings and re-checks that go wrong", () => {
+  it("treats a listing with no incompleteSearch field as complete", () => {
+    const drive = new FakeDrive();
+    drive.omitIncompleteSearch = true;
+    const folders: string[] = [];
+    for (let i = 0; i < 31; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(result.reports[0].error).toBeNull();
+    expect(drive.trashCalls).toEqual([folders[30]]);
+    expect(g.mails).toEqual([]);
+  });
+
+  it("refuses to trash, and is critical, when the last look at the parents cannot be read", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 31; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    drive.failNext("get", Number.POSITIVE_INFINITY, folders[30]);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(drive.trashCalls).toEqual([]);
+    expect(result.reports[0].error).toMatch(/Service error/);
+    expect(result.reports[0].retention.trashedDaily).toEqual([]);
+    expect(result.reports[0].alerts.some((a) => a.level === "critical" && /could not finish/.test(a.title))).toBe(true);
+    expect(g.mails).toHaveLength(1);
+    expectNoForbiddenCalls(drive);
+  });
+
+  it("a mirror vault that runs out of time before its newest backup was checked is critical, every day", () => {
+    const drive = new FakeDrive();
+    const mirror = drive.add("root", "mirror-vault", true, "", NOW.getTime(), "mirror-root");
+    for (let i = 0; i < 2; i += 1) drive.addRun("daily", dayId(i));
+    // Thirty unfinished runs come first (newest), so no complete one is reached before the mirror's slice is gone.
+    for (let i = 0; i < 30; i += 1) drive.addRun("daily", dayId(i), { complete: false }, mirror);
+    for (let i = 30; i < 40; i += 1) drive.addRun("daily", dayId(i), {}, mirror);
+    drive.msPerCall = 100;
+    const g = loadGuardian(drive, { VAULT_FOLDER_ID: "root", MIRROR_FOLDER_ID: "mirror-root" });
+
+    const first = runGuardian(g, { budgetMs: 4000 });
+    runGuardian(g, { budgetMs: 4000, nowMs: NOW.getTime() + 1000 });
+
+    expect(first.reports[0].timedOut).toBe(false);
+    expect(first.reports[1].timedOut).toBe(true);
+    expect(first.reports[1].watchdog).toBeNull();
+    expect(first.reports[1].alerts.find((a) => /stopped early/.test(a.title))?.level).toBe("critical");
+    expect(first.reports[1].alerts.find((a) => /stopped early/.test(a.title))?.title).toContain("Mirror vault");
+    expect(g.mails).toHaveLength(2);
+    expect(g.props.has(g.constant<string>("PROP_SOFT_SENT"))).toBe(false);
+  });
+
+  it("the time budget tests run on one clock: the fake one, frozen until a Drive call moves it", () => {
+    const drive = new FakeDrive();
+    drive.msPerCall = 5;
+    const g = loadGuardian(drive);
+
+    expect(drive.fixedClockMs).toBe(NOW.getTime());
+    expect(vm.runInContext("Date.now()", g.context)).toBe(NOW.getTime());
+    expect(vm.runInContext("Date.now()", g.context)).toBe(NOW.getTime());
+    drive.apiGet("root", { fields: "capabilities", supportsAllDrives: true });
+    expect(vm.runInContext("Date.now()", g.context)).toBe(NOW.getTime() + 5);
   });
 });
 
