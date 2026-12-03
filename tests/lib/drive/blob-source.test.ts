@@ -5,7 +5,7 @@ vi.mock("@vercel/blob", () => ({ list: vi.fn(), get: vi.fn() }));
 
 import { get, list } from "@vercel/blob";
 
-import { createBlobSource } from "@/lib/drive/blob-source";
+import { BlobListError, createBlobSource } from "@/lib/drive/blob-source";
 
 const listMock = vi.mocked(list);
 const getMock = vi.mocked(get);
@@ -126,6 +126,33 @@ describe("createBlobSource list", () => {
   it("does not loop forever when a page says there is more but gives no cursor", async () => {
     listMock.mockResolvedValue({ blobs: [blob("a.png")], hasMore: true } as never);
     await expect(createBlobSource({ BLOB_READ_WRITE_TOKEN: "x" }).list()).rejects.toThrow(/cursor/i);
+  });
+});
+
+describe("createBlobSource list when a store cannot be listed", () => {
+  it("throws a BlobListError that names the failed store and carries what the other store returned", async () => {
+    listMock.mockImplementation((async (options?: { token?: string }) => {
+      if (options?.token) throw new Error("assets store is down");
+      return page([blob("sales-files/a.pdf")]);
+    }) as never);
+
+    const error = await createBlobSource(BOTH).list().catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(BlobListError);
+    const listError = error as BlobListError;
+    expect(listError.failedStores).toEqual(["assets"]);
+    expect(listError.items.map((i) => i.pathname)).toEqual(["sales-files/a.pdf"]);
+    expect(listError.message).toMatch(/assets/);
+  });
+
+  it("names both stores when neither can be listed", async () => {
+    listMock.mockRejectedValue(new Error("everything is down"));
+
+    const error = (await createBlobSource(BOTH).list().catch((e: unknown) => e)) as BlobListError;
+
+    expect(error).toBeInstanceOf(BlobListError);
+    expect(error.failedStores).toEqual(["main", "assets"]);
+    expect(error.items).toEqual([]);
   });
 });
 

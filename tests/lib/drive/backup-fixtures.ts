@@ -31,6 +31,8 @@ export function defaultTables(): Record<string, unknown[]> {
 export class FakeBlobSource implements BlobSource {
   readonly opened = new Map<string, number>();
   onOpen: ((item: BlobItem, content: Buffer) => Promise<Readable> | Readable) | null = null;
+  /** When set, list() throws it (a BlobListError carries what the other store returned). */
+  listError: Error | null = null;
   private readonly entries: { item: BlobItem; content: Buffer }[] = [];
 
   add(pathname: string, content: string | Buffer, opts: { store?: "main" | "assets"; etag?: string; size?: number } = {}): BlobItem {
@@ -54,6 +56,7 @@ export class FakeBlobSource implements BlobSource {
   }
 
   async list(): Promise<BlobItem[]> {
+    if (this.listError) throw this.listError;
     return this.entries.map((e) => ({ ...e.item }));
   }
 

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,14 +14,18 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@vercel/blob", () => ({ put: vi.fn(), list: vi.fn(), del: vi.fn() }));
 
 import {
-  DriveAccessError,
   EncryptionKeyMissingError,
   MAX_BLOB_BYTES,
   README_FILE,
+  VaultKeyMissingError,
   WrongKeyError,
+  dataKeyId,
+  poolStoredName,
   runBackupTick,
   type BackupTickDeps,
 } from "@/lib/drive/backup-run";
+import { BlobListError } from "@/lib/drive/blob-source";
+import { DriveAccessError, DriveIntegrityError, HINT_CONTRIBUTOR, HINT_SHARED_DRIVE } from "@/lib/drive/errors";
 import {
   TamperedError,
   aadBlobIndex,
@@ -33,7 +38,7 @@ import {
 } from "@/lib/drive/crypto";
 import { OMITTED_TABLES, gunzipJson, gzipJson, parseManifest, poolFileName, sha256Hex } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import type { BlobIndexEntry, EncryptionInfo, Manifest } from "@/lib/drive/types";
+import type { BlobIndexEntry, DriveStore, EncryptionInfo, Manifest } from "@/lib/drive/types";
 
 import { FakeBlobSource, defaultTables, fakeSnapshot, recordUploads, rows } from "./backup-fixtures";
 
@@ -369,16 +374,20 @@ describe("runBackupTick: resuming and failing", () => {
     expect(paths(store)).toContain(`blobs/main/${poolFileName(good)}`);
   });
 
-  it("skips a 600 MB file without ever opening it", async () => {
+  it("skips a file over the 200 MB limit (a 600 MB one, and a 201 MB one) without ever opening it", async () => {
     const blobs = new FakeBlobSource();
     blobs.add("videos/huge.mov", "tiny stand-in", { size: 600 * 1024 * 1024 });
+    blobs.add("videos/big.mov", "tiny stand-in too", { size: 201 * 1024 * 1024 });
     const { deps } = setup({ blobs });
 
     const result = await runBackupTick(deps);
 
-    expect(MAX_BLOB_BYTES).toBe(500 * 1024 * 1024);
+    expect(MAX_BLOB_BYTES).toBe(200 * 1024 * 1024);
     expect(result.status).toBe("partial");
-    expect(result.skipped).toEqual([{ pathname: "videos/huge.mov", reason: expect.stringMatching(/500 MB/) }]);
+    expect(result.skipped).toEqual([
+      { pathname: "videos/huge.mov", reason: expect.stringMatching(/200 MB limit \(600 MB\)/) },
+      { pathname: "videos/big.mov", reason: expect.stringMatching(/200 MB limit \(201 MB\)/) },
+    ]);
     expect(blobs.opened.size).toBe(0);
   });
 
@@ -506,7 +515,7 @@ describe("runBackupTick: resuming and failing", () => {
     expect(refs).toContain(`main/${sameBefore?.name}`);
   });
 
-  it("copies a file again when only the end of its etag changed, so the pool file name stays the same", async () => {
+  it("never overwrites a pool file: a changed etag that gets the same name goes to a name made from the full etag", async () => {
     const blobs = new FakeBlobSource();
     blobs.add("sales-files/a.pdf", "version one!!", { etag: '"abcdef12-first"' });
     const { store, deps, clock } = setup({ blobs });
@@ -517,11 +526,35 @@ describe("runBackupTick: resuming and failing", () => {
     clock.now = DAY2;
     await runBackupTick(deps);
 
+    const newName = `${before.name}.e${sha256Hex('"abcdef12-second"').slice(0, 16)}`;
     const after = await poolEntries(store, "main");
-    expect(after.map((e) => e.name)).toEqual([before.name]);
-    expect(after[0].appProperties.etag).toBe('"abcdef12-second"');
-    expect(read(store, `blobs/main/${before.name}`).toString("utf8")).toBe("version two!!");
-    expect(blobs.opened.get("sales-files/a.pdf")).toBe(2);
+    expect(after.map((e) => e.name).sort()).toEqual([before.name, newName].sort());
+    // The old file is untouched and the older run's index still points at it.
+    expect(read(store, `blobs/main/${before.name}`).toString("utf8")).toBe("version one!!");
+    expect(after.find((e) => e.name === before.name)?.appProperties.etag).toBe('"abcdef12-first"');
+    const day1 = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN1}/blobs-index.json.gz`));
+    expect(day1[0]).toMatchObject({ driveFileName: before.name, driveFileId: before.id, sha256: sha256Hex("version one!!") });
+    expect(JSON.parse(read(store, `daily/${RUN1}/pool-refs.json`).toString("utf8"))).toEqual([`main/${before.name}`]);
+    // The new run uses the new file.
+    expect(read(store, `blobs/main/${newName}`).toString("utf8")).toBe("version two!!");
+    const day2 = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN2}/blobs-index.json.gz`));
+    expect(day2[0]).toMatchObject({ driveFileName: newName, sha256: sha256Hex("version two!!"), etag: '"abcdef12-second"' });
+    expect(JSON.parse(read(store, `daily/${RUN2}/pool-refs.json`).toString("utf8"))).toEqual([`main/${newName}`]);
+  });
+
+  it("does not touch a file it did not write, even one sitting at the name a blob would get", async () => {
+    const blobs = new FakeBlobSource();
+    const item = blobs.add("sales-files/a.pdf", "our bytes");
+    const { store, deps } = setup({ blobs });
+    const blobsFolder = await store.ensureFolder(store.rootId, "blobs");
+    await store.upload(await store.ensureFolder(blobsFolder, "main"), poolFileName(item), Buffer.from("someone else's file"));
+
+    await runBackupTick(deps);
+
+    expect(read(store, `blobs/main/${poolFileName(item)}`).toString("utf8")).toBe("someone else's file");
+    const [entry] = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN1}/blobs-index.json.gz`));
+    expect(entry.driveFileName).toBe(`${poolFileName(item)}.e${sha256Hex(item.etag).slice(0, 16)}`);
+    expect(read(store, `blobs/main/${entry.driveFileName}`).toString("utf8")).toBe("our bytes");
   });
 
   it("stores a very long etag as its hash and still recognises the file the next day", async () => {
@@ -541,44 +574,101 @@ describe("runBackupTick: resuming and failing", () => {
   });
 });
 
+/** A store whose upload of any pool file (name starting "sales-files__") is replaced by `poolUpload`; everything else is real. */
+function withPoolUpload(memory: MemoryDriveStore, poolUpload: () => Promise<never>): DriveStore {
+  return new Proxy(memory, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop === "upload") {
+        return (folderId: string, name: string, ...rest: unknown[]) =>
+          name.startsWith("sales-files__") ? poolUpload() : (value as (...args: unknown[]) => unknown).call(target, folderId, name, ...rest);
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as DriveStore;
+}
+
 describe("runBackupTick: Drive refusing the writes", () => {
-  it("turns a storage quota or permission error into plain English about Shared Drives and Contributor", async () => {
+  const google = (reason: string) => Object.assign(new Error("raw google error"), { code: 403, errors: [{ reason }] });
+
+  it("turns a raw storageQuotaExceeded into the shared DriveAccessError with the Shared Drive hint, before anything is saved", async () => {
     const { store, deps } = setup();
-    const quota = Object.assign(new Error("The user's Drive storage quota has been exceeded."), {
-      code: 403,
-      errors: [{ reason: "storageQuotaExceeded" }],
-    });
-    store.failNth("upload", 1, quota);
+    store.failNth("upload", 1, google("storageQuotaExceeded"));
 
     const error = await runBackupTick(deps).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(DriveAccessError);
-    expect((error as Error).message).toMatch(/Shared Drive/);
-    expect((error as Error).message).toMatch(/Contributor/);
-    expect((error as Error).cause).toBe(quota);
+    expect((error as DriveAccessError).hint).toBe(HINT_SHARED_DRIVE);
     expect(paths(store)).toEqual([]);
   });
 
-  it("does not turn a rate-limit 403 into a permissions message", async () => {
+  it.each(["forbidden", "insufficientFilePermissions"])("turns a raw %s into a DriveAccessError with the Contributor hint", async (reason) => {
     const { store, deps } = setup();
-    store.failNth("upload", 1, Object.assign(new Error("Rate Limit Exceeded"), { code: 403, errors: [{ reason: "userRateLimitExceeded" }] }));
+    store.failNth("upload", 1, google(reason));
     const error = await runBackupTick(deps).catch((e: unknown) => e);
-    expect(error).not.toBeInstanceOf(DriveAccessError);
-    expect((error as Error).message).toBe("Rate Limit Exceeded");
+    expect(error).toBeInstanceOf(DriveAccessError);
+    expect((error as DriveAccessError).hint).toBe(HINT_CONTRIBUTOR);
   });
 
-  it("stops the whole run on a permission error in a pool upload instead of skipping every file", async () => {
+  it.each(["dailyLimitExceeded", "sharingRateLimitExceeded", "userRateLimitExceeded"])("gives %s no Shared Drive advice: it stays the ordinary error", async (reason) => {
+    const { store, deps } = setup();
+    const raw = google(reason);
+    store.failNth("upload", 1, raw);
+    const error = await runBackupTick(deps).catch((e: unknown) => e);
+    expect(error).toBe(raw);
+    expect(error).not.toBeInstanceOf(DriveAccessError);
+  });
+
+  it("passes a DriveAccessError thrown by the store through unchanged", async () => {
+    const { store, deps } = setup();
+    const thrown = new DriveAccessError("Google Drive says this account is not allowed to do that.", HINT_CONTRIBUTOR);
+    store.failNth("upload", 2, thrown);
+    await expect(runBackupTick(deps)).rejects.toBe(thrown);
+  });
+
+  it("stops the whole tick when the store refuses a pool upload with a DriveAccessError: no second try, no skip, no manifest", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "alpha");
+    blobs.add("sales-files/b.pdf", "bravo");
+    const memory = new MemoryDriveStore();
+    const thrown = new DriveAccessError("Google Drive would not store the file.", HINT_SHARED_DRIVE);
+    const { deps } = setup({ store: memory, blobs });
+    deps.store = withPoolUpload(memory, () => Promise.reject(thrown));
+
+    await expect(runBackupTick(deps)).rejects.toBe(thrown);
+
+    expect(blobs.opened.size).toBe(1);
+    expect([...blobs.opened.values()]).toEqual([1]);
+    expect(paths(memory)).not.toContain(`daily/${RUN1}/manifest.json`);
+  });
+
+  it("stops the whole tick on a raw forbidden 403 in a pool upload instead of skipping every file", async () => {
     const blobs = new FakeBlobSource();
     blobs.add("sales-files/a.pdf", "alpha");
     blobs.add("sales-files/b.pdf", "bravo");
     const { store, deps } = setup({ blobs });
-    store.failNth("upload", 5, Object.assign(new Error("forbidden"), { code: 403, errors: [{ reason: "forbidden" }] }));
+    store.failNth("upload", 5, google("forbidden"));
 
-    await expect(runBackupTick(deps)).rejects.toBeInstanceOf(DriveAccessError);
+    const error = await runBackupTick(deps).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DriveAccessError);
+    expect((error as DriveAccessError).hint).toBe(HINT_CONTRIBUTOR);
     expect(paths(store)).not.toContain(`daily/${RUN1}/manifest.json`);
   });
 
-  it("refuses a file Drive says it stored with a different checksum", async () => {
+  it("tries a pool upload again after a rate limit and then succeeds with nothing skipped", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "alpha");
+    const { store, deps } = setup({ blobs });
+    store.failNth("upload", 5, google("sharingRateLimitExceeded"));
+
+    const result = await runBackupTick(deps);
+
+    expect(result).toMatchObject({ status: "complete", skipped: [] });
+    expect(blobs.opened.get("sales-files/a.pdf")).toBe(2);
+  });
+
+  it("refuses a file Drive says it stored with a different checksum, with the shared DriveIntegrityError", async () => {
     const memory = new MemoryDriveStore();
     const lying = new Proxy(memory, {
       get(target, prop) {
@@ -592,7 +682,10 @@ describe("runBackupTick: Drive refusing the writes", () => {
     const { deps } = setup({ store: memory });
     deps.store = lying;
 
-    await expect(runBackupTick(deps)).rejects.toThrow(/incorrectly/);
+    const error = await runBackupTick(deps).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DriveIntegrityError);
+    expect((error as Error).message).toMatch(/incorrectly/);
   });
 });
 
@@ -637,9 +730,11 @@ describe("runBackupTick: encryption", () => {
       [pdf, "top secret pdf contents"],
       [png, "top secret picture"],
     ] as const) {
-      const name = poolFileName(item);
+      const name = poolStoredName(item, dataKey);
+      expect(name).toBe(`${poolFileName(item)}.${dataKeyId(dataKey)}.enc`);
       const stored = read(store, `blobs/${item.store}/${name}`);
       const entry = entries.find((e) => e.pathname === item.pathname)!;
+      expect(entry.driveFileName).toBe(name);
       expect(stored.toString("utf8")).not.toBe(content);
       expect(stored.length).toBe(content.length);
       expect(entry.crypt).toBeDefined();
@@ -656,6 +751,9 @@ describe("runBackupTick: encryption", () => {
     await runBackupTick(deps);
 
     const [file] = await poolEntries(store, "main");
+    const dataKey = openVaultKey(masterKey, manifestOf(store, RUN1).encryption as EncryptionInfo);
+    expect(file.name).toBe(poolStoredName(pdf, dataKey));
+    expect(file.name.endsWith(".enc")).toBe(true);
     expect(Object.keys(file.appProperties).sort()).toEqual(["etag", "nonce", "sha256", "tag"]);
     expect(file.appProperties.sha256).toBe(sha256Hex("payload bytes"));
     expect(file.appProperties.etag).toBe(pdf.etag);
@@ -676,11 +774,12 @@ describe("runBackupTick: encryption", () => {
       decryptBuffer(dataKey, read(store, `daily/${RUN1}/blobs-index.json.gz`), manifest.blobs.index!.crypt!, aadBlobIndex(RUN1))
     );
     const firstEntry = entries.find((e) => e.pathname === first.pathname)!;
-    const stored = read(store, `blobs/main/${poolFileName(first)}`);
+    const firstName = poolStoredName(first, dataKey);
+    const stored = read(store, `blobs/main/${firstName}`);
 
-    expect(() => decryptBuffer(dataKey, stored, firstEntry.crypt!, aadPoolFile("main", poolFileName(second)))).toThrow(TamperedError);
-    expect(() => decryptBuffer(dataKey, stored, firstEntry.crypt!, aadPoolFile("assets", poolFileName(first)))).toThrow(TamperedError);
-    expect(() => decryptBuffer(dataKey, stored, firstEntry.crypt!, aadPoolFile("main", poolFileName(first)))).not.toThrow();
+    expect(() => decryptBuffer(dataKey, stored, firstEntry.crypt!, aadPoolFile("main", poolStoredName(second, dataKey)))).toThrow(TamperedError);
+    expect(() => decryptBuffer(dataKey, stored, firstEntry.crypt!, aadPoolFile("assets", firstName))).toThrow(TamperedError);
+    expect(() => decryptBuffer(dataKey, stored, firstEntry.crypt!, aadPoolFile("main", firstName))).not.toThrow();
   });
 
   it("creates vault-key.json on the first keyed run and reuses it on the second", async () => {
@@ -765,5 +864,391 @@ describe("runBackupTick: encryption", () => {
     ].join("\n");
     for (const secret of secrets) expect(everything).not.toContain(secret);
     expect(store.files().some((f) => f.bytes.includes("plain text that must stay secret"))).toBe(false);
+  });
+});
+
+describe("runBackupTick: pool names and the vault key", () => {
+  it("a keyed run never reuses a plaintext pool file: the plaintext one stays for the older run and the keyed run gets its own .enc file", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    const item = blobs.add("sales-files/a.pdf", "plain then locked");
+    const { store, deps, clock } = setup({ blobs });
+
+    await runBackupTick(deps);
+    clock.now = DAY2;
+    await runBackupTick({ ...deps, masterKey });
+
+    const dataKey = openVaultKey(masterKey, manifestOf(store, RUN2).encryption as EncryptionInfo);
+    const lockedName = poolStoredName(item, dataKey);
+    expect((await poolEntries(store, "main")).map((e) => e.name).sort()).toEqual([poolFileName(item), lockedName].sort());
+    expect(read(store, `blobs/main/${poolFileName(item)}`).toString("utf8")).toBe("plain then locked");
+    expect(read(store, `blobs/main/${lockedName}`).toString("utf8")).not.toBe("plain then locked");
+    const day1 = gunzipJson<BlobIndexEntry[]>(read(store, `daily/${RUN1}/blobs-index.json.gz`));
+    expect(day1[0]).toMatchObject({ driveFileName: poolFileName(item) });
+    expect(day1[0].crypt).toBeUndefined();
+    expect(JSON.parse(read(store, `daily/${RUN2}/pool-refs.json`).toString("utf8"))).toEqual([`main/${lockedName}`]);
+    expect(blobs.opened.get("sales-files/a.pdf")).toBe(2);
+  });
+
+  it("copies a locked pool file again when its own properties lost the nonce and tag", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "locked bytes");
+    const { store, deps, clock } = setup({ blobs, masterKey });
+    await runBackupTick(deps);
+    const [file] = await poolEntries(store, "main");
+    const folder = await store.ensureFolder(await store.ensureFolder(store.rootId, "blobs"), "main");
+    await store.upload(folder, file.name, read(store, `blobs/main/${file.name}`), {
+      appProperties: { sha256: file.appProperties.sha256, etag: file.appProperties.etag },
+    });
+
+    clock.now = DAY2;
+    await runBackupTick(deps);
+
+    expect(blobs.opened.get("sales-files/a.pdf")).toBe(2);
+    const [after] = await poolEntries(store, "main");
+    expect(after.appProperties.nonce).toBeTruthy();
+    expect(after.appProperties.tag).toBeTruthy();
+  });
+
+  it.each([
+    ["a key is given", true],
+    ["no key is given", false],
+  ])("stops with VaultKeyMissingError, writing nothing, when the vault holds locked files but vault-key.json is gone and %s", async (_label, withKey) => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "locked bytes");
+    const { store, deps, clock } = setup({ blobs, masterKey });
+    await runBackupTick(deps);
+    const vaultKey = (await store.list(store.rootId)).find((e) => e.name === "vault-key.json")!;
+    await store.trash(vaultKey.id);
+    const before = store.files().map((f) => `${f.path}:${f.md5}`);
+    const rootBefore = (await store.list(store.rootId)).map((e) => e.name).sort();
+
+    clock.now = DAY2;
+    const error = await runBackupTick({ ...deps, masterKey: withKey ? masterKey : null }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(VaultKeyMissingError);
+    expect((error as Error).message).toMatch(/vault-key\.json/);
+    expect((error as Error).message).toMatch(/never makes a new key/);
+    expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+    expect((await store.list(store.rootId)).map((e) => e.name).sort()).toEqual(rootBefore);
+  });
+
+  it("reads a brand new vault-key.json back, and stops when it is not what was just written", async () => {
+    const memory = new MemoryDriveStore();
+    const racing = new Proxy(memory, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === "upload") {
+          return async (...args: Parameters<MemoryDriveStore["upload"]>) => {
+            const entry = await target.upload(...args);
+            if (args[1] === "vault-key.json") await target.upload(args[0], args[1], Buffer.from("another backup wrote its own key"));
+            return entry;
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const { deps } = setup({ store: memory, masterKey: randomBytes(32) });
+    deps.store = racing;
+
+    const error = await runBackupTick(deps).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DriveIntegrityError);
+    expect((error as Error).message).toMatch(/reads back differently/);
+    expect(paths(memory).some((p) => p.startsWith("daily/"))).toBe(false);
+  });
+});
+
+describe("runBackupTick: pinning the run", () => {
+  it("uses opts.runId instead of today's date, and returns it", async () => {
+    const { store, deps } = setup();
+
+    const result = await runBackupTick(deps, { runId: "2026-12-02" });
+
+    expect(result.runId).toBe("2026-12-02");
+    expect(paths(store)).toContain("daily/2026-12-02/manifest.json");
+    expect(manifestOf(store, "2026-12-02").runId).toBe("2026-12-02");
+    expect(paths(store).some((p) => p.includes(RUN1))).toBe(false);
+  });
+
+  it.each(["tomorrow", "2026-02-30", "2026-12-3", ""])("refuses the run id %j before writing anything", async (runId) => {
+    const { store, deps } = setup();
+    await expect(runBackupTick(deps, { runId })).rejects.toThrow(/runId/);
+    expect(paths(store)).toEqual([]);
+    expect(await store.list(store.rootId)).toEqual([]);
+  });
+
+  it("lets a chain that crosses midnight UTC finish the same run instead of starting another", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "alpha");
+    const { store, deps, clock } = setup({ blobs });
+    const first = await runBackupTick(deps, { budgetMs: 0 });
+    expect(first.status).toBe("in-progress");
+
+    clock.now = DAY2;
+    const second = await runBackupTick(deps, { runId: first.runId });
+
+    expect(second).toMatchObject({ runId: RUN1, status: "complete" });
+    expect(paths(store).some((p) => p.includes(RUN2))).toBe(false);
+  });
+});
+
+describe("runBackupTick: a database half that cannot be trusted is written again", () => {
+  function withOneBlob() {
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "keeps the first tick in progress");
+    return blobs;
+  }
+  async function tablesFolder(store: MemoryDriveStore): Promise<string> {
+    const daily = await store.ensureFolder(store.rootId, "daily");
+    return store.ensureFolder(await store.ensureFolder(daily, RUN1), "tables");
+  }
+
+  it("when a key was added after a plaintext tick, so the manifest never claims locks over plaintext parts", async () => {
+    const masterKey = randomBytes(32);
+    const { store, deps, clock } = setup({ blobs: withOneBlob() });
+    await runBackupTick(deps, { budgetMs: 0 });
+    expect(gunzipJson(read(store, `daily/${RUN1}/tables/clients.part-0001.json.gz`))).toEqual(defaultTables().clients);
+
+    clock.now = new Date("2026-12-03T10:30:00.000Z");
+    const second = await runBackupTick({ ...deps, masterKey });
+
+    expect(second).toMatchObject({ status: "complete", encrypted: true });
+    const manifest = manifestOf(store, RUN1);
+    expect(manifest.startedAt).toBe("2026-12-03T10:30:00.000Z");
+    const dataKey = openVaultKey(masterKey, manifest.encryption as EncryptionInfo);
+    for (const [table, entry] of Object.entries(manifest.tables)) {
+      for (const part of entry.parts) {
+        const stored = read(store, `daily/${RUN1}/tables/${part.file}`);
+        expect(part.crypt).toBeDefined();
+        expect(() => gunzipJson(stored)).toThrow();
+        expect(gunzipJson(decryptBuffer(dataKey, stored, part.crypt!, aadPart(RUN1, part.file)))).toEqual(defaultTables()[table]);
+      }
+    }
+    expect(new Set(paths(store)).size).toBe(paths(store).length);
+  });
+
+  it("when a listed part has gone missing", async () => {
+    const { store, deps } = setup({ blobs: withOneBlob() });
+    await runBackupTick(deps, { budgetMs: 0 });
+    const folder = await tablesFolder(store);
+    const part = (await store.list(folder)).find((e) => e.name === "clients.part-0001.json.gz")!;
+    await store.trash(part.id);
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    const stored = read(store, `daily/${RUN1}/tables/clients.part-0001.json.gz`);
+    expect(manifestOf(store, RUN1).tables.clients.parts[0].sha256).toBe(sha256Hex(stored));
+    expect(gunzipJson(stored)).toEqual(defaultTables().clients);
+  });
+
+  it("when a listed part is not the size the marker says", async () => {
+    const { store, deps } = setup({ blobs: withOneBlob() });
+    await runBackupTick(deps, { budgetMs: 0 });
+    await store.upload(await tablesFolder(store), "teamMembers.part-0001.json.gz", Buffer.from("cut short"));
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    expect(gunzipJson(read(store, `daily/${RUN1}/tables/teamMembers.part-0001.json.gz`))).toEqual(defaultTables().teamMembers);
+  });
+
+  it("when the marker itself is damaged", async () => {
+    const { store, deps } = setup({ blobs: withOneBlob() });
+    await runBackupTick(deps, { budgetMs: 0 });
+    const daily = await store.ensureFolder(store.rootId, "daily");
+    await store.upload(await store.ensureFolder(daily, RUN1), "db-index.json", Buffer.from("{ not json"));
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    expect(manifestOf(store, RUN1).tables.clients.rows).toBe(3);
+  });
+});
+
+describe("runBackupTick: a Blob store that cannot be listed", () => {
+  it("still finishes the database half: the whole store becomes a skipped entry and the run is partial", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.listError = new Error("blob outage");
+    const { store, deps } = setup({ blobs });
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("partial");
+    expect(result.skipped).toEqual([
+      { pathname: "store:main", reason: "could not list this store" },
+      { pathname: "store:assets", reason: "could not list this store" },
+    ]);
+    const manifest = manifestOf(store, RUN1);
+    expect(manifest.status).toBe("partial");
+    expect(manifest.blobs.skipped).toEqual(result.skipped);
+    expect(gunzipJson(read(store, `daily/${RUN1}/tables/clients.part-0001.json.gz`))).toEqual(defaultTables().clients);
+  });
+
+  it("names only the failed store when the other one listed fine, and still copies the files it did list", async () => {
+    const blobs = new FakeBlobSource();
+    const item = blobs.add("sales-files/a.pdf", "main store file");
+    blobs.listError = new BlobListError([item], ["assets"], new Error("assets outage"));
+    const { store, deps } = setup({ blobs });
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("partial");
+    expect(result.skipped).toEqual([{ pathname: "store:assets", reason: "could not list this store" }]);
+    expect(manifestOf(store, RUN1).blobs.count).toBe(1);
+    expect(paths(store)).toContain(`blobs/main/${poolFileName(item)}`);
+  });
+
+  it("still throws when the DRIVE pool cannot be listed", async () => {
+    const memory = new MemoryDriveStore();
+    let mainFolder = "";
+    const broken = new Proxy(memory, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === "ensureFolder") {
+          return async (parent: string, name: string) => {
+            const id = await target.ensureFolder(parent, name);
+            if (name === "main") mainFolder = id;
+            return id;
+          };
+        }
+        if (prop === "list") {
+          return async (folderId: string) => {
+            if (folderId === mainFolder) throw new Error("pool listing down");
+            return target.list(folderId);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "alpha");
+    const { deps } = setup({ store: memory, blobs });
+    deps.store = broken;
+
+    await expect(runBackupTick(deps)).rejects.toThrow("pool listing down");
+    expect(paths(memory)).not.toContain(`daily/${RUN1}/manifest.json`);
+  });
+});
+
+describe("runBackupTick: calls that never answer", () => {
+  it("a Blob read that never resolves becomes a skipped file and the tick still writes the manifest", async () => {
+    const before = tempLeftovers();
+    const blobs = new FakeBlobSource();
+    blobs.add("videos/stuck.mov", "whatever");
+    blobs.onOpen = () => new Promise<Readable>(() => {});
+    const { store, deps } = setup({ blobs });
+
+    const result = await runBackupTick(deps, { budgetMs: 100, graceMs: 100 });
+
+    expect(result.status).toBe("partial");
+    expect(result.skipped).toEqual([{ pathname: "videos/stuck.mov", reason: expect.stringMatching(/too long/) }]);
+    expect(blobs.opened.get("videos/stuck.mov")).toBe(1);
+    expect(paths(store)).toContain(`daily/${RUN1}/manifest.json`);
+    expect(gunzipJson(read(store, `daily/${RUN1}/tables/clients.part-0001.json.gz`))).toEqual(defaultTables().clients);
+    expect(tempLeftovers()).toEqual(before);
+  });
+
+  it("a Blob read that answers only after the deadline has its stream closed", async () => {
+    const blobs = new FakeBlobSource();
+    blobs.add("videos/late.mov", "whatever");
+    let late: Readable | null = null;
+    blobs.onOpen = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      late = new Readable({ read() {} });
+      return late;
+    };
+    const { deps } = setup({ blobs });
+
+    const result = await runBackupTick(deps, { budgetMs: 100, graceMs: 100 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect(result.skipped[0]?.reason).toMatch(/too long/);
+    expect((late as Readable | null)?.destroyed).toBe(true);
+  });
+
+  it("a Drive upload that never resolves becomes a skipped file and the tick still writes the manifest", async () => {
+    const before = tempLeftovers();
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "alpha");
+    const memory = new MemoryDriveStore();
+    const { deps } = setup({ store: memory, blobs });
+    deps.store = withPoolUpload(memory, () => new Promise<never>(() => {}));
+
+    const result = await runBackupTick(deps, { budgetMs: 100, graceMs: 100 });
+
+    expect(result.status).toBe("partial");
+    expect(result.skipped).toEqual([{ pathname: "sales-files/a.pdf", reason: expect.stringMatching(/too long/) }]);
+    expect(blobs.opened.get("sales-files/a.pdf")).toBe(1);
+    expect(paths(memory)).toContain(`daily/${RUN1}/manifest.json`);
+    expect(tempLeftovers()).toEqual(before);
+  });
+});
+
+describe("runBackupTick: empty and large files", () => {
+  function chunked(content: Buffer, size: number): Buffer[] {
+    const out: Buffer[] = [];
+    for (let i = 0; i < content.length; i += size) out.push(content.subarray(i, i + size));
+    return out;
+  }
+
+  it.each([
+    ["locked", true],
+    ["plaintext", false],
+  ])("round trips a 0 byte file and a 4 MB random file, %s, with matching sha256", async (_label, keyed) => {
+    const masterKey = keyed ? randomBytes(32) : null;
+    const big = randomBytes(4 * 1024 * 1024);
+    const blobs = new FakeBlobSource();
+    blobs.add("empty/zero.bin", Buffer.alloc(0));
+    blobs.add("videos/clip.bin", big);
+    blobs.onOpen = (_item, content) => Readable.from(chunked(content, 64 * 1024));
+    const { store, deps } = setup({ blobs, masterKey });
+
+    const result = await runBackupTick(deps);
+
+    expect(result).toMatchObject({ status: "complete", skipped: [] });
+    const manifest = manifestOf(store, RUN1);
+    const dataKey = masterKey ? openVaultKey(masterKey, manifest.encryption as EncryptionInfo) : null;
+    const indexBytes = read(store, `daily/${RUN1}/blobs-index.json.gz`);
+    const entries = gunzipJson<BlobIndexEntry[]>(dataKey ? decryptBuffer(dataKey, indexBytes, manifest.blobs.index!.crypt!, aadBlobIndex(RUN1)) : indexBytes);
+    expect(entries.map((e) => e.size).sort((a, b) => a - b)).toEqual([0, big.length]);
+
+    for (const [pathname, content] of [
+      ["empty/zero.bin", Buffer.alloc(0)],
+      ["videos/clip.bin", big],
+    ] as const) {
+      const entry = entries.find((e) => e.pathname === pathname)!;
+      const stored = read(store, `blobs/main/${entry.driveFileName}`);
+      expect(stored.length).toBe(content.length);
+      expect(entry.sha256).toBe(sha256Hex(content));
+      if (dataKey) {
+        expect(entry.crypt).toBeDefined();
+        expect(content.length === 0 || !stored.equals(content)).toBe(true);
+        expect(decryptBuffer(dataKey, stored, entry.crypt!, aadPoolFile("main", entry.driveFileName)).equals(content)).toBe(true);
+      } else {
+        expect(stored.equals(content)).toBe(true);
+      }
+    }
+  });
+});
+
+describe("runBackupTick: leftover temporary folders", () => {
+  it("removes drive-backup folders left by a killed function, but only the old ones", async () => {
+    const stale = mkdtempSync(join(tmpdir(), "drive-backup-"));
+    const fresh = mkdtempSync(join(tmpdir(), "drive-backup-"));
+    const old = new Date(Date.now() - 20 * 60 * 1000);
+    utimesSync(stale, old, old);
+    try {
+      const { deps } = setup();
+      await runBackupTick(deps);
+      expect(existsSync(stale)).toBe(false);
+      expect(existsSync(fresh)).toBe(true);
+    } finally {
+      rmSync(stale, { recursive: true, force: true });
+      rmSync(fresh, { recursive: true, force: true });
+    }
   });
 });

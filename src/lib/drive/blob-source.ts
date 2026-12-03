@@ -26,6 +26,22 @@ const PAGE_SIZE = 1000;
 type Env = Record<string, string | undefined>;
 type StoreSpec = { store: BlobItem["store"]; access: "private" | "public"; token: string | undefined };
 
+/**
+ * list() could not read one or more stores. `items` holds what the other stores
+ * returned, so a backup can go on without the failed ones (and record them as skipped).
+ */
+export class BlobListError extends Error {
+  readonly items: BlobItem[];
+  readonly failedStores: BlobItem["store"][];
+
+  constructor(items: BlobItem[], failedStores: BlobItem["store"][], cause: unknown) {
+    super(`Could not list the ${failedStores.join(" and ")} Blob store: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "BlobListError";
+    this.items = items;
+    this.failedStores = failedStores;
+  }
+}
+
 /** The `token` option, present only when this store has its own token. */
 function auth(spec: StoreSpec): { token?: string } {
   return spec.token ? { token: spec.token } : {};
@@ -78,7 +94,17 @@ export function createBlobSource(env: Env = process.env): BlobSource {
   return {
     async list() {
       const all: BlobItem[] = [];
-      for (const spec of specs) all.push(...(await listStore(spec)));
+      const failed: BlobItem["store"][] = [];
+      let firstError: unknown;
+      for (const spec of specs) {
+        try {
+          all.push(...(await listStore(spec)));
+        } catch (error) {
+          failed.push(spec.store);
+          firstError ??= error;
+        }
+      }
+      if (failed.length > 0) throw new BlobListError(all, failed, firstError);
       return all;
     },
 
