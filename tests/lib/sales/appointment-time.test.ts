@@ -89,6 +89,22 @@ describe("parseAppointmentTime: date text", () => {
   it("refuses a zone word it does not know", () => {
     expect(read("Nov 30, 2026 2:00 PM BANANA")).toBeNull();
   });
+
+  it.each([
+    ["Nov 30, 2026 2:00 PM (EST)", "2026-11-30T19:00:00Z"],
+    ["Mon, Nov 30, 2026 2:00 PM (PT)", "2026-11-30T22:00:00Z"],
+    ["Nov 30, 2026 2:00 PM GMT-5", "2026-11-30T19:00:00Z"],
+    ["Nov 30, 2026 2:00 PM GMT-05:00", "2026-11-30T19:00:00Z"],
+    ["Nov 30, 2026 2:00 PM UTC+1", "2026-11-30T13:00:00Z"],
+    ["11/30/2026 2:00 PM (UTC)", "2026-11-30T14:00:00Z"],
+  ])("reads a zone written in brackets or as an offset: %s", (text, expected) => {
+    expect(read(text)).toBe(iso(expected));
+  });
+
+  it("refuses an offset that cannot exist", () => {
+    expect(read("Nov 30, 2026 2:00 PM GMT-25")).toBeNull();
+    expect(read("Nov 30, 2026 2:00 PM GMT-5:75")).toBeNull();
+  });
 });
 
 describe("parseAppointmentTime: epoch numbers", () => {

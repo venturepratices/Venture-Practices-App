@@ -79,7 +79,9 @@ function hour24(hour: number, meridiem: string | undefined): number | null {
 }
 
 const ISO_SHAPE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i;
-const TIME = String.raw`(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?(?:\s*([a-z]{1,4}))?`;
+// The zone after the time is one word ("EST", "(PT)") or GMT/UTC with an offset ("GMT-5", "UTC+05:30").
+const TIME = String.raw`(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(?\s*([a-z]{1,4}(?:[+-]\d{1,2}(?::?\d{2})?)?)\s*\)?)?`;
+const GMT_OFFSET = /^(?:gmt|utc)([+-])(\d{1,2})(?::?(\d{2}))?$/i;
 const US_NUMERIC = new RegExp(String.raw`^(\d{1,2})/(\d{1,2})/(\d{4})\s+${TIME}$`, "i");
 const MONTH_FIRST = new RegExp(String.raw`^([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s+(\d{4})\s+${TIME}$`, "i");
 const DAY_FIRST = new RegExp(String.raw`^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)\.?\s+(\d{4})\s+${TIME}$`, "i");
@@ -93,9 +95,16 @@ function offsetOf(text: string): { offsetMinutes: number } | null {
   return { offsetMinutes: match[1] === "-" ? -minutes : minutes };
 }
 
-/** A zone word after the time ("PST", "ET"); undefined when there is none, null when it is not one we know. */
+/** A zone after the time ("PST", "ET", "GMT-5"); undefined when there is none, null when it is not one we know. */
 function zoneWord(word: string | undefined): { offsetMinutes: number } | { zone: string } | undefined | null {
   if (!word) return undefined;
+  const offset = GMT_OFFSET.exec(word);
+  if (offset) {
+    const hours = Number(offset[2]);
+    const minutes = hours * 60 + (offset[3] ? Number(offset[3]) : 0);
+    if (hours > 14 || (offset[3] && Number(offset[3]) > 59)) return null;
+    return { offsetMinutes: offset[1] === "-" ? -minutes : minutes };
+  }
   return ZONE_WORDS[word.toLowerCase()] ?? null;
 }
 
