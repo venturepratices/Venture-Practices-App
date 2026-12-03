@@ -128,6 +128,11 @@ describe("gmail OAuth callback CSRF guard", () => {
     expect(url.searchParams.get("connected")).toBe("1");
     expect(exchangeCodeForTokensMock).toHaveBeenCalledTimes(1);
     expect(saveConnectionMock).toHaveBeenCalledTimes(1);
+    // The Google email must reach storage, since Reply uses it as the From address.
+    expect(saveConnectionMock).toHaveBeenCalledWith(
+      "u1",
+      expect.objectContaining({ googleEmail: "ben@venturepractices.com" })
+    );
     expect(logGmailActionMock).toHaveBeenCalledTimes(1);
     // Audit metadata carries the identifiers only, never raw tokens.
     const auditArgs = logGmailActionMock.mock.calls[0];

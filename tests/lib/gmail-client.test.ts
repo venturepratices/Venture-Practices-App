@@ -1,8 +1,111 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { buildRfc2822, sanitizeEmailForQuery } from "@/lib/gmail/client";
+const getTokenMock = vi.hoisted(() => vi.fn());
+
+// Keep the real OAuth2 client (so getAuthUrl builds a real consent URL, no
+// network) but swap the one network call, getToken, for a stub.
+vi.mock("googleapis", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("googleapis")>();
+  class FakeOAuth2 extends actual.google.auth.OAuth2 {
+    getToken = getTokenMock as unknown as InstanceType<
+      typeof actual.google.auth.OAuth2
+    >["getToken"];
+  }
+  return {
+    ...actual,
+    google: {
+      ...actual.google,
+      auth: { ...actual.google.auth, OAuth2: FakeOAuth2 },
+    },
+  };
+});
+
+import {
+  buildRfc2822,
+  emailFromIdToken,
+  exchangeCodeForTokens,
+  getAuthUrl,
+  GMAIL_SCOPE_READ,
+  GMAIL_SCOPE_SEND,
+  sanitizeEmailForQuery,
+} from "@/lib/gmail/client";
+
+/** Builds an unsigned fake JWT (header.payload.signature) carrying `payload`. */
+function fakeIdToken(payload: unknown): string {
+  const encode = (value: unknown) =>
+    Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+  return `${encode({ alg: "none", typ: "JWT" })}.${encode(payload)}.fake-signature`;
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  getTokenMock.mockReset();
+});
+
+describe("getAuthUrl", () => {
+  it("asks Google for the openid and email scopes alongside the Gmail scopes", () => {
+    vi.stubEnv("GOOGLE_GMAIL_CLIENT_ID", "fake-client-id");
+    vi.stubEnv("GOOGLE_GMAIL_CLIENT_SECRET", "fake-client-secret");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://pm.example.com");
+
+    const scopes = new URL(getAuthUrl("state-nonce")).searchParams.get("scope")?.split(" ");
+
+    expect(scopes).toContain("openid");
+    expect(scopes).toContain("email");
+    expect(scopes).toContain(GMAIL_SCOPE_READ);
+    expect(scopes).toContain(GMAIL_SCOPE_SEND);
+    expect(scopes).not.toContain("profile");
+  });
+});
+
+describe("emailFromIdToken", () => {
+  it("returns the email lowercased", () => {
+    expect(emailFromIdToken(fakeIdToken({ email: "Ben@VenturePractices.com" }))).toBe(
+      "ben@venturepractices.com"
+    );
+  });
+
+  it("returns null when the payload has no email", () => {
+    expect(emailFromIdToken(fakeIdToken({ sub: "123" }))).toBeNull();
+  });
+
+  it("returns null when the email is not a string", () => {
+    expect(emailFromIdToken(fakeIdToken({ email: 42 }))).toBeNull();
+  });
+
+  it("returns null for a token that is not a JWT", () => {
+    expect(emailFromIdToken("garbage")).toBeNull();
+    expect(emailFromIdToken("a.!!!.c")).toBeNull();
+  });
+
+  it("returns null for null or undefined input", () => {
+    expect(emailFromIdToken(null)).toBeNull();
+    expect(emailFromIdToken(undefined)).toBeNull();
+  });
+});
+
+describe("exchangeCodeForTokens", () => {
+  it("captures the lowercased email from the id_token", async () => {
+    vi.stubEnv("GOOGLE_GMAIL_CLIENT_ID", "fake-client-id");
+    vi.stubEnv("GOOGLE_GMAIL_CLIENT_SECRET", "fake-client-secret");
+    getTokenMock.mockResolvedValue({
+      tokens: {
+        access_token: "fake-access",
+        refresh_token: "fake-refresh",
+        expiry_date: Date.now() + 3600_000,
+        scope: `openid email ${GMAIL_SCOPE_READ} ${GMAIL_SCOPE_SEND}`,
+        id_token: fakeIdToken({ email: "Ben@VenturePractices.com" }),
+      },
+    });
+
+    const result = await exchangeCodeForTokens("auth-code");
+
+    expect(getTokenMock).toHaveBeenCalledWith("auth-code");
+    expect(result.googleEmail).toBe("ben@venturepractices.com");
+  });
+});
 
 describe("sanitizeEmailForQuery", () => {
   it("strips disallowed characters", () => {

@@ -31,11 +31,23 @@ import { prisma } from "@/lib/prisma";
 export const GMAIL_SCOPE_READ = "https://www.googleapis.com/auth/gmail.readonly";
 export const GMAIL_SCOPE_SEND = "https://www.googleapis.com/auth/gmail.send";
 
-// What we ask for when a user clicks Connect. Both scopes are requested on
-// the single consent so Reply works right after the first connect — no
-// second round-trip. If Google-wide policy ever forces narrower consent, we
-// can split these between two connect flows without changing storage.
-const REQUESTED_SCOPES = [GMAIL_SCOPE_READ, GMAIL_SCOPE_SEND];
+// Identity scopes. Without these Google leaves the user's email out of the
+// id_token, so googleEmail stays null and Reply has no From address.
+export const GOOGLE_SCOPE_OPENID = "openid";
+export const GOOGLE_SCOPE_EMAIL = "email";
+
+// What we ask for when a user clicks Connect. All four are requested on the
+// single consent so Reply works right after the first connect, with no second
+// round-trip. openid + email are what put the user's email in the id_token,
+// which Reply needs as the From address. If Google-wide policy ever forces
+// narrower consent, we can split these between two connect flows without
+// changing storage.
+const REQUESTED_SCOPES = [
+  GMAIL_SCOPE_READ,
+  GMAIL_SCOPE_SEND,
+  GOOGLE_SCOPE_OPENID,
+  GOOGLE_SCOPE_EMAIL,
+];
 
 export function redirectUri(): string {
   const base = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
@@ -66,10 +78,12 @@ export function getAuthUrl(state: string): string {
     // ever grant — otherwise Google omits refresh_token on re-grants and we
     // end up with a row that can only read for one hour, then dies.
     prompt: "consent",
+    // The openid + email entries in this list are what put the user's email in
+    // the id_token (see emailFromIdToken), which Reply uses as the From address.
     scope: REQUESTED_SCOPES,
     state,
-    // Include the user's email in the id_token so we can tell them which
-    // account they just connected (shown in the connected-state UI).
+    // Fold in anything this user already granted this app earlier, so a
+    // reconnect never narrows their existing consent.
     include_granted_scopes: true,
   });
 }
@@ -101,30 +115,35 @@ export async function exchangeCodeForTokens(code: string): Promise<ExchangedToke
     );
   }
 
-  let googleEmail: string | null = null;
-  if (tokens.id_token) {
-    try {
-      // id_token is a JWT: header.payload.signature. We only read `email` out
-      // of the payload; we don't verify the signature here because the token
-      // came straight from Google over TLS on the token-exchange response.
-      const payloadBase64 = tokens.id_token.split(".")[1];
-      if (payloadBase64) {
-        const payloadJson = Buffer.from(payloadBase64, "base64url").toString("utf8");
-        const payload = JSON.parse(payloadJson) as { email?: string };
-        if (typeof payload.email === "string") googleEmail = payload.email.toLowerCase();
-      }
-    } catch {
-      // Best-effort — not seeing the email is fine, we just show "Connected" without it.
-    }
-  }
-
   return {
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
     expiryDate: new Date(tokens.expiry_date),
     scopes: grantedScopes,
-    googleEmail,
+    googleEmail: emailFromIdToken(tokens.id_token),
   };
+}
+
+/**
+ * Reads the lowercased `email` claim out of a Google id_token, or null if it
+ * isn't there. Never throws: not seeing the email is fine, the UI just shows
+ * "Connected" without it.
+ *
+ * id_token is a JWT: header.payload.signature. We only read the payload; we
+ * don't verify the signature here because the token came straight from Google
+ * over TLS on the token-exchange response.
+ */
+export function emailFromIdToken(idToken: string | null | undefined): string | null {
+  if (!idToken) return null;
+  try {
+    const payloadBase64 = idToken.split(".")[1];
+    if (!payloadBase64) return null;
+    const payloadJson = Buffer.from(payloadBase64, "base64url").toString("utf8");
+    const payload = JSON.parse(payloadJson) as { email?: unknown };
+    return typeof payload.email === "string" ? payload.email.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 interface StoredConnection {
