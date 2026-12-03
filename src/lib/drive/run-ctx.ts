@@ -7,8 +7,8 @@ import type { DriveEntry } from "./types";
 export type Ctx = PoolCtx & {
   runId: string;
   runFolder: string;
-  /** Uploads a small file, checks Drive kept it intact and counts it. */
-  put(folderId: string, name: string, data: Buffer, appProperties?: Record<string, string>): Promise<DriveEntry>;
+  /** Uploads a small file, checks Drive kept it intact and counts it. `hint.knownNew`: see UploadOptions. */
+  put(folderId: string, name: string, data: Buffer, appProperties?: Record<string, string>, hint?: { knownNew?: boolean }): Promise<DriveEntry>;
 };
 
 export function json(value: unknown): Buffer {

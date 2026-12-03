@@ -76,28 +76,77 @@ export async function readDbIndex(store: DriveStore, runFolder: string, dataKey:
   return intact ? index : null;
 }
 
-/** Snapshot once, then write every table as gzip (and encrypted) parts; db-index.json goes up last. */
-export async function writeDatabase(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex> {
+/** The database half must be done within this much function time (counted from the tick's startedAt), or the tick stops with DatabaseHalfTooSlowError. */
+export const DB_HALF_LIMIT_MS = 35_000;
+/** Part uploads at once: enough to hide Drive's per-call delay, few enough not to trip its rate limits. */
+const PART_WORKERS = 4;
+
+/**
+ * Snapshot once, then write every table as gzip (and encrypted) parts; db-index.json goes
+ * up last. Inside a time box: if it is not done by `deadline` (epoch ms) it throws
+ * DatabaseHalfTooSlowError, a hung upload included, and nothing more is written after that
+ * (no marker, so the half is never marked done; a snapshot cannot span ticks).
+ */
+export async function writeDatabase(ctx: Ctx, deps: BackupTickDeps, deadline: number): Promise<DbIndex> {
+  const box = { closed: false };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      box.closed = true;
+      reject(new DatabaseHalfTooSlowError());
+    }, Math.max(0, deadline - Date.now()));
+  });
+  late.catch(() => undefined);
+  const boxed: Ctx = {
+    ...ctx,
+    put: (...args) => {
+      if (box.closed || Date.now() >= deadline) {
+        box.closed = true;
+        return Promise.reject(new DatabaseHalfTooSlowError());
+      }
+      return ctx.put(...args);
+    },
+  };
+  try {
+    return await Promise.race([writeDatabaseNow(boxed, deps), late]);
+  } finally {
+    box.closed = true; // a failed or late half leaves no worker writing behind it
+    clearTimeout(timer);
+  }
+}
+
+async function writeDatabaseNow(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex> {
   const snapshot = await deps.snapshot();
+  // A tables folder this tick makes is empty: its parts can skip the name lookup on their first try.
+  const fresh = !(await ctx.store.list(ctx.runFolder)).some((e) => e.isFolder && e.name === TABLES_FOLDER);
   const tablesFolder = await ctx.store.ensureFolder(ctx.runFolder, TABLES_FOLDER);
   const tables: Record<string, TableEntry> = {};
   /** File name to the md5 of what this tick wrote there, to check every other copy of that name. */
   const written = new Map<string, string>();
 
+  // Every part, in snapshot order; parts go up a few at a time but land in their fixed place.
+  const jobs: { table: string; index: number; chunk: unknown[] }[] = [];
   for (const [table, tableRows] of Object.entries(snapshot.tables)) {
     if (OMITTED_TABLES.includes(table)) continue;
-    const parts: PartEntry[] = [];
-    for (const [i, chunk] of splitParts(tableRows).entries()) {
-      const file = partFileName(table, i + 1);
+    const chunks = splitParts(tableRows);
+    tables[table] = { rows: tableRows.length, parts: new Array<PartEntry>(chunks.length) };
+    chunks.forEach((chunk, index) => jobs.push({ table, index, chunk }));
+  }
+
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < jobs.length) {
+      const { table, index, chunk } = jobs[next++];
+      const file = partFileName(table, index + 1);
       const gzipped = gzipJson(chunk);
       const sealed = ctx.dataKey ? encryptBuffer(ctx.dataKey, gzipped, aadPart(ctx.runId, file)) : { data: gzipped, crypt: undefined };
       // A locked part carries its nonce and tag, so any copy of it can later be proven to open under the current key.
-      await ctx.put(tablesFolder, file, sealed.data, sealed.crypt);
+      await ctx.put(tablesFolder, file, sealed.data, sealed.crypt, fresh ? { knownNew: true } : undefined);
       written.set(file, md5Hex(sealed.data));
-      parts.push({ file, rows: chunk.length, bytes: sealed.data.length, sha256: sha256Hex(sealed.data), ...(sealed.crypt && { crypt: sealed.crypt }) });
+      tables[table].parts[index] = { file, rows: chunk.length, bytes: sealed.data.length, sha256: sha256Hex(sealed.data), ...(sealed.crypt && { crypt: sealed.crypt }) };
     }
-    tables[table] = { rows: tableRows.length, parts };
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(PART_WORKERS, jobs.length) }, worker));
 
   const staleParts = ctx.dataKey ? await lockStaleParts(ctx, ctx.dataKey, tablesFolder, written) : [];
   const dbIndex: DbIndex = {

@@ -2072,6 +2072,9 @@ describe("runBackupTick: the function-time contract", () => {
     blobs.onOpen = () => new Promise<never>(() => undefined);
     const memory = new MemoryDriveStore();
     const { deps } = setup({ store: memory, blobs });
+    blobs.onOpen = null;
+    expect((await runBackupTick(deps, { budgetMs: 0 })).status).toBe("in-progress"); // the database half is done
+    blobs.onOpen = () => new Promise<never>(() => undefined);
     const startedAt = Date.now() - 41_800; // the lease and the writable check took 41.8 s (an extreme case)
     let manifestAt = 0;
     deps.store = new Proxy(memory, {
@@ -2093,5 +2096,113 @@ describe("runBackupTick: the function-time contract", () => {
     expect(result.skipped).toEqual([{ pathname: "sales-files/a.pdf", reason: "took too long to copy" }]);
     expect(manifestAt - startedAt).toBeGreaterThanOrEqual(42_000);
     expect(manifestAt - startedAt).toBeLessThan(42_000 + 1_500);
+  });
+});
+
+describe("runBackupTick: the database half, fast and time-boxed", () => {
+  /** A store whose part uploads take `delayMs` each, recording how many run at once and the options each got. */
+  function slowParts(memory: MemoryDriveStore, delayMs: number) {
+    const seen = { inFlight: 0, maxInFlight: 0, partStarts: [] as number[], partOpts: [] as { name: string; knownNew: boolean }[], otherKnownNew: [] as string[] };
+    const store = new Proxy(memory, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === "upload") {
+          return async (...args: Parameters<MemoryDriveStore["upload"]>) => {
+            const isPart = args[1].includes(".part-");
+            if (isPart) seen.partOpts.push({ name: args[1], knownNew: args[3]?.knownNew === true });
+            else if (args[3]?.knownNew) seen.otherKnownNew.push(args[1]);
+            if (!isPart) return target.upload(...args);
+            seen.partStarts.push(Date.now());
+            seen.inFlight += 1;
+            seen.maxInFlight = Math.max(seen.maxInFlight, seen.inFlight);
+            try {
+              await new Promise((resolve) => setTimeout(resolve, delayMs));
+              return await target.upload(...args);
+            } finally {
+              seen.inFlight -= 1;
+            }
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as DriveStore;
+    return { store, seen };
+  }
+  const manyTables = () => Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`table${String(i).padStart(2, "0")}`, rows(3, `t${i}`)]));
+
+  it("uploads parts a few at a time (at most 4), with the manifest in the same deterministic order", async () => {
+    const memory = new MemoryDriveStore();
+    const { deps } = setup({ store: memory, tables: { ...manyTables(), tasks: rows(45000, "task") } });
+    const { store, seen } = slowParts(memory, 20);
+    deps.store = store;
+
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    expect(seen.maxInFlight).toBeGreaterThanOrEqual(2);
+    expect(seen.maxInFlight).toBeLessThanOrEqual(4);
+    const manifest = manifestOf(memory, RUN1);
+    expect(Object.keys(manifest.tables)).toEqual([...Object.keys(manyTables()), "tasks"]);
+    expect(manifest.tables.tasks.parts.map((p) => p.file)).toEqual(["tasks.part-0001.json.gz", "tasks.part-0002.json.gz", "tasks.part-0003.json.gz"]);
+    expect((await verifyRun(memory, RUN1, { masterKey: null })).problems).toEqual([]);
+  });
+
+  it("tells the store a part is new (knownNew) only when this tick made the tables folder", async () => {
+    const memory = new MemoryDriveStore();
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "keeps the first tick in progress");
+    const { deps } = setup({ store: memory, blobs });
+    const first = slowParts(memory, 0);
+    deps.store = first.store;
+    await runBackupTick(deps, { budgetMs: 0 });
+    expect(first.seen.partOpts.length).toBeGreaterThan(0);
+    expect(first.seen.partOpts.every((p) => p.knownNew)).toBe(true);
+    expect(first.seen.otherKnownNew).toEqual([]);
+
+    // A redo in the same folder: the parts are already there, so no hint.
+    await memory.upload(await memory.ensureFolder(await memory.ensureFolder(memory.rootId, "daily"), RUN1), "db-index.json", Buffer.from("{ not json"));
+    const second = slowParts(memory, 0);
+    deps.store = second.store;
+    await runBackupTick(deps);
+    expect(second.seen.partOpts.length).toBeGreaterThan(0);
+    expect(second.seen.partOpts.some((p) => p.knownNew)).toBe(false);
+  });
+
+  it("stops with DatabaseHalfTooSlowError, writing no marker and no manifest, when the parts cannot finish inside 35 s of function time", async () => {
+    const memory = new MemoryDriveStore();
+    const { deps } = setup({ store: memory, tables: manyTables() });
+    const { store, seen } = slowParts(memory, 100);
+    deps.store = store;
+
+    // 150 ms left, 12 parts at 100 ms each, 4 at a time: two rounds start, the third would come too late.
+    const error = await runBackupTick(deps, { startedAt: Date.now() - 34_850 }).catch((e: unknown) => e);
+    const gaveUpAt = Date.now();
+
+    expect(error).toBeInstanceOf(DatabaseHalfTooSlowError);
+    expect(paths(memory)).not.toContain(`daily/${RUN1}/manifest.json`);
+    // No new upload starts after the tick gave up (ones already in flight may land), and the marker never appears.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(seen.partStarts.filter((at) => at > gaveUpAt)).toEqual([]);
+    expect(seen.partStarts.length).toBeLessThan(Object.keys(manyTables()).length);
+    expect(paths(memory)).not.toContain(`daily/${RUN1}/db-index.json`);
+  });
+
+  it("stops the same way when one part upload never answers", async () => {
+    const memory = new MemoryDriveStore();
+    const { deps } = setup({ store: memory });
+    deps.store = new Proxy(memory, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === "upload") {
+          return (...args: Parameters<MemoryDriveStore["upload"]>) => (args[1].startsWith("clients.part-") ? new Promise<never>(() => undefined) : target.upload(...args));
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as DriveStore;
+
+    const error = await runBackupTick(deps, { startedAt: Date.now() - 34_800 }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DatabaseHalfTooSlowError);
+    expect(paths(memory)).not.toContain(`daily/${RUN1}/db-index.json`);
   });
 });

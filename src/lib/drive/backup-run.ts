@@ -2,7 +2,7 @@ import type { DatabaseSnapshot } from "../backup";
 import { README_FILE, README_TEXT } from "./backup-readme";
 import { lockForeignProgress, readProgress, writeProgress } from "./blob-progress";
 import { VAULT_KEY_FILE, aadBlobIndex, createVaultKey, encryptBuffer, openVaultKey, parseVaultKeyFile } from "./crypto";
-import { readDbIndex, writeDatabase } from "./db-half";
+import { DB_HALF_LIMIT_MS, readDbIndex, writeDatabase } from "./db-half";
 import { DriveIntegrityError } from "./errors";
 import { BLOBS_INDEX_FILE, DAILY_FOLDER, FORMAT_VERSION, MANIFEST_FILE, ManifestError, OMITTED_TABLES, POOL_REFS_FILE, dateKey, gzipJson, isRunId, parseManifest, sha256Hex } from "./format";
 import {
@@ -131,10 +131,10 @@ export async function runBackupTick(deps: BackupTickDeps, opts: BackupTickOption
     runFolder,
     dataKey,
     uploaded: 0,
-    async put(folderId, name, data, appProperties) {
+    async put(folderId, name, data, appProperties, hint) {
       let entry: DriveEntry;
       try {
-        entry = await store.upload(folderId, name, data, { mimeType: mimeFor(name), ...(appProperties && { appProperties }) });
+        entry = await store.upload(folderId, name, data, { mimeType: mimeFor(name), ...(appProperties && { appProperties }), ...(hint?.knownNew && { knownNew: true }) });
       } catch (error) {
         throw explainDriveError(error);
       }
@@ -150,7 +150,7 @@ export async function runBackupTick(deps: BackupTickDeps, opts: BackupTickOption
   if (!root.some((e) => !e.isFolder && e.name === README_FILE)) await ctx.put(store.rootId, README_FILE, Buffer.from(README_TEXT, "utf8"));
 
   // (2) The database, unless an earlier tick already finished it (and, when keyed, finished it locked).
-  const dbIndex = (await readDbIndex(store, runFolder, dataKey)) ?? (await writeDatabase(ctx, deps));
+  const dbIndex = (await readDbIndex(store, runFolder, dataKey)) ?? (await writeDatabase(ctx, deps, timing.start + DB_HALF_LIMIT_MS));
 
   // (3) The files, until the time budget is spent. What earlier ticks settled is kept for a store that cannot be listed now.
   const progress = await readProgress(store, runFolder, runId, dataKey);
