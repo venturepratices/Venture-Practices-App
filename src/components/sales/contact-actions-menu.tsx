@@ -17,6 +17,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 // everyone, so the toast's Undo is the only way back in the app and has to
 // work after the panel has closed.
 
+const UNDO_TOAST_MS = 10_000;
+
 /** Puts the contact back after an Undo: says so and has the page behind show it again, or reports why it could not. */
 async function restoreContact(kind: ContactKind, contactId: string, onRestored: () => void) {
   const result = await setContactArchivedRequest(kind, contactId, false);
@@ -44,7 +46,11 @@ export async function archiveContact(
     return;
   }
   onArchived();
-  toast("Contact archived.", { cancel: { label: "Undo", onClick: () => void restoreContact(kind, contactId, onRestored) } });
+  // Undo is the only way back in the app, so the toast stays up longer than Sonner's default.
+  toast("Contact archived.", {
+    duration: UNDO_TOAST_MS,
+    cancel: { label: "Undo", onClick: () => void restoreContact(kind, contactId, onRestored) },
+  });
 }
 
 export function ContactActionsMenu({

@@ -98,6 +98,15 @@ describe("archiveContact", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it("keeps the Undo toast up for 10 seconds, since it is the only way back in the app", async () => {
+    setContactArchivedRequest.mockResolvedValue(ok);
+    await archiveContact("person", "p1", { onArchived: vi.fn(), onRestored: vi.fn() });
+    expect(toast).toHaveBeenCalledExactlyOnceWith("Contact archived.", {
+      duration: 10000,
+      cancel: { label: "Undo", onClick: expect.any(Function) },
+    });
+  });
+
   it("archives an organization through the same route with its own kind", async () => {
     setContactArchivedRequest.mockResolvedValue(ok);
     await archiveContact("organization", "o1", { onArchived: vi.fn(), onRestored: vi.fn() });

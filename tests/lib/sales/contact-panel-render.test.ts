@@ -330,7 +330,9 @@ describe("ContactPanelBody's three-dots menu", () => {
     const group = /<div class="([^"]*)"><button[^>]*aria-label="Actions for Sarah K\."/.exec(header)?.[1] ?? "";
     expect(group).toMatch(/\bml-auto\b/);
     expect(group).toMatch(/\bshrink-0\b/);
-    const widths = [...header.matchAll(/\b(?:min-|max-)?w-\[(\d+)px\]/g)].map((match) => Number(match[1]));
-    expect(widths.every((width) => width <= 375)).toBe(true);
+    // Fixed pixel widths in the header (the two 30px buttons): there are some, and none is wider than the screen.
+    const widths = [...header.matchAll(/\b(?:min-|max-)?(?:w|size)-\[(\d+)px\]/g)].map((match) => Number(match[1]));
+    expect(widths.length).toBeGreaterThan(0);
+    expect(Math.max(...widths)).toBeLessThanOrEqual(375);
   });
 });
