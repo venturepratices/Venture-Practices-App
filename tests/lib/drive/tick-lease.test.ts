@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import { LEASE_MS, LOCK_FILE, isHeld, takeLease } from "@/lib/drive/tick-lease";
+import { LEASE_MS, LEASE_SETTLE_MS, LOCK_FILE, isHeld, takeLease as takeLeaseWithOptions } from "@/lib/drive/tick-lease";
 import type { DriveStore } from "@/lib/drive/types";
 
 // The tick lease keeps two ticks of one vault from overlapping. It lives in
@@ -11,6 +11,33 @@ import type { DriveStore } from "@/lib/drive/types";
 const RUN = "2026-12-03";
 const T = Date.parse("2026-12-03T03:30:00Z");
 const now = () => new Date(T);
+
+/** takeLease that does not really wait out the settle delay (the settle tests pass their own sleep). */
+function takeLease(store: DriveStore, runId: string, holder: string, clock: () => Date, opts: Parameters<typeof takeLeaseWithOptions>[4] = {}) {
+  return takeLeaseWithOptions(store, runId, holder, clock, { sleep: async () => {}, ...opts });
+}
+
+/** A fake clock: sleep() moves time on and runs what was scheduled to happen by then, in order. */
+function fakeClock() {
+  let t = 0;
+  const scheduled: { at: number; run: () => Promise<void> }[] = [];
+  const sleeps: number[] = [];
+  return {
+    sleeps,
+    /** Runs `run` once `ms` of fake time have passed since the start. */
+    at(ms: number, run: () => Promise<void>) {
+      scheduled.push({ at: ms, run });
+    },
+    async sleep(ms: number) {
+      sleeps.push(ms);
+      t += ms;
+      for (const item of scheduled.filter((s) => s.at <= t).sort((a, b) => a.at - b.at)) {
+        scheduled.splice(scheduled.indexOf(item), 1);
+        await item.run();
+      }
+    },
+  };
+}
 
 async function runFolder(store: MemoryDriveStore): Promise<string> {
   return store.ensureFolder(await store.ensureFolder(store.rootId, "daily"), RUN);
@@ -90,9 +117,9 @@ function withRival(
   raw: MemoryDriveStore,
   folderId: string,
   rival: Rival,
-  when: "always" | "after-our-write",
+  when: "always" | "after-our-write" | "on-demand",
   rivalDownloadFails = false
-): { store: DriveStore; writes: Record<string, unknown>[] } {
+): { store: DriveStore; writes: Record<string, unknown>[]; reveal: () => void } {
   let visible = when === "always";
   const writes: Record<string, unknown>[] = [];
   const entry = { id: rival.id, name: LOCK_FILE, isFolder: false, size: 10, md5: null, modifiedTime: new Date(T).toISOString(), appProperties: {} };
@@ -118,14 +145,20 @@ function withRival(
         return async (...args: unknown[]) => {
           if (args[1] === LOCK_FILE) writes.push(JSON.parse((args[2] as Buffer).toString("utf8")) as Record<string, unknown>);
           const done = await call(...args);
-          if (args[1] === LOCK_FILE) visible = true;
+          if (args[1] === LOCK_FILE && when === "after-our-write") visible = true;
           return done;
         };
       }
       return (value as (...a: unknown[]) => unknown).bind(target);
     },
   }) as unknown as DriveStore;
-  return { store, writes };
+  return {
+    store,
+    writes,
+    reveal: () => {
+      visible = true;
+    },
+  };
 }
 
 const HELD = { startedAt: T - 5_000, holder: "rival" };
@@ -323,6 +356,109 @@ describe("takeLease with two lock files of the same name", () => {
     expect(lease).not.toBeNull();
     // A second take-over by the same holder id finds our own lock held, as for any holder.
     expect(await takeLease(raw, RUN, "me", now)).toBeNull();
+  });
+});
+
+describe("takeLease: the settle delay", () => {
+  const rivalLock = { startedAt: T, holder: "rival" };
+
+  it("costs exactly one settle delay when the lease is quiet, and the settle is longer than one Drive write", async () => {
+    const clock = fakeClock();
+    const raw = new MemoryDriveStore();
+    expect(await takeLease(raw, RUN, "me", now, { sleep: (ms) => clock.sleep(ms) })).not.toBeNull();
+    expect(clock.sleeps).toEqual([LEASE_SETTLE_MS]);
+    expect(LEASE_SETTLE_MS).toBeGreaterThanOrEqual(2_000);
+    expect(readLock(raw)).toEqual({ startedAt: T, holder: "me" });
+  });
+
+  it("costs the same for taking over an expired lease, and nothing when the lease is held at the first read", async () => {
+    const takeover = fakeClock();
+    const raw = new MemoryDriveStore();
+    await seedLock(raw, { startedAt: T - LEASE_MS, holder: "crashed" });
+    expect(await takeLease(raw, RUN, "me", now, { sleep: (ms) => takeover.sleep(ms) })).not.toBeNull();
+    expect(takeover.sleeps).toEqual([LEASE_SETTLE_MS]);
+
+    const held = fakeClock();
+    const busy = new MemoryDriveStore();
+    await seedLock(busy, { startedAt: T - 1_000, holder: "other" });
+    expect(await takeLease(busy, RUN, "me", now, { sleep: (ms) => held.sleep(ms) })).toBeNull();
+    expect(held.sleeps).toEqual([]);
+  });
+
+  it("detects a rival write that lands AFTER our first read-back, while we wait", async () => {
+    // B read "free" before our write landed; its own write lands 1 second after our read-back.
+    const clock = fakeClock();
+    const raw = new MemoryDriveStore();
+    clock.at(1_000, async () => {
+      await raw.upload(await runFolder(raw), LOCK_FILE, Buffer.from(JSON.stringify(rivalLock)));
+    });
+    expect(await takeLease(raw, RUN, "me", now, { sleep: (ms) => clock.sleep(ms) })).toBeNull();
+    expect(readLock(raw)).toEqual(rivalLock); // the rival's lease stands; ours was overwritten, so there is nothing of ours to reset
+  });
+
+  it("does not release the winner's lock when it backs off after being overwritten", async () => {
+    const clock = fakeClock();
+    const raw = new MemoryDriveStore();
+    clock.at(500, async () => {
+      await raw.upload(await runFolder(raw), LOCK_FILE, Buffer.from(JSON.stringify(rivalLock)));
+    });
+    const { store, writes } = withRival(raw, await runFolder(raw), { id: "none", lock: {} }, "on-demand");
+    expect(await takeLease(store, RUN, "me", now, { sleep: (ms) => clock.sleep(ms) })).toBeNull();
+    expect(writes).toEqual([{ startedAt: T, holder: "me" }]); // our claim only: no reset write over the rival's lock
+  });
+
+  it("looks for a duplicate lock file AFTER the settle, so one created while we waited is seen", async () => {
+    const raw = new MemoryDriveStore();
+    const { store, reveal } = withRival(raw, await runFolder(raw), { id: "a-rival", lock: rivalLock }, "on-demand");
+    expect(await takeLease(store, RUN, "me", now, { sleep: async () => reveal() })).toBeNull();
+    expect(readLock(raw)).toEqual({ startedAt: 0, holder: "me", releasedAt: T }); // our own lock reset
+  });
+
+  it("backs off at the first read-back without waiting when it was already overwritten", async () => {
+    const clock = fakeClock();
+    const raw = new MemoryDriveStore();
+    const { store } = watched(raw, async (name) => {
+      if (name === LOCK_FILE && readLock(raw)?.holder === "me") {
+        await raw.upload(await runFolder(raw), LOCK_FILE, Buffer.from(JSON.stringify(rivalLock)));
+      }
+    });
+    expect(await takeLease(store, RUN, "me", now, { sleep: (ms) => clock.sleep(ms) })).toBeNull();
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it("a rival write that lands after the settle window is out of reach (the known limit that sizes the settle)", async () => {
+    const clock = fakeClock();
+    const raw = new MemoryDriveStore();
+    clock.at(LEASE_SETTLE_MS + 1_000, async () => {
+      await raw.upload(await runFolder(raw), LOCK_FILE, Buffer.from(JSON.stringify(rivalLock)));
+    });
+    expect(await takeLease(raw, RUN, "me", now, { sleep: (ms) => clock.sleep(ms) })).not.toBeNull();
+  });
+
+  it("releases our lock and rethrows when the read after the settle throws", async () => {
+    const raw = new MemoryDriveStore();
+    // download 1 is the first read-back; the second is the one after the settle.
+    raw.failNth("download", 2, new Error("Drive read failed"));
+    await expect(takeLease(raw, RUN, "me", now)).rejects.toThrow("Drive read failed");
+    expect(readLock(raw)).toEqual({ startedAt: 0, holder: "me", releasedAt: T });
+  });
+
+  it("really waits (a timer) when no sleep is injected", async () => {
+    vi.useFakeTimers();
+    try {
+      const raw = new MemoryDriveStore();
+      let done = false;
+      const pending = takeLeaseWithOptions(raw, RUN, "me", now).then((lease) => {
+        done = true;
+        return lease;
+      });
+      await vi.advanceTimersByTimeAsync(LEASE_SETTLE_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

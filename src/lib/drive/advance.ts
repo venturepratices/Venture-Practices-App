@@ -81,6 +81,8 @@ export type AdvanceDeps = {
   alert?: AlertFn;
   /** Names this call in the lease file. */
   holder?: string;
+  /** Waits `ms` (the lease's settle delay). Left out: a real timer. */
+  sleep?: (ms: number) => Promise<void>;
   /** Left out: process.env. */
   env?: Env;
 };
@@ -133,7 +135,7 @@ async function advance(options: AdvanceOptions, deps: AdvanceDeps, alert: AlertF
   if (!primary) return { skipped: "drive-not-configured" };
   const masterKey = parseMasterKey(env.BACKUP_ENCRYPTION_KEY);
 
-  const lease = await takeLease(primary, runId, deps.holder ?? randomUUID(), now);
+  const lease = await takeLease(primary, runId, deps.holder ?? randomUUID(), now, { sleep: deps.sleep });
   if (!lease) return { skipped: "tick-in-progress" };
   try {
     await primary.checkWritable();

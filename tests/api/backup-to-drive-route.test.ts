@@ -29,6 +29,11 @@ vi.mock("@/lib/drive/backup-run", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/drive/backup-run")>()),
   runBackupTick: m.runBackupTick,
 }));
+// The real backup step runs under the route here: its lease must not really wait out the settle delay.
+vi.mock("@/lib/drive/tick-lease", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/drive/tick-lease")>();
+  return { ...real, takeLease: (...args: Parameters<typeof real.takeLease>) => real.takeLease(args[0], args[1], args[2], args[3], { ...args[4], settleMs: 0 }) };
+});
 vi.mock("@/lib/drive/alerts", () => ({ alertAdmins: m.alertAdmins }));
 vi.mock("@/lib/drive/google-store", () => ({ createGoogleDriveStore: m.createGoogleDriveStore }));
 vi.mock("@/lib/drive/blob-source", () => ({ createBlobSource: m.createBlobSource }));

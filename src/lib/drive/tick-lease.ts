@@ -10,7 +10,10 @@ import type { DriveStore } from "./types";
  *
  * The lease is read, then written, then read back by the id the write returned: Drive has no
  * compare-and-swap, so when two ticks both saw "free" the last writer's lease stands and the
- * other one backs off.
+ * other one backs off. One read-back is not enough: a tick B that read "free" before our write
+ * landed can write after our read-back, and both would then read back their own name and run.
+ * So after the first read-back we wait LEASE_SETTLE_MS (longer than one Drive write takes) and
+ * read by id again: whoever wrote last is the name left in the file, and everyone else sees it.
  *
  * Two ticks that CREATE the file at the same instant leave two files of that name, each tick
  * reading its own. So after the by-id read-back the folder is listed once more (best effort: a
@@ -30,8 +33,21 @@ import type { DriveStore } from "./types";
 export const LOCK_FILE = "_tick-lock.json";
 /** A lease younger than this is held. A crashed tick frees its lease by simply getting old. */
 export const LEASE_MS = 90_000;
+/**
+ * How long a new lease waits before it is trusted. Longer than one Drive write (200 to 500 ms,
+ * with room for a slow one), because that is how late a rival that read "free" before us can
+ * still write. It counts inside the function's minute (advance.ts measures from its start).
+ */
+export const LEASE_SETTLE_MS = 2_500;
 
 type Lock = { startedAt: number | null; holder: string | null };
+
+export type LeaseOptions = {
+  /** Left out: LEASE_SETTLE_MS. 0 does not wait at all. */
+  settleMs?: number;
+  /** Left out: a real timer. */
+  sleep?: (ms: number) => Promise<void>;
+};
 
 export type Lease = {
   /** Frees the lease. Never throws. */
@@ -39,7 +55,9 @@ export type Lease = {
 };
 
 /** The lease, or null when another tick holds it. Nothing is written when it is held at the first read. */
-export async function takeLease(store: DriveStore, runId: string, holder: string, now: () => Date): Promise<Lease | null> {
+export async function takeLease(store: DriveStore, runId: string, holder: string, now: () => Date, options: LeaseOptions = {}): Promise<Lease | null> {
+  const settleMs = options.settleMs ?? LEASE_SETTLE_MS;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const dailyFolder = await store.ensureFolder(store.rootId, DAILY_FOLDER);
   const runFolder = await store.ensureFolder(dailyFolder, runId);
 
@@ -68,11 +86,16 @@ export async function takeLease(store: DriveStore, runId: string, holder: string
 
   try {
     if ((await readLockById(store, written.id)).holder !== holder) return null; // another tick wrote after us
+    // A rival that read "free" before our write landed may still be about to write: give it time, then
+    // look again. Its write overwrites ours (same file), so what is in the file now is the last writer.
+    if (settleMs > 0) await sleep(settleMs);
+    if ((await readLockById(store, written.id)).holder !== holder) return null;
   } catch (error) {
     await release(); // best effort, never throws: do not leave a fresh lock holding for 90 seconds
     throw error;
   }
 
+  // Looked at after the settle, so a duplicate file created while we waited is seen too.
   if (await lostToDuplicate(store, runFolder, written.id, holder, now)) {
     // Our own file is reset (the rival's is never touched), or the next link of the chain would find
     // it held for up to 90 seconds after the rival has finished.

@@ -8,7 +8,7 @@ import { WrongKeyError } from "@/lib/drive/crypto";
 import { DriveAccessError } from "@/lib/drive/errors";
 import { dateKey } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import { LOCK_FILE } from "@/lib/drive/tick-lease";
+import { LEASE_SETTLE_MS, LOCK_FILE } from "@/lib/drive/tick-lease";
 import type { DriveStore, Manifest } from "@/lib/drive/types";
 
 import { FakeBlobSource, defaultTables, fakeSnapshot } from "./backup-fixtures";
@@ -86,6 +86,8 @@ type Rig = {
   deps: AdvanceDeps;
   alerts: Alert[];
   clock: { t: number };
+  /** The waits the lease asked for (the fake sleep does not really wait, nor move the clock). */
+  sleeps: number[];
 };
 
 function rig(opts: { mirror?: boolean; env?: Env } = {}): Rig {
@@ -98,7 +100,11 @@ function rig(opts: { mirror?: boolean; env?: Env } = {}): Rig {
 
   const alerts: Alert[] = [];
   const clock = { t: NOW.getTime() };
+  const sleeps: number[] = [];
   const deps: AdvanceDeps = {
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
     primary,
     mirror,
     blobs: new FakeBlobSource(),
@@ -110,7 +116,7 @@ function rig(opts: { mirror?: boolean; env?: Env } = {}): Rig {
     holder: "holder-1",
     env: opts.env ?? { BACKUP_ENCRYPTION_KEY: MASTER_KEY_B64, VERCEL_GIT_COMMIT_SHA: "abc1234" },
   };
-  return { first, second, deps, alerts, clock };
+  return { first, second, deps, alerts, clock, sleeps };
 }
 
 const nameOf = new Map<unknown, string>();
@@ -1068,6 +1074,43 @@ describe("advanceBackup: the lease around the whole step", () => {
     expect(m.runBackupTick).not.toHaveBeenCalled();
     expect(m.calls).toEqual(["lock:acquire"]);
     expect(await readLock(first, RUN)).toEqual({ startedAt: clock.t, holder: "rival" });
+  });
+});
+
+describe("advanceBackup: the lease settle delay", () => {
+  it("costs exactly one settle delay for a quiet lease, and none when the lease is held", async () => {
+    const quiet = rig();
+    await advanceBackup({ chain: 0, verify: false }, quiet.deps);
+    expect(quiet.sleeps).toEqual([LEASE_SETTLE_MS]);
+
+    const busy = rig();
+    await seedLock(busy.first, RUN, { startedAt: busy.clock.t - 1_000, holder: "other" });
+    expect(await advanceBackup({ chain: 0, verify: false }, busy.deps)).toEqual({ skipped: "tick-in-progress" });
+    expect(busy.sleeps).toEqual([]);
+  });
+
+  it("counts toward the minute: the tidy-up is put off when the settle plus the tick pass 20 seconds", async () => {
+    for (const [tickMs, deferred] of [[17_500, false], [17_501, true]] as const) {
+      const { deps, clock } = rig();
+      deps.sleep = async (ms) => {
+        clock.t += ms; // the settle really passes
+      };
+      m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
+        clock.t += tickMs;
+        return tickResult({ runId: opts.runId });
+      });
+      expect(asResult(await advanceBackup({ chain: 0, verify: false }, deps)).tidyDeferred).toBe(deferred);
+    }
+  });
+
+  it("backs off, running nothing, when a rival's write lands while it waits", async () => {
+    const { deps, first, clock } = rig();
+    deps.sleep = async () => {
+      await seedLock(first, RUN, { startedAt: clock.t, holder: "rival" });
+    };
+    expect(await advanceBackup({ chain: 0, verify: false }, deps)).toEqual({ skipped: "tick-in-progress" });
+    expect(m.runBackupTick).not.toHaveBeenCalled();
+    expect(m.calls).toEqual(["lock:acquire"]); // our claim only: nothing was reset over the rival's lock
   });
 });
 
