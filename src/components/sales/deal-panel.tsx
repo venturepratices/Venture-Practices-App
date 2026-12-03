@@ -20,7 +20,7 @@ import { ActivityComposer, type ComposerHandle } from "@/components/sales/activi
 import { DealDetails } from "@/components/sales/deal-details";
 import { DealFiles } from "@/components/sales/deal-files";
 import { DealNotes } from "@/components/sales/deal-notes";
-import { GmailThreadsSection } from "@/components/sales/gmail-threads-section";
+import { ConversationsSection } from "@/components/sales/conversations-section";
 import { DealPanelHeader, PanelCloseButton } from "@/components/sales/deal-panel-header";
 import { NextSteps } from "@/components/sales/next-steps";
 import { PanelTimeline } from "@/components/sales/timeline/panel-timeline";
@@ -331,9 +331,9 @@ export function DealPanelContent({
 
         <DealNotes notes={data.notes} now={now} />
 
-        <GmailThreadsSection
+        <ConversationsSection
           dealId={deal.id}
-          email={deal.person?.email ?? null}
+          personEmail={deal.person?.email ?? null}
           personName={deal.person?.name ?? null}
         />
 

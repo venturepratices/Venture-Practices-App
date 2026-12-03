@@ -272,7 +272,7 @@ function ThreadRow({ summary, onOpen }: { summary: ThreadSummary; onOpen: () => 
   );
 }
 
-function ThreadPane({
+export function ThreadPane({
   threadId,
   replyTo,
   personName,
@@ -528,7 +528,7 @@ function initials(name: string): string {
 }
 
 // Today shows the time, anything older a short date (Gmail style).
-function formatWhen(iso: string): string {
+export function formatWhen(iso: string): string {
   const d = new Date(iso);
   if (formatDate(d) === formatDate(new Date())) {
     return d.toLocaleTimeString("en-US", { timeZone: APP_TIME_ZONE, hour: "numeric", minute: "2-digit" });
