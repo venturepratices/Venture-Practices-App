@@ -1,0 +1,208 @@
+import { describe, expect, it } from "vitest";
+
+import { ManifestError } from "@/lib/drive/format";
+import { MemoryDriveStore } from "@/lib/drive/memory-store";
+import { listRuns, readManifest } from "@/lib/drive/runs";
+import type { Manifest } from "@/lib/drive/types";
+
+import { makeManifest } from "./fixtures";
+
+/** Creates `<root>/<kind>/<name>/` and, when given, writes a manifest.json into it. */
+async function addRun(
+  store: MemoryDriveStore,
+  kind: "daily" | "monthly",
+  name: string,
+  manifest?: Manifest | string
+): Promise<string> {
+  const kindFolder = await store.ensureFolder(store.rootId, kind);
+  const folder = await store.ensureFolder(kindFolder, name);
+  if (manifest !== undefined) {
+    const text = typeof manifest === "string" ? manifest : JSON.stringify(manifest);
+    await store.upload(folder, "manifest.json", Buffer.from(text));
+  }
+  return folder;
+}
+
+const NOW = new Date("2026-12-03T15:30:00Z");
+
+describe("readManifest", () => {
+  it("returns the manifest when manifest.json is present and valid", async () => {
+    const store = new MemoryDriveStore();
+    const manifest = makeManifest();
+    const folder = await addRun(store, "daily", "2026-12-03", manifest);
+    expect(await readManifest(store, folder)).toEqual(manifest);
+  });
+
+  it("returns null when manifest.json is absent", async () => {
+    const store = new MemoryDriveStore();
+    const folder = await addRun(store, "daily", "2026-12-03");
+    await store.upload(folder, "tables.part", Buffer.from("x"));
+    expect(await readManifest(store, folder)).toBeNull();
+  });
+
+  it("throws ManifestError when manifest.json is present but invalid", async () => {
+    const store = new MemoryDriveStore();
+    const folder = await addRun(store, "daily", "2026-12-03", '{"formatVersion":1}');
+    await expect(readManifest(store, folder)).rejects.toBeInstanceOf(ManifestError);
+  });
+
+  it("does not mistake a folder called manifest.json for the manifest", async () => {
+    const store = new MemoryDriveStore();
+    const folder = await addRun(store, "daily", "2026-12-03");
+    await store.ensureFolder(folder, "manifest.json");
+    expect(await readManifest(store, folder)).toBeNull();
+  });
+
+  it("lets a store failure through instead of calling the run incomplete", async () => {
+    const store = new MemoryDriveStore();
+    const folder = await addRun(store, "daily", "2026-12-03", makeManifest());
+    const outage = new Error("Drive is down");
+    store.failNth("download", 1, outage);
+    await expect(readManifest(store, folder)).rejects.toBe(outage);
+  });
+});
+
+describe("listRuns", () => {
+  it("returns nothing for an empty vault and for a vault with no daily or monthly folder", async () => {
+    const store = new MemoryDriveStore();
+    expect(await listRuns(store, NOW)).toEqual([]);
+    await store.ensureFolder(store.rootId, "blobs");
+    await store.upload(store.rootId, "README-HOW-TO-READ-THIS-BACKUP.txt", Buffer.from("hi"));
+    expect(await listRuns(store, NOW)).toEqual([]);
+  });
+
+  it("ignores names that do not match the run patterns, and plain files", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-03", makeManifest());
+    for (const junk of ["tmp", "2026-12-3", "2026-13-01", "2026-12-03-copy", "latest", "2026-12"]) {
+      await addRun(store, "daily", junk, makeManifest());
+    }
+    const daily = await store.ensureFolder(store.rootId, "daily");
+    await store.upload(daily, "2026-12-05", Buffer.from("a file that has a run name"));
+    await addRun(store, "monthly", "2026-12", makeManifest());
+    for (const junk of ["2026-12-03", "2026-13", "december"]) {
+      await addRun(store, "monthly", junk, makeManifest());
+    }
+    // Stray folders beside daily/ and monthly/ are never read as runs.
+    const strays = await store.ensureFolder(store.rootId, "2026-11-30");
+    await store.upload(strays, "manifest.json", Buffer.from(JSON.stringify(makeManifest())));
+
+    const runs = await listRuns(store, NOW);
+
+    expect(runs.map((r) => `${r.kind}:${r.runId}`)).toEqual(["daily:2026-12-03", "monthly:2026-12"]);
+  });
+
+  it("marks a folder without manifest.json as not complete", async () => {
+    const store = new MemoryDriveStore();
+    const folder = await addRun(store, "daily", "2026-12-03");
+    await store.upload(folder, "blobs-index.json.gz", Buffer.from("partial work"));
+
+    const [run] = await listRuns(store, NOW);
+
+    expect(run).toMatchObject({ runId: "2026-12-03", folderId: folder, kind: "daily", complete: false, manifest: null });
+  });
+
+  it("marks a folder with a valid manifest.json as complete and returns the manifest", async () => {
+    const store = new MemoryDriveStore();
+    const manifest = makeManifest();
+    const folder = await addRun(store, "daily", "2026-12-03", manifest);
+
+    const [run] = await listRuns(store, NOW);
+
+    expect(run).toMatchObject({ runId: "2026-12-03", folderId: folder, kind: "daily", complete: true });
+    expect(run.manifest).toEqual(manifest);
+  });
+
+  it("lists a run with an unreadable manifest as incomplete, without throwing", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-03", "this is not json");
+    await addRun(store, "daily", "2026-12-02", '{"formatVersion":1}');
+    await addRun(store, "daily", "2026-12-01", makeManifest({ runId: "2026-12-01" }));
+
+    const runs = await listRuns(store, NOW);
+
+    expect(runs.map((r) => [r.runId, r.complete])).toEqual([
+      ["2026-12-03", false],
+      ["2026-12-02", false],
+      ["2026-12-01", true],
+    ]);
+    expect(runs[0].manifest).toBeNull();
+  });
+
+  it("lists newest first, daily and monthly together, with a daily before a monthly of the same date", async () => {
+    const store = new MemoryDriveStore();
+    for (const id of ["2026-11-30", "2026-12-02", "2026-12-01", "2026-10-15"]) {
+      await addRun(store, "daily", id, makeManifest({ runId: id }));
+    }
+    for (const id of ["2026-12", "2026-11", "2026-10"]) {
+      await addRun(store, "monthly", id, makeManifest());
+    }
+
+    const runs = await listRuns(store, NOW);
+
+    expect(runs.map((r) => `${r.kind}:${r.runId}`)).toEqual([
+      "daily:2026-12-02",
+      "daily:2026-12-01",
+      "monthly:2026-12",
+      "daily:2026-11-30",
+      "monthly:2026-11",
+      "daily:2026-10-15",
+      "monthly:2026-10",
+    ]);
+  });
+
+  it("reports ageDays as whole UTC days between now and the run date", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-03", makeManifest());
+    await addRun(store, "daily", "2026-11-30", makeManifest());
+    await addRun(store, "daily", "2026-11-03", makeManifest());
+    await addRun(store, "monthly", "2026-11", makeManifest());
+
+    const byId = Object.fromEntries((await listRuns(store, NOW)).map((r) => [`${r.kind}:${r.runId}`, r.ageDays]));
+
+    expect(byId["daily:2026-12-03"]).toBe(0);
+    expect(byId["daily:2026-11-30"]).toBe(3);
+    expect(byId["daily:2026-11-03"]).toBe(30);
+    expect(byId["monthly:2026-11"]).toBe(32);
+  });
+
+  it("counts a run dated 3 days before now as 3 days old at any time of day", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-11-30", makeManifest());
+    for (const now of ["2026-12-03T00:00:00Z", "2026-12-03T23:59:59Z"]) {
+      const [run] = await listRuns(store, new Date(now));
+      expect(run.ageDays, now).toBe(3);
+    }
+  });
+
+  it("works across a month and year boundary", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-31", makeManifest());
+    const [run] = await listRuns(store, new Date("2027-01-02T08:00:00Z"));
+    expect(run.ageDays).toBe(2);
+  });
+
+  it("never reports a negative age", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-04", makeManifest());
+    const [run] = await listRuns(store, NOW);
+    expect(run.ageDays).toBe(0);
+  });
+
+  it("lets a store failure through instead of hiding runs", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-03", makeManifest());
+    const outage = new Error("Drive is down");
+    store.failNth("list", 1, outage);
+    await expect(listRuns(store, NOW)).rejects.toBe(outage);
+  });
+
+  it("does not list trashed runs", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-03", makeManifest());
+    const trashed = await addRun(store, "daily", "2026-12-02", makeManifest());
+    await store.trash(trashed);
+
+    expect((await listRuns(store, NOW)).map((r) => r.runId)).toEqual(["2026-12-03"]);
+  });
+});
