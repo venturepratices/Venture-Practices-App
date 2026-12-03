@@ -16,8 +16,9 @@ WHAT IS IN HERE
   monthly/        A longer-lasting copy of the first finished night of each month.
   blobs/          The uploaded files (pictures, videos, PDFs), each kept once and
                   shared by every night that uses it. Locked ones end in .enc
-                  and have meaningless names, so the names show nothing about
-                  the files. The locked file list of each night says which is
+                  or .enc.e followed by 16 letters and digits, and have
+                  meaningless names, so the names show nothing about the
+                  files. The locked file list of each night says which is
                   which, and the restore script reads it for you.
   vault-key.json  The lock on this backup. Safe to keep here: it is useless
                   without the secret key below.
@@ -39,7 +40,8 @@ uploaded files copied before the key was set (their names do not end in .enc),
 stay readable to anyone who can open this Drive until a new vault is started.
 Google Drive also keeps an older version of a replaced file for about 30 days,
 so a night whose tables were locked after a readable attempt can still be read
-from Drive's version history until then.
+from Drive's version history until then. The same goes for that night's list of
+uploaded files when the key was set on the same day as a readable attempt.
 
 Without the key, the locked files cannot be opened by anyone, the app and the
 restore script included. If the key is lost, the locked part of this backup is

@@ -130,7 +130,7 @@ describe("fileDeadline", () => {
 });
 
 describe("sweepStaleTempDirs", () => {
-  it("removes drive-backup folders older than 10 minutes and leaves fresh ones and other folders alone", async () => {
+  it("removes drive-backup folders older than 2 minutes and leaves fresh ones and other folders alone", async () => {
     const stale = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
     const fresh = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
     const other = mkdtempSync(join(tmpdir(), "not-ours-"));
@@ -144,6 +144,20 @@ describe("sweepStaleTempDirs", () => {
       expect(existsSync(other)).toBe(true);
     } finally {
       for (const dir of [stale, fresh, other]) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("sweeps a drive-backup folder older than 2 minutes, and keeps one younger than that (M4)", async () => {
+    const threeMinutes = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
+    const oneMinute = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
+    utimesSync(threeMinutes, new Date(Date.now() - 3 * 60 * 1000), new Date(Date.now() - 3 * 60 * 1000));
+    utimesSync(oneMinute, new Date(Date.now() - 60 * 1000), new Date(Date.now() - 60 * 1000));
+    try {
+      await sweepStaleTempDirs();
+      expect(existsSync(threeMinutes)).toBe(false);
+      expect(existsSync(oneMinute)).toBe(true);
+    } finally {
+      for (const dir of [threeMinutes, oneMinute]) rmSync(dir, { recursive: true, force: true });
     }
   });
 

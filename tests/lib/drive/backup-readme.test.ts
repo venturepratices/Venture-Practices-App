@@ -47,8 +47,20 @@ describe("the vault README", () => {
 
   it("says locked uploaded files have meaningless names and locked skipped files show as hidden", () => {
     const flat = README_TEXT.replace(/\s+/g, " ");
-    expect(flat).toMatch(/locked ones end in \.enc and have meaningless names/i);
+    expect(flat).toMatch(/locked ones end in \.enc or \.enc\.e followed by 16 letters and digits, and have meaningless names/i);
     expect(flat).toMatch(/hidden:/);
+  });
+
+  it("names both locked shapes, .enc and .enc.e<16 hex> (M8)", () => {
+    const flat = README_TEXT.replace(/\s+/g, " ");
+    expect(flat).toMatch(/end in \.enc or \.enc\.e followed by 16 letters and digits/i);
+  });
+
+  it("says the 30-day version history also keeps a readable list of uploaded files replaced after a same-day key switch (M8)", () => {
+    const flat = README_TEXT.replace(/\s+/g, " ");
+    expect(flat).toMatch(/about 30 days/);
+    expect(flat).toMatch(/list of uploaded files/i);
+    expect(flat).toMatch(/same day/i);
   });
 
   it("is plain ASCII with no em or en dashes", () => {

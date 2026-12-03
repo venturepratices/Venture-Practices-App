@@ -18,6 +18,7 @@ import {
   EncryptionKeyMissingError,
   MAX_BLOB_BYTES,
   DatabaseHalfTooSlowError,
+  DuplicateVaultKeyError,
   README_FILE,
   StaleTablePartError,
   VaultKeyMissingError,
@@ -2445,5 +2446,50 @@ describe("runBackupTick: a locked pool file's sealed sha256", () => {
     await runBackupTick(deps);
 
     expect(blobs.opened.get("sales-files/a.pdf")).toBe(2);
+  });
+});
+
+describe("runBackupTick: a vault key file that is doubled or appears mid-tick (M2)", () => {
+  it("stops, writing nothing, when the root holds more than one vault-key.json", async () => {
+    const masterKey = randomBytes(32);
+    const { store, deps, clock } = setup({ masterKey });
+    await runBackupTick(deps);
+    const keyBytes = read(store, "vault-key.json");
+    addDuplicate(store, store.rootId, "vault-key.json", keyBytes);
+    const before = store.files().map((f) => `${f.path}:${f.md5}`);
+
+    clock.now = DAY2;
+    const error = await runBackupTick(deps).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DuplicateVaultKeyError);
+    expect((error as Error).message).toMatch(/more than one vault-key\.json/);
+    expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+  });
+
+  it("does not write its new key when another vault-key.json appeared just before (another backup's key)", async () => {
+    const memory = new MemoryDriveStore();
+    const theirs = Buffer.from(JSON.stringify({ formatVersion: 1, note: "another backup's key" }));
+    let rootLists = 0;
+    const racing = new Proxy(memory, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === "list") {
+          return async (folderId: string) => {
+            if (folderId === target.rootId && ++rootLists === 2) await target.upload(target.rootId, "vault-key.json", theirs);
+            return target.list(folderId);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as DriveStore;
+    const { deps } = setup({ store: memory, masterKey: randomBytes(32) });
+    deps.store = racing;
+
+    const error = await runBackupTick(deps).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DriveIntegrityError);
+    expect((error as Error).message).toMatch(/appeared/);
+    expect(read(memory, "vault-key.json").equals(theirs)).toBe(true);
+    expect(paths(memory).some((p) => p.startsWith("daily/"))).toBe(false);
   });
 });

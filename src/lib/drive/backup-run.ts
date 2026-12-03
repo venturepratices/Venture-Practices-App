@@ -73,6 +73,17 @@ export class VaultKeyMissingError extends Error {
   }
 }
 
+/** The vault root holds more than one vault-key.json, so it is not clear which key locks the vault: the run stops. */
+export class DuplicateVaultKeyError extends Error {
+  constructor() {
+    super(
+      "The backup vault holds more than one vault-key.json, so it is not clear which key locks it, and nothing was backed up. " +
+        "Keep the one that matches the encryption block of the newest manifest.json, move the other out of the vault by hand, and run the backup again."
+    );
+    this.name = "DuplicateVaultKeyError";
+  }
+}
+
 type Vault = { dataKey: Buffer; encryption: EncryptionInfo; isNew: boolean } | null;
 
 /**
@@ -168,7 +179,9 @@ export async function runBackupTick(deps: BackupTickDeps, opts: BackupTickOption
 
 /** Reads (or, for the first keyed run, makes) the vault key. Writes nothing; a new key is uploaded by the caller. */
 async function resolveVault(store: DriveStore, root: DriveEntry[], masterKey: Buffer | null): Promise<Vault> {
-  const file = root.find((e) => !e.isFolder && e.name === VAULT_KEY_FILE);
+  const files = root.filter((e) => !e.isFolder && e.name === VAULT_KEY_FILE);
+  if (files.length > 1) throw new DuplicateVaultKeyError();
+  const file = files[0];
   if (!file) {
     if (await hasLockedPoolFiles(store, root)) throw new VaultKeyMissingError();
     return masterKey ? { ...createVaultKey(masterKey), isNew: true } : null;
@@ -181,6 +194,10 @@ async function resolveVault(store: DriveStore, root: DriveEntry[], masterKey: Bu
 /** Uploads a brand new vault key and reads it back: another run writing its own key at the same moment would otherwise strand this run's files. */
 async function writeVaultKey(ctx: Ctx, encryption: EncryptionInfo): Promise<void> {
   const body = json({ formatVersion: 1, encryption } satisfies VaultKeyFile);
+  // Looked at again just before the write: an upload of an existing name would REPLACE another backup's key.
+  if ((await ctx.store.list(ctx.store.rootId)).some((e) => !e.isFolder && e.name === VAULT_KEY_FILE)) {
+    throw new DriveIntegrityError("A vault-key.json appeared while this backup was about to write its own (another backup may be writing its key). Nothing was written; run the backup again.");
+  }
   const written = await ctx.put(ctx.store.rootId, VAULT_KEY_FILE, body);
   if (!(await ctx.store.download(written.id)).equals(body)) {
     throw new DriveIntegrityError("vault-key.json reads back differently from what was just written (another backup may be writing its own key). Nothing else was written; run the backup again.");

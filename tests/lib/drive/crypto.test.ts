@@ -355,6 +355,18 @@ describe("createVaultKey and openVaultKey", () => {
     }
   });
 
+  it("says the key is right but vault-key.json is damaged when the key id matches and the unwrap fails", () => {
+    const master = randomBytes(32);
+    const { encryption } = createVaultKey(master);
+    const bad = { ...encryption, wrapTag: flipByte(Buffer.from(encryption.wrapTag, "base64")).toString("base64") };
+    const message = (catchError(() => openVaultKey(master, bad)) as Error).message;
+    expect(message).toMatch(/key is the right one/i);
+    expect(message).toMatch(/vault-key\.json is damaged/);
+    expect(message).toMatch(/encryption block of any manifest\.json/);
+    // A different key still gets the "does not open this vault" message.
+    expect((catchError(() => openVaultKey(randomBytes(32), encryption)) as Error).message).toMatch(/does not open this vault/);
+  });
+
   it("says nothing about key bytes when it fails", () => {
     const master = randomBytes(32);
     const wrong = randomBytes(32);

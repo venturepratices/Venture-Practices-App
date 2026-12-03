@@ -28,7 +28,8 @@ export const TEMP_PREFIX = "drive-backup-";
  * finalize (pool-refs, blob index, manifest: a few seconds on a slow day) always fits.
  */
 export const HARD_LIMIT_MS = 42_000;
-const STALE_TEMP_MS = 10 * 60 * 1000;
+/** A temp folder older than this is left by a killed function (no tick runs longer than 60 s), so it is swept. */
+const STALE_TEMP_MS = 2 * 60 * 1000;
 const MB = 1024 * 1024;
 
 export type Skipped = { pathname: string; reason: string };
@@ -209,7 +210,7 @@ export function explainDriveError(error: unknown): unknown {
   return error;
 }
 
-/** Removes `drive-backup-*` temp folders older than 10 minutes (left by a killed function). Best effort: never throws. */
+/** Removes `drive-backup-*` temp folders older than 2 minutes (left by a killed function). Best effort: never throws. */
 export async function sweepStaleTempDirs(now: number = Date.now()): Promise<void> {
   try {
     for (const name of await readdir(tmpdir())) {

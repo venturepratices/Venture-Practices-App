@@ -79,6 +79,10 @@ const TAMPERED_MESSAGE =
 
 const WRONG_KEY_MESSAGE =
   "BACKUP_ENCRYPTION_KEY does not open this vault. Use the same key that locked it (the one saved in the password manager when encryption was first turned on).";
+/** Same class (WrongKeyError, so every caller still fails closed), its own words: the key id matched but the unwrap failed. */
+const DAMAGED_VAULT_KEY_MESSAGE =
+  "BACKUP_ENCRYPTION_KEY looks like the key is the right one (its id matches), but the wrapped key in vault-key.json is damaged, so the vault cannot be opened with it. " +
+  "Rebuild vault-key.json from the encryption block of any manifest.json in the vault, then run the backup again.";
 
 /**
  * Reads BACKUP_ENCRYPTION_KEY. Gives `null` when it is not set (undefined, empty
@@ -201,7 +205,8 @@ export function openVaultKey(masterKey: Buffer, encryption: EncryptionInfo): Buf
     if (dataKey.length !== KEY_BYTES) throw new Error("unwrapped key has the wrong size");
     return dataKey;
   } catch {
-    throw new WrongKeyError(WRONG_KEY_MESSAGE);
+    // The key id matched, so the key is very likely right and the wrapped key on file is what is broken.
+    throw new WrongKeyError(DAMAGED_VAULT_KEY_MESSAGE);
   }
 }
 
