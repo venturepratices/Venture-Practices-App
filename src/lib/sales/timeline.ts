@@ -194,6 +194,10 @@ function describeContactRow(kind: "person" | "organization", action: string, aft
       const kept = str(after, "keptName");
       return { icon: "merged", text: kept ? `Merged into ${kept}` : "Merged into another contact" };
     }
+    case "archived":
+      return { icon: "deleted", text: "Archived" };
+    case "restored":
+      return { icon: "reopened", text: "Restored" };
     default:
       return { icon: "field", text: "Contact updated" };
   }
