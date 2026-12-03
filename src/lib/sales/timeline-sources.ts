@@ -8,7 +8,8 @@ import { describeAuditRow } from "@/lib/sales/timeline";
 // takes the database as an argument so tests can pass a fake, and looks up
 // names with one IN query, never one query per row.
 
-export type TimelineEventKind = "ad" | "form" | "text" | "call" | "booking" | "email" | "stage" | "note" | "task";
+export const TIMELINE_EVENT_KINDS = ["ad", "form", "text", "call", "booking", "email", "stage", "note", "task"] as const;
+export type TimelineEventKind = (typeof TIMELINE_EVENT_KINDS)[number];
 export type TimelineDirection = "in" | "out" | null;
 
 export type TimelineEventV2 = {
