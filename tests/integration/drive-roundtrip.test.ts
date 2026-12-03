@@ -534,7 +534,7 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     const host = new URL(targetUrl).hostname;
     const unconfirmed = await cli(["--dry-run", "--allow-wipe"]);
     expect(unconfirmed.code, unconfirmed.text).toBe(1);
-    expect(unconfirmed.text).toMatch(/would ERASE every table.*--confirm-host/s);
+    expect(unconfirmed.text).toMatch(/would ERASE every table[\s\S]*--confirm-host/);
     const wrongHost = await cli(["--dry-run", "--allow-wipe", `--confirm-host=${host}.example.com`]);
     expect(wrongHost.code, wrongHost.text).toBe(1);
     expect(wrongHost.text).toMatch(/not the host of RESTORE_DATABASE_URL/);
@@ -674,7 +674,7 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
       (await listRuns(store, now)).filter((r) => r.kind === "daily" && r.complete).map((r) => r.runId).sort();
 
     // The pure plan never lets the newest seven go, even if the setting says keep none.
-    const planned = planRetention({ daily: Array.from({ length: 40 }, (_, i) => ({ id: idOf(i), complete: true, ageDays: 39 - i })), monthly: [], keepDaily: 0 });
+    const planned = planRetention({ daily: Array.from({ length: 40 }, (_, i) => ({ id: idOf(i), complete: true, ageDays: 39 - i })), monthly: [], nowMs: dayOf(39).getTime(), keepDaily: 0 });
     expect(planned.deleteDaily).toHaveLength(40 - NEWEST_DAILY_FLOOR);
     for (let i = 40 - NEWEST_DAILY_FLOOR; i < 40; i++) expect(planned.deleteDaily).not.toContain(idOf(i));
 
