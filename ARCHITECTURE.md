@@ -137,7 +137,8 @@ emergency restore and the drills: [`docs/backup-restore-runbook.md`](./docs/back
 It lives in `src/lib/drive/`, the cron route `src/app/api/cron/backup-to-drive/` (03:30 and 09:30
 UTC), the Backups page `src/app/(app)/ops/backups/`, the CLI `scripts/restore-from-drive-backup.ts`,
 and `docs/backup-guardian.gs`, which runs in the Google account that owns a vault (one copy per vault
-account, never one Manager account over both vaults), outside the app, and does the deleting (to
+account; its header says one Manager account over both vaults would remove the protection of two
+separate accounts), outside the app, and does the deleting (to
 Drive's trash only) plus the "no backup for 2 days" email. It copies the retention rules, so change
 it and `planRetention` together (`tests/lib/drive/guardian-script.test.ts`).
 
