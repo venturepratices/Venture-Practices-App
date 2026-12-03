@@ -57,8 +57,11 @@ export function assessHealth(runs: RunSummary[], now: Date, extra: HealthExtra =
   }
 
   if (newest.manifest?.status === "partial") {
+    // The page shows only how many were skipped: the names never reach the browser (a locked vault hides them anyway).
+    const skipped = newest.manifest.blobs.skipped.length;
+    const files = skipped > 0 ? `${skipped} file${skipped === 1 ? "" : "s"}` : "Some files";
     warnings.push(
-      `Some files in the newest backup (${newest.runId}) could not be copied, so it is only partly complete. The Backups page lists which ones.`
+      `${files} in the newest backup (${newest.runId}) could not be copied, so it is only partly complete. The Backups page shows how many were skipped, not which ones.`
     );
   }
 

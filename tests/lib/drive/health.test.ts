@@ -98,6 +98,22 @@ describe("assessHealth", () => {
     expect(health.reasons[0]).toContain("could not be copied");
   });
 
+  it("says how many files were skipped, and that the page shows the count, never a list of names", () => {
+    const skipped = (n: number) => Array.from({ length: n }, (_, i) => ({ pathname: `hidden:${i}`, reason: "too big" }));
+    const blobs = (n: number) => ({ index: null, count: 5, totalBytes: 100, skipped: skipped(n) });
+
+    const three = assessHealth([run(0, { status: "partial", blobs: blobs(3) })], NOW, checkedYesterday).reasons[0];
+    expect(three).toBe(
+      `3 files in the newest backup (${dayId(0)}) could not be copied, so it is only partly complete. The Backups page shows how many were skipped, not which ones.`
+    );
+    expect(assessHealth([run(0, { status: "partial", blobs: blobs(1) })], NOW, checkedYesterday).reasons[0]).toMatch(/^1 file in the newest backup/);
+
+    // A partial manifest that lists no skipped file still gets a sentence that makes sense.
+    const none = assessHealth([run(0, { status: "partial", blobs: blobs(0) })], NOW, checkedYesterday).reasons[0];
+    expect(none).toMatch(/^Some files in the newest backup/);
+    for (const text of [three, none]) expect(text).not.toContain("lists which ones");
+  });
+
   it("is a warning, saying not locked, when the newest manifest is not encrypted", () => {
     const health = assessHealth([run(0, { encryption: "none" })], NOW, checkedYesterday);
     expect(health.status).toBe("warning");

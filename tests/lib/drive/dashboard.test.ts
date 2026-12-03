@@ -340,6 +340,17 @@ describe("loadBackupDashboard protection layers", () => {
     expect(data.encryptionKeyMissing).toBe(false);
   });
 
+  it("locked: does not claim a stolen copy is wholly unreadable, because the bookkeeping files are not locked", async () => {
+    const store = new MemoryDriveStore();
+    const masterKey = randomBytes(32);
+    await addDailies(store, 1, { encrypt: true, masterKey });
+    const detail = layer(await loadData(store, { env: { BACKUP_ENCRYPTION_KEY: masterKey.toString("base64") } }), "locked").detail;
+    expect(detail).toBe(
+      "Locked with a key only you hold. Without the key, the contents of a stolen copy cannot be read (a few bookkeeping files only list table names and row counts)."
+    );
+    expect(detail).not.toContain("is unreadable");
+  });
+
   it("locked: off, and the key reported missing, when no key is set", async () => {
     const store = new MemoryDriveStore();
     await addDailies(store, 1, { encrypt: false });

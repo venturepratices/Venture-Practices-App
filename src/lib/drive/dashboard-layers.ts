@@ -87,7 +87,7 @@ function lockedLayer(f: LayerFacts): BackupLayer {
   if (!f.newest.locked) {
     return layer("locked", "off", "The key is set, but the newest backup was made before it, so it is not locked. The next backup will be.");
   }
-  return layer("locked", "on", "Locked with a key only you hold. Without the key, a stolen copy is unreadable.");
+  return layer("locked", "on", "Locked with a key only you hold. Without the key, the contents of a stolen copy cannot be read (a few bookkeeping files only list table names and row counts).");
 }
 
 function secondCopyLayer(f: LayerFacts): BackupLayer {
