@@ -1,6 +1,6 @@
 import { VAULT_KEY_FILE } from "./crypto";
 import { BLOBS_FOLDER, DAILY_FOLDER, MANIFEST_FILE, isRunId } from "./format";
-import { listRuns } from "./runs";
+import { isFutureRunId, listRuns } from "./runs";
 import type { DriveEntry, DriveStore, RunSummary } from "./types";
 
 /**
@@ -72,10 +72,11 @@ export async function mirrorTick(
 
   const jobs: Job[] = [
     ...(await planCopy(primary, secondary, rootFiles, secondary.rootId)),
+    // Every file of the run but manifest.json (by name: a duplicate of that name must not be written early either).
     ...(await planCopy(
       primary,
       secondary,
-      runEntries.filter((e) => e !== manifest),
+      runEntries.filter((e) => e.isFolder || e.name !== MANIFEST_FILE),
       runFolder
     )),
   ];
@@ -104,16 +105,22 @@ export async function mirrorTick(
 
 /**
  * The newest finished daily run of the first vault that the second vault does
- * not have a manifest.json for. Looks only; creates nothing in either store.
+ * not hold a copy of the manifest.json of. Looks only; creates nothing in either
+ * store. A run dated in the future is never picked (isFutureRunId): it is not a
+ * backup, and copying a planted one would spread it. The second vault's
+ * manifest.json counts only when it is the same file as the original (name,
+ * size and md5), so a damaged or planted one is replaced, not trusted.
  */
 async function pickRun(primary: DriveStore, secondary: DriveStore, now: Date): Promise<RunSummary | null> {
   const mirrored = await runFoldersByName(secondary);
   for (const run of await listRuns(primary, now)) {
-    if (run.kind !== "daily" || !run.complete) continue;
+    if (run.kind !== "daily" || !run.complete || isFutureRunId(run.runId, now)) continue;
     const folderId = mirrored.get(run.runId);
     if (folderId === undefined) return run;
+    const original = (await primary.list(run.folderId)).find((e) => !e.isFolder && e.name === MANIFEST_FILE);
+    if (!original) continue;
     const entries = await secondary.list(folderId);
-    if (!entries.some((e) => !e.isFolder && e.name === MANIFEST_FILE)) return run;
+    if (!entries.some((e) => isSameFile(original, e))) return run;
   }
   return null;
 }

@@ -458,3 +458,130 @@ describe("mirrorTick", () => {
     });
   });
 });
+
+describe("mirrorTick: planted folders and damaged manifests", () => {
+  it("never mirrors a run dated in the future, and creates nothing for it", async () => {
+    const primary = await buildPrimary(["2026-12-03"]);
+    await addRun(primary, "2099-01-01");
+    const secondary = new MemoryDriveStore();
+
+    const result = await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+
+    expect(result).toMatchObject({ runId: "2026-12-03", status: "complete" });
+    expect(secondary.files().some((f) => f.path.startsWith("daily/2099-01-01/"))).toBe(false);
+    expect((await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW })).status).toBe("nothing-to-do");
+  });
+
+  it("has nothing to do when the only complete run is dated in the future", async () => {
+    const primary = new MemoryDriveStore();
+    await addRootAndPool(primary);
+    await addRun(primary, "2099-01-01");
+    const secondary = new MemoryDriveStore();
+
+    const result = await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+
+    expect(result).toEqual({ runId: null, status: "nothing-to-do", copied: 0, remaining: 0 });
+    expect(await secondary.list(secondary.rootId)).toEqual([]);
+  });
+
+  it("still mirrors a run dated tomorrow (a clock that is a little ahead)", async () => {
+    const primary = await buildPrimary(["2026-12-04"]);
+    const secondary = new MemoryDriveStore();
+    const result = await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+    expect(result).toMatchObject({ runId: "2026-12-04", status: "complete" });
+  });
+
+  it("does not take a run that names another day as finished", async () => {
+    const primary = new MemoryDriveStore();
+    await addRootAndPool(primary);
+    await addRun(primary, "2026-12-02");
+    await primary.upload(await primary.ensureFolder(await primary.ensureFolder(primary.rootId, "daily"), "2026-12-02"), "manifest.json", Buffer.from(JSON.stringify(makeManifest({ runId: "2026-12-03" }))));
+    const secondary = new MemoryDriveStore();
+
+    const result = await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+
+    expect(result).toEqual({ runId: null, status: "nothing-to-do", copied: 0, remaining: 0 });
+  });
+
+  it("writes manifest.json once and last, even when the first vault lists two files of that name", async () => {
+    const primary = await buildPrimary();
+    const runFolder = (await primary.list((await primary.list(primary.rootId)).find((e) => e.name === "daily")!.id))[0].id;
+    const realList = primary.list.bind(primary);
+    const duplicating = wrap(primary, {
+      list: async (folderId: string) => {
+        const entries = await realList(folderId);
+        const manifest = entries.find((e) => !e.isFolder && e.name === "manifest.json");
+        return folderId === runFolder && manifest ? [...entries, { ...manifest, id: manifest.id }] : entries;
+      },
+    });
+    const secondary = recordUploads(new MemoryDriveStore());
+
+    const result = await mirrorTick({ primary: duplicating, secondary: secondary.store, now: () => NOW });
+
+    expect(result.status).toBe("complete");
+    expect(secondary.uploads.filter((n) => n === "manifest.json")).toHaveLength(1);
+    expect(secondary.uploads[secondary.uploads.length - 1]).toBe("manifest.json");
+  });
+
+  it("does not take a damaged or foreign manifest.json in the second vault as proof the run is mirrored", async () => {
+    const primary = await buildPrimary();
+    const secondary = new MemoryDriveStore();
+    await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+    const dailyFolder = (await secondary.list(secondary.rootId)).find((e) => e.name === "daily")!;
+    const runFolder = (await secondary.list(dailyFolder.id)).find((e) => e.name === "2026-12-03")!;
+    await secondary.upload(runFolder.id, "manifest.json", Buffer.from("garbage that is not the original"));
+
+    const result = await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+
+    expect(result).toEqual({ runId: "2026-12-03", status: "complete", copied: 1, remaining: 0 });
+    await expectMirrored(primary, secondary);
+  });
+
+  it("does not take a manifest.json of the right size but other bytes as proof either", async () => {
+    const primary = await buildPrimary();
+    const secondary = new MemoryDriveStore();
+    await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+    const original = primary.files().find((f) => f.path === "daily/2026-12-03/manifest.json")!;
+    const dailyFolder = (await secondary.list(secondary.rootId)).find((e) => e.name === "daily")!;
+    const runFolder = (await secondary.list(dailyFolder.id)).find((e) => e.name === "2026-12-03")!;
+    await secondary.upload(runFolder.id, "manifest.json", Buffer.alloc(original.bytes.length, 0x20));
+
+    expect((await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW })).status).toBe("complete");
+    await expectMirrored(primary, secondary);
+  });
+});
+
+describe("mirrorTick: odd run folders", () => {
+  it("leaves a run alone when its manifest.json vanishes from the first vault after it was listed", async () => {
+    const primary = await buildPrimary();
+    const secondary = new MemoryDriveStore();
+    await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+    const runFolder = (await primary.list((await primary.list(primary.rootId)).find((e) => e.name === "daily")!.id))[0].id;
+    const realList = primary.list.bind(primary);
+    let readsOfRun = 0;
+    const flaky = wrap(primary, {
+      list: async (folderId: string) => {
+        const entries = await realList(folderId);
+        if (folderId !== runFolder) return entries;
+        readsOfRun += 1;
+        return readsOfRun === 1 ? entries : entries.filter((e) => e.name !== "manifest.json");
+      },
+    });
+
+    const result = await mirrorTick({ primary: flaky, secondary, now: () => NOW });
+
+    expect(result).toEqual({ runId: null, status: "nothing-to-do", copied: 0, remaining: 0 });
+  });
+
+  it("copies a subfolder that happens to be called manifest.json like any other subfolder", async () => {
+    const primary = await buildPrimary();
+    const runFolder = (await primary.list((await primary.list(primary.rootId)).find((e) => e.name === "daily")!.id))[0].id;
+    const odd = await primary.ensureFolder(runFolder, "manifest.json");
+    await primary.upload(odd, "inside.txt", Buffer.from("inside"));
+    const secondary = new MemoryDriveStore();
+
+    await mirrorTick({ primary: readOnly(primary), secondary, now: () => NOW });
+
+    expect(secondary.files().map((f) => f.path)).toContain("daily/2026-12-03/manifest.json/inside.txt");
+  });
+});
