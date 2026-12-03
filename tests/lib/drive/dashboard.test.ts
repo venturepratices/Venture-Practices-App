@@ -181,7 +181,7 @@ describe("loadBackupDashboard on a healthy vault", () => {
     expect(data.lastCompleteAt).toBe(`${dayId(0)}T06:04:30.000Z`);
   });
 
-  it("reports ok health and all five knowable layers in place, the watcher as unknown", async () => {
+  it("reports ok health, the layers it can see in place, and the watcher and the cleanup as unknown", async () => {
     const { store, mirror, masterKey } = await healthyVault();
     const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
     expect(data.health).toEqual({ status: "ok", lastCompleteRunId: dayId(0), reasons: [] });
@@ -191,7 +191,7 @@ describe("loadBackupDashboard on a healthy vault", () => {
       ["addOnly", "on"],
       ["checked", "on"],
       ["watcher", "unknown"],
-      ["tidy", "on"],
+      ["tidy", "unknown"], // add-only access: the cleanup is the guardian's, which the app cannot see
     ]);
     for (const layer of data.layers) {
       expect(layer.title.length).toBeGreaterThan(5);
@@ -481,6 +481,21 @@ describe("loadBackupDashboard protection layers", () => {
     expect(layer(await loadData(trashing), "addOnly").state).toBe("off");
   });
 
+  it("add-only: does not promise that nothing can be erased, because a changed file only keeps older versions for about 30 days", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    await addDailies(store, 1);
+    const detail = layer(await loadData(store), "addOnly").detail;
+    expect(detail).toBe("The app can add backups but cannot delete files. A file it changes keeps its older versions in Drive for about 30 days.");
+    expect(detail).not.toMatch(/cannot erase|mistake/i);
+
+    // The advice for an app that CAN delete makes no such promise either.
+    const trashing = new MemoryDriveStore({ canTrash: true });
+    await addDailies(trashing, 1);
+    const off = layer(await loadData(trashing), "addOnly");
+    expect(off.state).toBe("off");
+    expect(off.detail).toBe("The app's Drive access can delete files. Share the Drive with the backup account as Contributor, so it can add backups but not delete files.");
+  });
+
   it("add-only: unknown when the permission cannot be asked", async () => {
     const store = new MemoryDriveStore({ canTrash: false });
     await addDailies(store, 1);
@@ -532,18 +547,41 @@ describe("loadBackupDashboard protection layers", () => {
     expect(watcher.detail).not.toMatch(/is installed|is running|saw a backup/i);
   });
 
-  it("tidy: on at 40 complete daily backups, off at 41, and never claims the guardian exists", async () => {
-    const forty = new MemoryDriveStore();
+  it("tidy: on only when the app itself may clean up (it can trash), at 40 complete daily backups, off at 41", async () => {
+    const forty = new MemoryDriveStore({ canTrash: true });
     await addDailies(forty, 40);
     const at40 = layer(await loadData(forty), "tidy");
     expect(at40.state).toBe("on");
-    expect(at40.detail).not.toMatch(/guardian|script/i);
+    expect(at40.detail).toBe("Keeps the last 30 daily and 12 monthly copies. Never removes the newest 7.");
 
-    const fortyOne = new MemoryDriveStore();
+    const fortyOne = new MemoryDriveStore({ canTrash: true });
     await addDailies(fortyOne, 41);
     const at41 = layer(await loadData(fortyOne), "tidy");
     expect(at41.state).toBe("off");
     expect(at41.detail).toContain("41");
+  });
+
+  it("tidy: unknown, saying the guardian does it, when the app is add-only, however few backups there are", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    await addDailies(store, 3);
+    const tidy = layer(await loadData(store), "tidy");
+    expect(tidy.state).toBe("unknown");
+    expect(tidy.detail).toBe("Cleanup is done by the guardian script, which the app cannot see.");
+  });
+
+  it("tidy: unknown when the app's permission cannot be asked", async () => {
+    const store = new MemoryDriveStore({ canTrash: true });
+    await addDailies(store, 3);
+    store.failNth("capabilities", 1, new Error("nope"));
+    expect(layer(await loadData(store), "tidy").state).toBe("unknown");
+  });
+
+  it("tidy: off at 41 complete daily backups even for an add-only app (that is evidence the cleanup is not running)", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    await addDailies(store, 41);
+    const tidy = layer(await loadData(store), "tidy");
+    expect(tidy.state).toBe("off");
+    expect(tidy.detail).toContain("41");
   });
 });
 

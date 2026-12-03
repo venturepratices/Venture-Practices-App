@@ -120,9 +120,9 @@ function secondCopyLayer(f: LayerFacts): BackupLayer {
 function addOnlyLayer(f: LayerFacts): BackupLayer {
   if (f.canTrash === null) return layer("addOnly", "unknown", "The app's Drive access could not be checked just now.");
   if (f.canTrash) {
-    return layer("addOnly", "off", "The app's Drive access can delete files. Share the Drive with the backup account as Contributor, so a mistake inside the app cannot erase backups.");
+    return layer("addOnly", "off", "The app's Drive access can delete files. Share the Drive with the backup account as Contributor, so it can add backups but not delete files.");
   }
-  return layer("addOnly", "on", "The app's Drive access is add-only. Even a mistake inside the app cannot erase your backups.");
+  return layer("addOnly", "on", "The app can add backups but cannot delete files. A file it changes keeps its older versions in Drive for about 30 days.");
 }
 
 function checkedLayer(f: LayerFacts): BackupLayer {
@@ -145,5 +145,8 @@ function tidyLayer(f: LayerFacts): BackupLayer {
       `There are ${f.completeDaily} complete daily backups but only ${KEEP_DAILY} should be kept, so old ones are not being cleaned up. Check that the cleanup script in your Google account is still running.`
     );
   }
+  // No evidence the cleanup runs unless the app does it itself (it may trash). An add-only app leaves
+  // the cleanup to the guardian script, which the app cannot see, so it cannot say that part is in place.
+  if (f.canTrash !== true) return layer("tidy", "unknown", "Cleanup is done by the guardian script, which the app cannot see.");
   return layer("tidy", "on", `Keeps the last ${KEEP_DAILY} daily and ${KEEP_MONTHLY} monthly copies. Never removes the newest ${NEWEST_DAILY_FLOOR}.`);
 }
