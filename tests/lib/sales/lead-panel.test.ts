@@ -27,8 +27,8 @@ const leadRow = (extra: Row = {}) => ({
   ownerId: "r",
   convertedDealId: null,
   owner: { id: "r", name: "Rachel P." },
-  organization: { id: "o1", name: "Oak Creek Dental" },
-  person: { id: "p1", name: "Sarah K." },
+  organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+  person: { id: "p1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", ownerId: "r" },
   ...extra,
 });
 
@@ -170,8 +170,8 @@ describe("loadLeadPanel", () => {
       source: "Added by hand",
       createdAt: "2026-11-03T14:00:00.000Z",
       owner: { id: "r", name: "Rachel P." },
-      organization: { id: "o1", name: "Oak Creek Dental" },
-      person: { id: "p1", name: "Sarah K." },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+      person: { id: "p1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", canEdit: true },
     });
     expect(panel?.members).toEqual([
       { id: "b", name: "Ben S." },
@@ -180,6 +180,36 @@ describe("loadLeadPanel", () => {
     expect(panel?.convertedDeal).toBeNull();
     // An open lead has no deal to look up.
     expect(db.salesDeal.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("reads the person's email and phone and the practice's phone, for the Contact card", async () => {
+    const db = fakeDb();
+    await loadLeadPanel(rep, "l1", db as never);
+
+    const select = (db.salesLead.findFirst.mock.calls[0][0] as unknown as { select: { person: { select: Row }; organization: { select: Row } } }).select;
+    expect(select.person.select).toMatchObject({ id: true, name: true, email: true, phone: true, ownerId: true });
+    expect(select.organization.select).toMatchObject({ id: true, name: true, phone: true });
+  });
+
+  it("lets the contact's owner or an admin fill in the person's details from the card, nobody else", async () => {
+    const theirs = leadRow({ person: { id: "p1", name: "Sarah K.", email: null, phone: null, ownerId: "b" } });
+
+    expect((await loadLeadPanel(seesAll, "l1", fakeDb({ lead: theirs }) as never))?.lead.person?.canEdit).toBe(false);
+    expect((await loadLeadPanel(admin, "l1", fakeDb({ lead: theirs }) as never))?.lead.person?.canEdit).toBe(true);
+    expect((await loadLeadPanel(rep, "l1", fakeDb() as never))?.lead.person?.canEdit).toBe(true);
+  });
+
+  it("never hands the person's owner id to the browser", async () => {
+    const panel = await loadLeadPanel(rep, "l1", fakeDb() as never);
+
+    expect(JSON.stringify(panel?.lead.person)).not.toContain("ownerId");
+  });
+
+  it("has no person and no practice when the lead has neither", async () => {
+    const panel = await loadLeadPanel(rep, "l1", fakeDb({ lead: leadRow({ person: null, organization: null }) }) as never);
+
+    expect(panel?.lead.person).toBeNull();
+    expect(panel?.lead.organization).toBeNull();
   });
 
   it("shows the lead's own fields, minus Form Source and Practice Name", async () => {

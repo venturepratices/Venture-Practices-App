@@ -1,6 +1,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { canEditDeal, type SalesActor } from "@/lib/sales/access";
+import { canEditContact } from "@/lib/sales/contact-access";
 import { loadSalesMembers, type SalesMemberOption } from "@/lib/sales/board";
 import { ACTIVITIES_PAGE_SIZE } from "@/lib/sales/constants";
 import { visibleDealWhere } from "@/lib/sales/deal-access";
@@ -28,8 +29,10 @@ export type LeadPanelData = {
     source: string;
     createdAt: string;
     owner: SalesMemberOption;
-    organization: { id: string; name: string } | null;
-    person: { id: string; name: string; email: string | null } | null;
+    /** The practice, with its phone for the Contact card. */
+    organization: { id: string; name: string; phone: string | null } | null;
+    /** The person, with the email and phone the Contact card shows. `canEdit`: the contact's owner or an admin may fill them in from the card. */
+    person: { id: string; name: string; email: string | null; phone: string | null; canEdit: boolean } | null;
   };
   /** The deal a converted lead became, only when this person may open it. */
   convertedDeal: { id: string; title: string } | null;
@@ -51,8 +54,9 @@ const PANEL_LEAD_SELECT = {
   ownerId: true,
   convertedDealId: true,
   owner: { select: { id: true, name: true } },
-  organization: { select: { id: true, name: true } },
-  person: { select: { id: true, name: true, email: true } },
+  organization: { select: { id: true, name: true, phone: true } },
+  // ownerId only decides `canEdit`; it is never sent on.
+  person: { select: { id: true, name: true, email: true, phone: true, ownerId: true } },
 } satisfies Prisma.SalesLeadSelect;
 
 /**
@@ -107,7 +111,15 @@ export async function loadLeadPanel(
       createdAt: lead.createdAt.toISOString(),
       owner: lead.owner,
       organization: lead.organization,
-      person: lead.person,
+      person: lead.person
+        ? {
+            id: lead.person.id,
+            name: lead.person.name,
+            email: lead.person.email,
+            phone: lead.person.phone,
+            canEdit: canEditContact(actor, lead.person),
+          }
+        : null,
     },
     convertedDeal: convertedDeal ? { id: convertedDeal.id, title: convertedDeal.title } : null,
     openActivities: activities.map((activity) => ({ ...activity, dueAt: activity.dueAt.toISOString() })),

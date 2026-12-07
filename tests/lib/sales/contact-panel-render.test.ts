@@ -55,7 +55,7 @@ function personPanel(overrides: Partial<PersonPanelData["person"]> = {}, panel: 
       email: "sarah@oak.example",
       phone: "(512) 555-0142",
       role: "Office manager",
-      organization: { id: "o1", name: "Oak Creek Dental", visible: true },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: null, visible: true },
       owner: OWNER,
       createdAt: "2026-11-02T15:00:00.000Z",
       ...overrides,
@@ -214,7 +214,7 @@ describe("ContactPanelBody keeps a hidden organization out of the link", () => {
     const html = clean(
       renderToString(
         createElement(ContactPanelBody, {
-          data: personPanel({ organization: { id: "o-hidden", name: "Bright Smile Dental", visible: false } }),
+          data: personPanel({ organization: { id: "o-hidden", name: "Bright Smile Dental", phone: null, visible: false } }),
           now: NOW,
           onChanged: vi.fn(),
           onClose: vi.fn(),
@@ -334,5 +334,62 @@ describe("ContactPanelBody's three-dots menu", () => {
     const widths = [...header.matchAll(/\b(?:min-|max-)?(?:w|size)-\[(\d+)px\]/g)].map((match) => Number(match[1]));
     expect(widths.length).toBeGreaterThan(0);
     expect(Math.max(...widths)).toBeLessThanOrEqual(375);
+  });
+});
+
+describe("ContactPanelBody Contact card", () => {
+  const render = (data: PersonPanelData | OrganizationPanelData) =>
+    clean(renderToString(createElement(ContactPanelBody, { data, now: NOW, onChanged: vi.fn(), onClose: vi.fn() })));
+  const wordsOf = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  it("puts a person's email and phone in a card above Details, with a pencil, and takes them out of Details", () => {
+    const html = render(personPanel());
+
+    expect(html).toContain('aria-label="Contact details"');
+    expect(html).toContain('aria-label="Edit email"');
+    expect(html).toContain('aria-label="Edit phone"');
+    expect(html.indexOf('aria-label="Contact details"')).toBeLessThan(html.indexOf(">Details<"));
+    expect(html).not.toMatch(/<dt[^>]*>Email<\/dt>/);
+    expect(html).not.toMatch(/<dt[^>]*>Phone<\/dt>/);
+    // What stays in Details.
+    for (const label of ["Name", "Role in practice", "Organization"]) {
+      expect(html, label).toMatch(new RegExp(`<dt[^>]*>${label}</dt>`));
+    }
+  });
+
+  it("shows Add phone for a person with an email and no phone (an imported contact)", () => {
+    const html = render(personPanel({ phone: null }));
+
+    expect(html).toContain('href="mailto:sarah@oak.example"');
+    expect(html).toContain('aria-label="Add phone"');
+    expect(wordsOf(html)).toContain("No phone on file");
+  });
+
+  it("adds the practice's phone under the person's, only when the viewer may open the practice", () => {
+    const shown = render(personPanel({ organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", visible: true } }));
+    expect(shown).toContain("Practice phone");
+    expect(shown).toContain('href="tel:5125550100"');
+
+    const hidden = render(personPanel({ organization: { id: "o1", name: "Oak Creek Dental", phone: null, visible: false } }));
+    expect(hidden).not.toContain("Practice phone");
+  });
+
+  it("puts a practice's phone, website and address in the card, and keeps Name and ZIP in Details", () => {
+    const html = render(organizationPanel());
+
+    expect(html).toContain('aria-label="Contact details"');
+    for (const label of ["Edit phone", "Edit website", "Edit address"]) expect(html, label).toContain(`aria-label="${label}"`);
+    expect(html).not.toMatch(/<dt[^>]*>Website<\/dt>/);
+    expect(html).not.toMatch(/<dt[^>]*>Address<\/dt>/);
+    expect(html).toMatch(/<dt[^>]*>ZIP<\/dt>/);
+    expect(html).toMatch(/<dt[^>]*>Name<\/dt>/);
+  });
+
+  it("gives a read-only viewer no pencil and no Add, only Not on file", () => {
+    const html = render(personPanel({ phone: null }, { canEdit: false, canMerge: false }));
+
+    expect(html).not.toContain('aria-label="Add phone"');
+    expect(html).not.toMatch(/aria-label="Edit [a-z ]+"/i);
+    expect(wordsOf(html)).toContain("Not on file");
   });
 });

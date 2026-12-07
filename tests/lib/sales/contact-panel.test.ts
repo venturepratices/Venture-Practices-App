@@ -110,7 +110,7 @@ const storedSarah = (extra: Row = {}): Row => ({
   phoneKey: "5125550142",
   nameKey: "sarahk",
   organizationId: "o1",
-  organization: { id: "o1", name: "Oak Creek Dental" },
+  organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
   owner: { id: "r", name: "Rachel P." },
   ...extra,
 });
@@ -236,7 +236,7 @@ describe("loadContactPanel: a person", () => {
         email: "sarah@oak.example",
         phone: "(512) 555-0142",
         role: "Office manager",
-        organization: { id: "o1", name: "Oak Creek Dental", visible: true },
+        organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", visible: true },
         owner: { id: "r", name: "Rachel P." },
         createdAt: "2026-11-02T15:00:00.000Z",
       },
@@ -264,17 +264,26 @@ describe("loadContactPanel: a person", () => {
   it("a person's hidden organization is not a link", async () => {
     state.people.set(
       "p1",
-      storedSarah({ organizationId: "o5", organization: { id: "o5", name: "Bright Smile Dental" }, nameKey: null }),
+      storedSarah({ organizationId: "o5", organization: { id: "o5", name: "Bright Smile Dental", phone: "(305) 555-0199" }, nameKey: null }),
     );
     // o5 belongs to "b" and has no deal or lead of r's: the visible lookup finds nothing.
     const hidden = await loadContactPanel(rep, "person", "p1");
 
     expect(db.salesOrganization.findFirst.mock.calls[0][0]).toEqual({ where: { id: "o5", ...REP_VISIBLE }, select: { id: true } });
-    expect(hidden?.kind === "person" && hidden.person.organization).toEqual({ id: "o5", name: "Bright Smile Dental", visible: false });
+    // The phone of a practice this viewer may not see never leaves the server.
+    expect(hidden?.kind === "person" && hidden.person.organization).toEqual({ id: "o5", name: "Bright Smile Dental", phone: null, visible: false });
 
     state.organizations.set("o5", { id: "o5" });
     const shown = await loadContactPanel(rep, "person", "p1");
-    expect(shown?.kind === "person" && shown.person.organization).toEqual({ id: "o5", name: "Bright Smile Dental", visible: true });
+    expect(shown?.kind === "person" && shown.person.organization).toEqual({ id: "o5", name: "Bright Smile Dental", phone: "(305) 555-0199", visible: true });
+  });
+
+  it("asks for the practice's phone with the person, for the Contact card", async () => {
+    state.people.set("p1", storedSarah());
+    await loadContactPanel(rep, "person", "p1");
+
+    const select = db.salesPerson.findFirst.mock.calls[0][0].select as { organization: { select: Row } };
+    expect(select.organization.select).toEqual({ id: true, name: true, phone: true });
   });
 
   it("a person with no organization looks none up", async () => {

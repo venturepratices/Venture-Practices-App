@@ -21,6 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetClose, SheetContent } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ActivityComposer, type ComposerHandle } from "@/components/sales/activity-composer";
+import { RecordContactCard } from "@/components/sales/contact-card";
 import { ConvertDialog, type ConvertLead, type ConvertResult } from "@/components/sales/convert-dialog";
 import { PanelCloseButton } from "@/components/sales/deal-panel-header";
 import { NoticeBar, PANEL_BODY } from "@/components/sales/deal-panel";
@@ -288,6 +289,15 @@ export function LeadPanelBody({
       <LeadPanelHeader data={data} now={now} onChanged={onChanged} onClose={onClose} onConvert={() => setConvertOpen(true)} />
 
       <div className={PANEL_BODY}>
+        {/* The person's email and phone, first thing in the body (Mockup "Revenue Team Panels"). */}
+        <RecordContactCard
+          noun="lead"
+          person={lead.person}
+          practicePhone={lead.organization?.phone ?? null}
+          canAddPerson={canEdit}
+          onSaved={onChanged}
+        />
+
         {notice ? (
           <Notice
             notice={notice}

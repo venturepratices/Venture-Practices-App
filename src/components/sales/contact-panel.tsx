@@ -49,6 +49,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Sheet, SheetClose, SheetContent } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ContactActionsMenu } from "@/components/sales/contact-actions-menu";
+import { OrganizationContactCard, PersonContactCard } from "@/components/sales/contact-card";
 import { OrganizationDetails, PersonDetails } from "@/components/sales/contact-details";
 import { DealHistory, type HistoryState } from "@/components/sales/deal-history";
 import { PANEL_BODY } from "@/components/sales/deal-panel";
@@ -351,6 +352,18 @@ export function ContactPanelBody({
         }}
       />
       <div className={PANEL_BODY}>
+        {/* Email and phone (a practice's phone, website, address), first thing in the body (Mockup "Revenue Team Panels"). */}
+        {data.kind === "person" ? (
+          <PersonContactCard
+            person={data.person}
+            practicePhone={data.person.organization?.phone ?? null}
+            canEdit={data.canEdit}
+            onSaved={onChanged}
+          />
+        ) : (
+          <OrganizationContactCard organization={data.organization} canEdit={data.canEdit} onSaved={onChanged} />
+        )}
+
         {data.redirectedFrom ? (
           <div role="status" className="flex items-start gap-2 rounded-[9px] bg-accent px-3 py-[9px] text-[13px] text-accent-foreground">
             <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />

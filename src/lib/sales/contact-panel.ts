@@ -58,8 +58,8 @@ export type PersonPanelData = PanelCommon & {
     email: string | null;
     phone: string | null;
     role: string | null;
-    /** `visible`: whether this viewer may open the organization. When false the panel shows its name as plain text. */
-    organization: { id: string; name: string; visible: boolean } | null;
+    /** `visible`: whether this viewer may open the organization. When false the panel shows its name as plain text, and `phone` is null. */
+    organization: { id: string; name: string; phone: string | null; visible: boolean } | null;
     owner: SalesMemberOption;
     createdAt: string;
   };
@@ -96,7 +96,7 @@ const PERSON_SELECT = {
   phoneKey: true,
   nameKey: true,
   organizationId: true,
-  organization: { select: { id: true, name: true } },
+  organization: { select: { id: true, name: true, phone: true } },
   owner: { select: { id: true, name: true } },
 } satisfies Prisma.SalesPersonSelect;
 
@@ -203,7 +203,10 @@ async function loadPersonPanel(
       email: person.email,
       phone: person.phone,
       role: person.role,
-      organization: person.organization ? { ...person.organization, visible: organizationVisible } : null,
+      // The practice's phone goes with it only when this viewer may open the practice (Decision 18).
+      organization: person.organization
+        ? { ...person.organization, phone: organizationVisible ? person.organization.phone : null, visible: organizationVisible }
+        : null,
       owner: person.owner,
       createdAt: person.createdAt.toISOString(),
     },

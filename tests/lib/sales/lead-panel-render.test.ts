@@ -64,8 +64,8 @@ function lead(extra: Partial<LeadPanelData> = {}, leadExtra: Partial<LeadPanelDa
       source: "Check Availability form",
       createdAt: "2026-11-02T15:00:00.000Z",
       owner: { id: "b", name: "Ben S." },
-      organization: { id: "o1", name: "Crestview Dental" },
-      person: { id: "p1", name: "Laura B.", email: null },
+      organization: { id: "o1", name: "Crestview Dental", phone: null },
+      person: { id: "p1", name: "Laura B.", email: null, phone: null, canEdit: true },
       ...leadExtra,
     },
     convertedDeal: null,
@@ -129,6 +129,57 @@ describe("the lead panel (server render)", () => {
     expect(bare).toContain('aria-label="Add organization"');
     expect(words(bare)).toContain("No person yet");
     expect(words(bare)).toContain("No organization yet");
+  });
+
+  describe("the Contact card", () => {
+    const withContact = (person: Partial<NonNullable<LeadPanelData["lead"]["person"]>> = {}) =>
+      lead(
+        {},
+        {
+          person: { id: "p1", name: "Laura B.", email: "laura@crestview.example", phone: "(512) 555-0142", canEdit: true, ...person },
+          organization: { id: "o1", name: "Crestview Dental", phone: "(512) 555-0100" },
+        },
+      );
+
+    it("opens the body with the person's email and phone as real links, above the warning and the note box", () => {
+      const html = render(withContact());
+
+      expect(html).toContain('href="mailto:laura@crestview.example"');
+      expect(html).toContain('href="tel:5125550142"');
+      expect(html).toContain('href="tel:5125550100"');
+      const card = html.indexOf('aria-label="Contact"');
+      expect(card).toBeGreaterThan(-1);
+      expect(card).toBeLessThan(html.indexOf("No next step."));
+      expect(card).toBeLessThan(html.indexOf('aria-label="Add to this lead"'));
+      // The Gmail section is untouched.
+      expect(words(html)).toContain("Gmail");
+    });
+
+    it("puts an Add phone tap target where a missing phone would be, and no pencil beside a value already there", () => {
+      const html = render(withContact({ phone: null }));
+
+      expect(html).toContain('aria-label="Add phone"');
+      expect(html).not.toContain('aria-label="Edit email"');
+      expect(html).not.toContain('aria-label="Edit phone"');
+    });
+
+    it("offers no Add to someone who may not change the contact", () => {
+      const html = render(withContact({ phone: null, canEdit: false }));
+
+      expect(html).not.toContain('aria-label="Add phone"');
+      expect(words(html)).toContain("Not on file");
+    });
+
+    it("says so when the lead has no person, and the Person row carries the mark Add person looks for", () => {
+      const bare = render(lead({}, { person: null }));
+
+      expect(words(bare)).toContain("No person on this lead yet");
+      expect(bare).toContain('data-contact-action="person"');
+      // A lead that can no longer be changed offers no way to add one.
+      const archived = render(lead({ canEdit: false, canRestore: false }, { person: null, status: "ARCHIVED" }));
+      expect(words(archived)).toContain("No person on this lead yet");
+      expect(archived).not.toContain('aria-label="Add person"');
+    });
   });
 
   it("a lead with a next step shows no warning", () => {
