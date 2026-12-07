@@ -32,13 +32,17 @@ const leadRow = (extra: Row = {}) => ({
   ...extra,
 });
 
-function fakeDb(opts: { lead?: Row | null; deal?: Row | null; fields?: Row[]; values?: Row[]; activities?: Row[] } = {}) {
+function fakeDb(
+  opts: { lead?: Row | null; deal?: Row | null; fields?: Row[]; values?: Row[]; activities?: Row[]; notes?: Row[]; files?: Row[] } = {},
+) {
   return {
     salesLead: { findFirst: vi.fn<(args: Args) => Promise<unknown>>(async () => (opts.lead === undefined ? leadRow() : opts.lead)) },
     salesDeal: { findFirst: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.deal ?? null) },
     salesActivity: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.activities ?? []) },
     salesCustomField: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.fields ?? []) },
     salesCustomFieldValue: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.values ?? []) },
+    salesNote: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.notes ?? []) },
+    salesFile: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.files ?? []) },
     teamMember: {
       findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => [
         { id: "b", name: "Ben S." },
@@ -153,6 +157,8 @@ describe("loadLeadPanel", () => {
     // Nothing else about a lead this person may not see is read.
     expect(db.salesActivity.findMany).not.toHaveBeenCalled();
     expect(db.salesCustomFieldValue.findMany).not.toHaveBeenCalled();
+    expect(db.salesNote.findMany).not.toHaveBeenCalled();
+    expect(db.salesFile.findMany).not.toHaveBeenCalled();
 
     const asAdmin = fakeDb({ lead: null });
     expect(await loadLeadPanel(admin, "l1", asAdmin as never)).toBeNull();
@@ -232,6 +238,69 @@ describe("loadLeadPanel", () => {
       { key: "practice-zip", label: "Practice ZIP", fieldType: "TEXT", options: [], value: "78704" },
       { key: "best-time", label: "Best time to call", fieldType: "SELECT", options: ["Morning", "Afternoon"], value: null },
     ]);
+  });
+
+  it("lists notes on the lead, on its person and on its practice, newest first", async () => {
+    const db = fakeDb({
+      notes: [
+        { id: "n2", body: "Wants a demo.", createdAt: new Date("2026-11-04T15:00:00.000Z"), dealId: null, leadId: null, personId: "p1", author: { name: "Rachel Prince" } },
+        { id: "n1", body: "Called, left a message.", createdAt: new Date("2026-11-03T15:00:00.000Z"), dealId: null, leadId: "l1", personId: null, author: { name: "Ben Smith" } },
+      ],
+    });
+    const panel = await loadLeadPanel(rep, "l1", db as never);
+
+    expect(db.salesNote.findMany.mock.calls[0][0].where).toEqual({
+      archivedAt: null,
+      OR: [{ leadId: "l1" }, { personId: "p1" }, { organizationId: "o1" }],
+    });
+    expect(panel?.notes).toEqual([
+      { id: "n2", body: "Wants a demo.", authorName: "Rachel P.", createdAt: "2026-11-04T15:00:00.000Z", source: "person" },
+      { id: "n1", body: "Called, left a message.", authorName: "Ben S.", createdAt: "2026-11-03T15:00:00.000Z", source: "lead" },
+    ]);
+  });
+
+  it("lists the lead's live files, newest first, as read-only rows with no stored location", async () => {
+    const db = fakeDb({
+      files: [
+        {
+          id: "f1",
+          name: "Menu.pdf",
+          sizeBytes: 204800,
+          contentType: "application/pdf",
+          stageName: null,
+          createdAt: new Date("2026-11-03T15:00:00.000Z"),
+          uploadedBy: { name: "Rachel Prince" },
+        },
+      ],
+    });
+    const panel = await loadLeadPanel(rep, "l1", db as never);
+
+    expect(db.salesFile.findMany.mock.calls[0][0]).toMatchObject({
+      where: { leadId: "l1", archivedAt: null },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 50,
+    });
+    expect(panel?.files).toEqual([
+      {
+        id: "f1",
+        name: "Menu.pdf",
+        sizeBytes: 204800,
+        contentType: "application/pdf",
+        stageName: null,
+        uploadedBy: "Rachel P.",
+        createdAt: "2026-11-03T15:00:00.000Z",
+        // The owner may see and download it, but a lead's files are not added or removed from here.
+        canRemove: false,
+      },
+    ]);
+    expect(JSON.stringify(panel)).not.toMatch(/blobPathname|sha256/);
+  });
+
+  it("has no notes and no files when there are none", async () => {
+    const panel = await loadLeadPanel(rep, "l1", fakeDb() as never);
+
+    expect(panel?.notes).toEqual([]);
+    expect(panel?.files).toEqual([]);
   });
 
   it("lists the lead's open activities only", async () => {

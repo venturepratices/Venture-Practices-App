@@ -281,6 +281,8 @@ const LEAD_PANEL: LeadPanelData = {
   members: MEMBERS,
   canEdit: true,
   canRestore: false,
+  notes: [],
+  files: [],
 };
 
 const clean = (html: string) => html.replaceAll("<!-- -->", "");

@@ -77,6 +77,8 @@ function lead(extra: Partial<LeadPanelData> = {}, leadExtra: Partial<LeadPanelDa
     ],
     canEdit: true,
     canRestore: false,
+    notes: [],
+    files: [],
     ...extra,
   };
 }
@@ -311,5 +313,95 @@ describe("the lead panel's wiring", () => {
     expect(panel).not.toContain("DEAL_PANEL_ATTRIBUTE");
     expect(panel).toMatch(/\[data-lead-id=/);
     expect(source("src/components/sales/deal-panel.tsx")).toContain("activePanel(searchParams)");
+  });
+});
+
+describe("the lead panel's Notes and Files", () => {
+  const file = (extra: Partial<LeadPanelData["files"][number]> = {}): LeadPanelData["files"][number] => ({
+    id: "f1",
+    name: "Menu.pdf",
+    sizeBytes: 204800,
+    contentType: "application/pdf",
+    stageName: null,
+    uploadedBy: "Rachel P.",
+    createdAt: "2026-11-03T15:00:00.000Z",
+    canRemove: false,
+    ...extra,
+  });
+  const note = (extra: Partial<LeadPanelData["notes"][number]> = {}): LeadPanelData["notes"][number] => ({
+    id: "n1",
+    body: "Called, left a message.",
+    authorName: "Ben S.",
+    createdAt: "2026-11-04T15:00:00.000Z",
+    source: "lead",
+    ...extra,
+  });
+
+  it("lists the notes on the lead, its person and its practice, each tagged with where it lives", () => {
+    const html = render(
+      lead({
+        notes: [
+          note({ id: "n3", body: "Loves the demo.", source: "person" }),
+          note({ id: "n2", body: "Closed on Fridays.", source: "organization" }),
+          note(),
+        ],
+      }),
+    );
+    const text = words(html);
+
+    expect(text).toContain("Notes");
+    for (const body of ["Loves the demo.", "Closed on Fridays.", "Called, left a message."]) expect(text, body).toContain(body);
+    for (const label of ["Note on person", "Note on practice", "Note on lead"]) expect(text, label).toContain(label);
+  });
+
+  it("shows three notes and a button for the rest", () => {
+    const notes = [1, 2, 3, 4, 5].map((n) => note({ id: "n" + n, body: "note number " + n }));
+    const html = render(lead({ notes }));
+
+    expect(words(html)).toContain("note number 3");
+    expect(words(html)).not.toContain("note number 4");
+    expect(words(html)).toContain("Show all 5 notes");
+  });
+
+  it("has no Notes section when there are no notes", () => {
+    expect(render(lead())).not.toMatch(/<h3[^>]*>Notes<\/h3>/);
+  });
+
+  it("lists the lead's files with a Download link and nothing to remove or add", () => {
+    const html = render(lead({ files: [file(), file({ id: "f2", name: "Photos.png", contentType: "image/png" })] }));
+    const text = words(html);
+
+    expect(text).toContain("Menu.pdf");
+    expect(text).toContain("Photos.png");
+    expect(html).toContain('href="/api/sales/files/f1"');
+    expect(html).toContain('href="/api/sales/files/f2"');
+    expect(html).toContain('aria-label="Download Menu.pdf"');
+    // Read-only: a lead's files are not added or removed from here.
+    expect(html).not.toMatch(/aria-label="Remove /);
+    expect(text).not.toContain("Add a file");
+    expect(text).not.toContain("No files yet");
+  });
+
+  it("has no Files section at all when the lead has no files", () => {
+    const html = render(lead());
+
+    expect(words(html)).not.toContain("No files yet");
+    expect(html).not.toMatch(/<h3[^>]*>Files/);
+  });
+
+  it("puts Files before Details and Notes after it, as on a deal", () => {
+    const html = render(lead({ files: [file()], notes: [note()] }));
+    const at = (marker: string) => html.indexOf(marker);
+
+    expect(at(">Files")).toBeGreaterThan(-1);
+    expect(at(">Files")).toBeLessThan(at(">Details<"));
+    expect(at(">Details<")).toBeLessThan(at(">Notes<"));
+  });
+
+  it("still shows them on a converted lead, read-only like the rest of it", () => {
+    const html = render(lead({ files: [file()], notes: [note()], canEdit: false }, { status: "CONVERTED" }));
+
+    expect(html).toContain('href="/api/sales/files/f1"');
+    expect(words(html)).toContain("Called, left a message.");
   });
 });

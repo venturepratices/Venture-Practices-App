@@ -3,10 +3,11 @@ import { prisma } from "@/lib/prisma";
 import { canEditDeal, type SalesActor } from "@/lib/sales/access";
 import { canEditContact } from "@/lib/sales/contact-access";
 import { loadSalesMembers, type SalesMemberOption } from "@/lib/sales/board";
-import { ACTIVITIES_PAGE_SIZE } from "@/lib/sales/constants";
+import { ACTIVITIES_PAGE_SIZE, FILES_PER_DEAL_MAX } from "@/lib/sales/constants";
 import { visibleDealWhere } from "@/lib/sales/deal-access";
-import type { PanelActivity, PanelField } from "@/lib/sales/deal-panel";
+import { PANEL_FILE_SELECT, toPanelFile, type PanelActivity, type PanelField, type PanelFile } from "@/lib/sales/deal-panel";
 import { visibleLeadWhere } from "@/lib/sales/lead-access";
+import { loadRelatedNotes, type RelatedNote } from "@/lib/sales/related-notes";
 
 // What the slide-in lead panel shows (spec 7.6, "same pattern as deal panel"):
 // the lead, its open next steps, its Details fields, the people who can own it,
@@ -15,7 +16,7 @@ import { visibleLeadWhere } from "@/lib/sales/lead-access";
 
 type LeadPanelDb = Pick<
   typeof prisma,
-  "salesLead" | "salesDeal" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember"
+  "salesLead" | "salesDeal" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesNote" | "salesFile"
 >;
 
 /** Lead fields the panel never shows: Source and Organization say the same thing (Decision 8). */
@@ -43,6 +44,10 @@ export type LeadPanelData = {
   canEdit: boolean;
   /** The lead owner or an admin, while the lead is archived: the one change an archived lead takes. */
   canRestore: boolean;
+  /** Notes on the lead, its person and its practice, newest first (read-only). */
+  notes: RelatedNote[];
+  /** The lead's live files, newest first. Read-only: they download for whoever may open the lead, and are never added or removed here. */
+  files: PanelFile[];
 };
 
 const PANEL_LEAD_SELECT = {
@@ -72,7 +77,7 @@ export async function loadLeadPanel(
   const lead = await db.salesLead.findFirst({ where: visibleLeadWhere(actor, leadId), select: PANEL_LEAD_SELECT });
   if (!lead) return null;
 
-  const [activities, customFields, values, members, convertedDeal] = await Promise.all([
+  const [activities, customFields, values, members, convertedDeal, notes, files] = await Promise.all([
     // An activity that moved to the deal on convert (dealId set) belongs to the deal now.
     db.salesActivity.findMany({
       where: { leadId, dealId: null, doneAt: null, archivedAt: null },
@@ -90,6 +95,13 @@ export async function loadLeadPanel(
     lead.status === "CONVERTED" && lead.convertedDealId
       ? db.salesDeal.findFirst({ where: visibleDealWhere(actor, lead.convertedDealId), select: { id: true, title: true } })
       : Promise.resolve(null),
+    loadRelatedNotes(db, { leadId, personId: lead.person?.id ?? null, organizationId: lead.organization?.id ?? null }),
+    db.salesFile.findMany({
+      where: { leadId, archivedAt: null },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: FILES_PER_DEAL_MAX,
+      select: PANEL_FILE_SELECT,
+    }),
   ]);
 
   const valueByField = new Map(values.map((row) => [row.fieldId, row.value]));
@@ -127,5 +139,8 @@ export async function loadLeadPanel(
     members,
     canEdit: ownerOrAdmin && lead.status === "OPEN",
     canRestore: ownerOrAdmin && lead.status === "ARCHIVED",
+    notes,
+    // A lead's files are only ever read from here, so no row offers Remove.
+    files: files.map((file) => toPanelFile(file, false)),
   };
 }

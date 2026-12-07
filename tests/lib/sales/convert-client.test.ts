@@ -48,6 +48,8 @@ function panel(extra: Partial<LeadPanelData> = {}, lead: Partial<LeadPanelData["
     members: [{ id: "b", name: "Ben S." }],
     canEdit: true,
     canRestore: false,
+    notes: [],
+    files: [],
     ...extra,
   };
 }
