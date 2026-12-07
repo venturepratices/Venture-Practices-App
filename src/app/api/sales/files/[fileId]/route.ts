@@ -16,11 +16,12 @@ import { assertSameOrigin, fail, failResponse, respondOk } from "@/lib/sales/htt
 type Context = { params: Promise<{ fileId: string }> };
 
 /**
- * Download a deal's file: the only way to its bytes (the store is private and
- * no link to it ever leaves the server). The deal's who-can-see check runs on
- * every request; a removed file, a hidden or deleted deal, or a stored path
- * outside `sales-files/` is "File not found." Always an attachment, never shown
- * in the page, never sniffed, never cached, and sandboxed if opened anyway.
+ * Download a deal's file, or a lead's: the only way to its bytes (the store is
+ * private and no link to it ever leaves the server). The deal's (or lead's)
+ * who-can-see check runs on every request; a removed file, a hidden or deleted
+ * deal or lead, or a stored path outside `sales-files/` is "File not found."
+ * Always an attachment, never shown in the page, never sniffed, never cached,
+ * and sandboxed if opened anyway.
  */
 export async function GET(request: Request, { params }: Context) {
   try {

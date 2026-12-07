@@ -48,8 +48,8 @@ const deal = (extra: Row = {}) => ({
   personId: "pe1",
   organizationId: "o1",
   owner: { id: "r", name: "Rachel P." },
-  organization: { id: "o1", name: "Oak Creek Dental" },
-  person: { id: "pe1", name: "Sarah K.", email: null },
+  organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+  person: { id: "pe1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", ownerId: "r" },
   expectedCloseDate: null,
   pipeline: PIPELINE,
   ...extra,
@@ -140,15 +140,30 @@ describe("loadDealPanel", () => {
     expect(await loadDealPanel(admin, "d1", db as never)).toBeNull();
   });
 
-  it("selects the person's email (for Gmail threads) but never their phone", async () => {
+  it("reads the person's email and phone and the practice's phone, for the Contact card", async () => {
     const db = fakeDb();
     await loadDealPanel(rep, "d1", db as never);
 
-    const select = JSON.stringify(db.salesDeal.findFirst.mock.calls[0][0].select);
-    // Email is allowed so the Gmail threads section on the deal panel knows
-    // who to look up. Phone stays off the panel — it has no use here.
-    expect(select).toContain('"email"');
-    expect(select).not.toContain('"phone"');
+    // Email also tells the Gmail section who to look up. Phone is read so the
+    // Contact card at the top can show it; one deal is one record, so this is
+    // not a list query (lists still never select email or phone).
+    const select = db.salesDeal.findFirst.mock.calls[0][0].select as { person: { select: Row }; organization: { select: Row } };
+    expect(select.person.select).toMatchObject({ id: true, name: true, email: true, phone: true, ownerId: true });
+    expect(select.organization.select).toMatchObject({ id: true, name: true, phone: true });
+  });
+
+  it("lets the contact's owner or an admin fill in the person's details from the card, nobody else", async () => {
+    const theirs = deal({ person: { id: "pe1", name: "Sarah K.", email: null, phone: null, ownerId: "b" } });
+
+    expect((await loadDealPanel(seesAll, "d1", fakeDb({ deal: theirs }) as never))?.deal.person?.canEdit).toBe(false);
+    expect((await loadDealPanel(admin, "d1", fakeDb({ deal: theirs }) as never))?.deal.person?.canEdit).toBe(true);
+    expect((await loadDealPanel(rep, "d1", fakeDb() as never))?.deal.person?.canEdit).toBe(true);
+  });
+
+  it("never hands the person's owner id to the browser", async () => {
+    const panel = await loadDealPanel(rep, "d1", fakeDb() as never);
+
+    expect(JSON.stringify(panel?.deal.person)).not.toContain("ownerId");
   });
 
   it("lets only the owner or an admin edit", async () => {
@@ -173,8 +188,8 @@ describe("loadDealPanel", () => {
       lostComment: null,
       source: "Referral",
       owner: { id: "r", name: "Rachel P." },
-      organization: { id: "o1", name: "Oak Creek Dental" },
-      person: { id: "pe1", name: "Sarah K.", email: null },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+      person: { id: "pe1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", canEdit: true },
       expectedCloseDate: null,
     });
     expect(panel?.pipeline).toEqual(PIPELINE);

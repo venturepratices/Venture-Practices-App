@@ -17,6 +17,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Sheet, SheetClose, SheetContent } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ActivityComposer, type ComposerHandle } from "@/components/sales/activity-composer";
+import { RecordContactCard } from "@/components/sales/contact-card";
 import { DealDetails } from "@/components/sales/deal-details";
 import { DealFiles } from "@/components/sales/deal-files";
 import { DealNotes } from "@/components/sales/deal-notes";
@@ -271,6 +272,15 @@ export function DealPanelContent({
       <DealPanelHeader data={data} now={now} moves={moves} titleId={titleId} onChanged={onChanged} />
 
       <div className={PANEL_BODY}>
+        {/* The person's email and phone, first thing in the body (Mockup "Revenue Team Panels"). */}
+        <RecordContactCard
+          noun="deal"
+          person={deal.person}
+          practicePhone={deal.organization?.phone ?? null}
+          canAddPerson={canEdit}
+          onSaved={onChanged}
+        />
+
         {deal.status === "LOST" ? <LostBar reason={deal.lostReason} comment={deal.lostComment} /> : null}
 
         {!canEdit ? (

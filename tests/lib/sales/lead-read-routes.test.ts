@@ -36,6 +36,7 @@ const db = {
   salesCustomFieldValue: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => []) },
   salesAuditLog: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => []) },
   salesNote: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => []) },
+  salesFile: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => []) },
   teamMember: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => [{ id: "r", name: "Rachel P." }]) },
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -98,6 +99,8 @@ describe("GET /api/sales/leads/[leadId]", () => {
       members: [{ id: "r", name: "Rachel P." }],
       canEdit: true,
       canRestore: false,
+      notes: [],
+      files: [],
     });
   });
 });
