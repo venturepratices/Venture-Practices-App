@@ -516,8 +516,8 @@ describe("loadContactRows: archived scope", () => {
           name: true,
           ownerId: true,
           people: { where: ALL_VISIBLE, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1, select: { name: true } },
-          // Live people only: not archived, not merged away.
-          _count: { select: { ...everyOpenDeal, people: { where: { archivedAt: null, mergedIntoId: null } } } },
+          // The people this viewer may see (live ones, as in the Contact column), never more.
+          _count: { select: { ...everyOpenDeal, people: { where: ALL_VISIBLE } } },
           archivedAt: true,
         },
         orderBy: [{ name: "asc" }, { id: "asc" }],
@@ -552,7 +552,20 @@ describe("loadContactRows: archived scope", () => {
       });
     });
 
-    it("leaves the rows of Everyone and Just me exactly as they were", async () => {
+    it("counts only the people a see-own rep may see, so an archived organization never gives away how many more it has", async () => {
+      // The database answers the narrowed count: 1 visible person out of the organization's 3 live ones.
+      state.organizations = [
+        archivedOrganization(1, { name: "Oak Creek Dental", people: [{ name: "Sarah K." }], _count: { deals: 0, people: 1 } }),
+      ];
+      const page = await loadContactRows(rep, archivedOrganizationsQuery());
+
+      // The same viewer filter the Contact column uses, not "every live person".
+      expect(organizationArgs().select._count).toEqual({ select: { ...repOpenDeals, people: { where: REP_VISIBLE } } });
+      expect(organizationArgs().select.people).toMatchObject({ where: REP_VISIBLE });
+      expect(page.rows[0]).toMatchObject({ contactName: "Sarah K.", peopleCount: 1 });
+    });
+
+    it("gives the Everyone and Just me rows only the one new key, organizationArchived, and nothing else new", async () => {
       state.people = [storedPerson(1)];
       state.organizations = [storedOrganization(1)];
 

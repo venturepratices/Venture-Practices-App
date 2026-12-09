@@ -167,7 +167,7 @@ function expectNoFixedWidthInGrid(html: string) {
 }
 
 /** The cell that holds the Restore button. */
-const restoreCell = (html: string) => /<td[^>]*>s*<button[^>]*aria-label="Restore /.exec(html)?.[0] ?? "";
+const restoreCell = (html: string) => /<td[^>]*>\s*<button[^>]*aria-label="Restore /.exec(html)?.[0] ?? "";
 
 describe("ArchivedTable, Restore cell under 640px (server render)", () => {
   it("resets the fixed column width to auto, so the grid track fits the button instead of 1px", () => {

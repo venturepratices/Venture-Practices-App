@@ -238,7 +238,12 @@ export function ContactCell({
   const name = contact ? (
     <span className={cn("min-w-0 break-words", contact.archived && "text-muted-foreground")}>
       {contact.name}
-      {contact.archived ? <ArchivedTag className="ml-1.5" /> : null}
+      {contact.archived ? (
+        <>
+          {" "}
+          <ArchivedTag className="ml-0.5" />
+        </>
+      ) : null}
     </span>
   ) : (
     <span className="text-muted-foreground">Not set</span>

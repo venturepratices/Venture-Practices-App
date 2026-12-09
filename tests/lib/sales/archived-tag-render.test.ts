@@ -6,8 +6,10 @@ import { ArchivedTag } from "@/components/sales/sales-pills";
 
 // The "Archived" tag beside a linked contact's name (mockup `.tag`): one shared
 // pill, so the panels' Details cells, their headers and the People list say it
-// the same way. The words are the whole accessible text: a screen reader hears
-// "Benjamin Shaver Test Archived" and knows why there is no Open link.
+// the same way. The words are the whole accessible text: where the tag follows a
+// name inline (the Details cells and the People list), the call site puts a plain
+// space between them, so a screen reader hears "Benjamin Shaver Test Archived"
+// and knows why there is no Open link (those renders assert the space).
 
 const render = (className?: string) => renderToString(createElement(ArchivedTag, { className })).replaceAll("<!-- -->", "");
 

@@ -309,7 +309,7 @@ export function ContactsView({
             </kbd>
           </div>
         )}
-        <div role="group" aria-label="Whose contacts" className={SEGMENT_GROUP}>
+        <div role="group" aria-label="Contacts shown" className={SEGMENT_GROUP}>
           {(data.canSeeEveryone ? SCOPE_CHOICES : SCOPE_CHOICES_OWN).map(({ scope, label, icon: Icon }) => (
             <button
               key={scope}
@@ -495,7 +495,12 @@ function PersonRowView({
         {row.organizationName ? (
           <span>
             {row.organizationName}
-            {row.organizationArchived ? <ArchivedTag className="ml-1.5" /> : null}
+            {row.organizationArchived ? (
+              <>
+                {" "}
+                <ArchivedTag className="ml-0.5" />
+              </>
+            ) : null}
           </span>
         ) : (
           <span className={MUTED_TEXT}>None</span>

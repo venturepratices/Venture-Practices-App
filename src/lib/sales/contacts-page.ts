@@ -161,7 +161,8 @@ async function loadOrganizationRows(actor: SalesActor, query: ContactsQuery, db:
       _count: {
         select: {
           ...openDealsCount(actor),
-          ...(archived ? { people: { where: { archivedAt: null, mergedIntoId: null } } } : {}),
+          // Only the people this viewer may see, as in the Contact column, so the count never gives away more.
+          ...(archived ? { people: { where: visiblePersonWhere(actor, "everyone") } } : {}),
         },
       },
       ...(archived ? { archivedAt: true } : {}),

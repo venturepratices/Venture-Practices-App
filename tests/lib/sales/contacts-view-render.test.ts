@@ -164,10 +164,12 @@ describe("Contacts People tab (server render)", () => {
   it("tags the organization name with Archived when that organization is archived, and only then", () => {
     const html = render(peopleData({ rows: [{ ...SARAH, organizationArchived: true }, LAURA] }));
     // The tag (a neutral pill; the page's own "Archived" scope button is not one) sits right after
-    // the name, inside the same cell, as plain words a screen reader reads too.
+    // the name, inside the same cell, as plain words a screen reader reads too, set off by a space.
     const tag = /<span[^>]*bg-status-neutral[^>]*>Archived<\/span>/g;
-    expect(html).toMatch(new RegExp(`<span>Oak Creek Dental${tag.source}</span>`));
+    expect(html).toMatch(new RegExp(`<span>Oak Creek Dental ${tag.source}</span>`));
     expect(html.match(tag)).toHaveLength(1);
+    // Read or copied as text, the name and the tag are two words, never "Oak Creek DentalArchived".
+    expect(html.replace(/<[^>]*>/g, "")).toContain("Oak Creek Dental Archived");
     // The name stays readable text, not a link.
     expect(html).not.toMatch(/<a[^>]*>Oak Creek Dental/);
 
@@ -260,7 +262,7 @@ function archivedData(extra: Partial<ContactsPageData> = {}, tab: "people" | "or
 
 /** The scope switch as label -> aria-pressed, read from the group's own buttons. */
 function scopeChoices(html: string): Record<string, string> {
-  const group = /aria-label="Whose contacts"[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
+  const group = /aria-label="Contacts shown"[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
   return Object.fromEntries(
     [...group.matchAll(/<button[^>]*aria-pressed="(true|false)"[^>]*>([\s\S]*?)<\/button>/g)].map((match) => [
       match[2].replace(/<[^>]*>/g, ""),

@@ -347,7 +347,7 @@ describe("Deal panel with an archived person or organization", () => {
   };
   /** The Details value cell (the dd) beside one label. */
   const cell = (html: string, label: string) => {
-    const match = new RegExp(String.raw`<dt[^>]*>${label}</dt>(<dd[\s\S]*?</dd>)`).exec(html);
+    const match = new RegExp(String.raw`<dt[^>]*>${label}</dt>(<dd[\s\S]*?</dd>)`).exec(html.replaceAll("<!-- -->", ""));
     expect(match, label).not.toBeNull();
     return match![1];
   };
@@ -355,7 +355,9 @@ describe("Deal panel with an archived person or organization", () => {
   it("shows an archived person as muted text with the tag and no Open link, keeping Change", () => {
     const person = cell(renderContent(linked({ person: true })), "Person");
 
-    expect(person).toMatch(/<span class="[^"]*min-w-0[^"]*break-words[^"]*text-muted-foreground[^"]*">Benjamin Shaver Test<span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(person).toMatch(/<span class="[^"]*min-w-0[^"]*break-words[^"]*text-muted-foreground[^"]*">Benjamin Shaver Test <span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    // Read or copied as text, the name and the tag are two words, never "Benjamin Shaver TestArchived".
+    expect(person.replace(/<[^>]*>/g, "")).toContain("Benjamin Shaver Test Archived");
     expect(person).not.toContain("Open");
     expect(person).toContain('aria-label="Change person"');
   });
@@ -364,7 +366,8 @@ describe("Deal panel with an archived person or organization", () => {
     const html = renderContent(linked({ organization: true }));
     const organization = cell(html, "Organization");
 
-    expect(organization).toMatch(/<span class="[^"]*text-muted-foreground[^"]*">Test Org<span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(organization).toMatch(/<span class="[^"]*text-muted-foreground[^"]*">Test Org <span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(organization.replace(/<[^>]*>/g, "")).toContain("Test Org Archived");
     expect(organization).not.toContain("Open");
     expect(organization).toContain('aria-label="Change organization"');
     expect(html).not.toContain('aria-label="Open Test Org"');

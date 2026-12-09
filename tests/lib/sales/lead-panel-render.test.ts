@@ -428,7 +428,9 @@ describe("the lead panel with an archived person or organization", () => {
     const { details } = split(render(linked({ person: true })));
     const person = cell(details, "Person");
 
-    expect(person).toMatch(/<span class="[^"]*min-w-0[^"]*break-words[^"]*text-muted-foreground[^"]*">Benjamin Shaver Test<span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(person).toMatch(/<span class="[^"]*min-w-0[^"]*break-words[^"]*text-muted-foreground[^"]*">Benjamin Shaver Test <span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    // Read or copied as text, the name and the tag are two words, never "Benjamin Shaver TestArchived".
+    expect(person.replace(/<[^>]*>/g, "")).toContain("Benjamin Shaver Test Archived");
     expect(person).not.toContain("Open");
     expect(person).toContain('aria-label="Change person"');
     // The organization is live: still plain text with its Open link.
@@ -439,7 +441,8 @@ describe("the lead panel with an archived person or organization", () => {
   it("does the same for an archived organization", () => {
     const organization = cell(split(render(linked({ organization: true }))).details, "Organization");
 
-    expect(organization).toMatch(/<span class="[^"]*text-muted-foreground[^"]*">Test Org<span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(organization).toMatch(/<span class="[^"]*text-muted-foreground[^"]*">Test Org <span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(organization.replace(/<[^>]*>/g, "")).toContain("Test Org Archived");
     expect(organization).not.toContain("Open");
     expect(organization).toContain('aria-label="Change organization"');
   });
