@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { advanceBackup } from "@/lib/drive/advance";
-import { MAX_CHAIN, scheduleNextLink, wantsNextLink } from "@/lib/drive/chain";
+import { MAX_CHAIN, TIDY_LINK_CHAIN, isValidLink, scheduleNextLink, wantsNextLink } from "@/lib/drive/chain";
 import { isRunId } from "@/lib/drive/format";
 import { checkBearer } from "@/lib/secret-compare";
 
@@ -22,7 +22,9 @@ const VERIFY_HOUR_UTC = 9;
  * One call does at most about 40 seconds of copying. When the backup is not finished, this
  * route asks itself to continue (?chain=<n+1>&run=<run id>) after it has answered, up to 20
  * times. When a call ran out of time for the tidy-up that follows a finished backup, the next
- * link carries tidy=1 and does only that. The chain is only a speed-up: whatever it leaves
+ * link carries tidy=1 and does only that. The 20th link always spends its whole budget finishing
+ * the run, so it gets ONE more link (21, accepted only with tidy=1 and a run id) for the tidy-up;
+ * nothing is ever scheduled after link 21. The chain is only a speed-up: whatever it leaves
  * undone, the 09:30 cron continues, because the state lives in the Drive folders, not in the chain.
  *
  * Answers never carry error text, key material, URLs or file names: only counts and states.
@@ -36,7 +38,9 @@ export async function GET(request: Request) {
   const chain = parseChain(query.get("chain"));
   const run = query.get("run");
   const tidy = parseTidy(query.get("tidy"));
-  if (chain === null || tidy === null || (run !== null && !isRunId(run))) {
+  // Link 21 is the one tidy-only link past the cap: only with tidy=1, and only for a named run like any tidy link.
+  const tidyOnlyLinkWithoutRun = chain === TIDY_LINK_CHAIN && run === null;
+  if (chain === null || tidy === null || (run !== null && !isRunId(run)) || !isValidLink(chain, tidy) || tidyOnlyLinkWithoutRun) {
     return NextResponse.json({ ok: false, error: "Bad request" }, { status: 400 });
   }
 
@@ -47,7 +51,7 @@ export async function GET(request: Request) {
       verify: (chain === 0 || tidy) && new Date().getUTCHours() === VERIFY_HOUR_UTC,
       runId: run ?? undefined,
       tidy,
-      // The cap of the chain: this link cannot ask for another, so the backup finishes the run as partial.
+      // The cap of the chain: this link cannot ask for more copying, so the backup finishes the run as partial.
       lastLink: chain >= MAX_CHAIN,
     });
 
@@ -77,12 +81,12 @@ export async function GET(request: Request) {
   }
 }
 
-/** Absent means a fresh start (0). Otherwise a whole number from 0 to MAX_CHAIN, or null. */
+/** Absent means a fresh start (0). Otherwise a whole number from 0 to TIDY_LINK_CHAIN (21 only as a tidy link: isValidLink), or null. */
 function parseChain(raw: string | null): number | null {
   if (raw === null) return 0;
   if (!/^\d{1,2}$/.test(raw)) return null;
   const chain = Number(raw);
-  return chain <= MAX_CHAIN ? chain : null;
+  return chain <= TIDY_LINK_CHAIN ? chain : null;
 }
 
 /** Absent means no (false); "1" means a tidy link (true); anything else is not accepted (null). */

@@ -70,9 +70,12 @@ export type AdvanceOptions = {
   /** This link exists to do the tidy-up a slow link put off: it runs the whole of step 3. */
   tidy?: boolean;
   /**
-   * The chain will not start another link after this one (it reached its cap). The tick then
+   * The chain will not start another link that copies after this one (it reached its cap). The tick then
    * finishes the run as partial instead of leaving it for the 09:30 pass, and the tidy-up runs
-   * on this link whatever it copied, because no later link of the chain will do it.
+   * on this link whatever it copied, when this link has the time (under 20 seconds in). A last link that
+   * copied for its whole budget cannot: it answers `tidyDeferred`, and the chain adds exactly one more
+   * link, a tidy-only link (chain.ts TIDY_LINK_CHAIN), which also has lastLink set and does the tidy-up
+   * with a fresh minute. Nothing follows that one.
    */
   lastLink?: boolean;
 };

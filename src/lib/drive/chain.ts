@@ -6,14 +6,21 @@ import type { AdvanceResult } from "./advance";
  * The chained links of the Drive backup, shared by the cron route (src/app/api/cron/backup-to-drive)
  * and the Backups page's "Back up now" action. One call does at most about 40 seconds of copying.
  * When the backup is not finished, the caller asks the cron route to continue
- * (?chain=<n+1>&run=<run id>, plus tidy=1 when only the tidy-up was put off), up to MAX_CHAIN times.
+ * (?chain=<n+1>&run=<run id>, plus tidy=1 when only the tidy-up was put off), up to MAX_CHAIN times, plus ONE
+ * tidy-only link past that (TIDY_LINK_CHAIN) when the last link finished the run but had no time left to tidy up.
  * The chain is only a speed-up: whatever it leaves undone, the 09:30 cron continues, because the
  * state lives in the Drive folders. Nothing here logs or returns the secret, an error or a URL.
  */
 
 export const CRON_PATH = "/api/cron/backup-to-drive";
-/** The last link of a chain (a fresh start is link 0). Past it, the 09:30 cron picks the backup up. */
+/** The last link that may copy (a fresh start is link 0). Past it, the 09:30 cron picks the backup up. */
 export const MAX_CHAIN = 20;
+/**
+ * The one link past MAX_CHAIN, and only as a tidy link (tidy=1): the last link copies for its whole budget, so it
+ * always puts its tidy-up off, and without this link the tidy-up would wait for the next cron. It can never be
+ * followed by another link, whatever it answers.
+ */
+export const TIDY_LINK_CHAIN = MAX_CHAIN + 1;
 const NEXT_LINK_WAIT_MS = 5_000;
 
 export type NextLink = {
@@ -33,9 +40,24 @@ export function needsAnotherLink(result: AdvanceResult): boolean {
   return result.status === "in-progress" || result.mirror?.status === "in-progress" || result.tidyDeferred;
 }
 
-/** True when `result`, the answer of link `chain`, calls for a next link and the chain has not reached its cap. */
+/**
+ * True when `link` is one the chain may run: 0 to MAX_CHAIN as they are, and TIDY_LINK_CHAIN only as a tidy link.
+ * The route refuses everything else, and the senders below never send it.
+ */
+export function isValidLink(chain: number, tidy: boolean): boolean {
+  if (!Number.isInteger(chain) || chain < 0) return false;
+  return chain <= MAX_CHAIN || (chain === TIDY_LINK_CHAIN && tidy);
+}
+
+/**
+ * True when `result`, the answer of link `chain`, calls for a next link and the chain has not reached its cap.
+ * At the cap (link MAX_CHAIN) only a finished run whose tidy-up was put off gets one more link, the tidy-only link;
+ * past that (TIDY_LINK_CHAIN and beyond) the answer is always no, so a loop is impossible.
+ */
 export function wantsNextLink(result: AdvanceResult, chain: number): boolean {
-  return needsAnotherLink(result) && chain < MAX_CHAIN;
+  if (chain >= TIDY_LINK_CHAIN) return false;
+  if (chain === MAX_CHAIN) return result.tidyDeferred && result.status !== "in-progress";
+  return needsAnotherLink(result);
 }
 
 /**
@@ -45,6 +67,7 @@ export function wantsNextLink(result: AdvanceResult, chain: number): boolean {
  * folders. Errors are swallowed and the secret is never logged.
  */
 export async function requestNextLink(link: NextLink): Promise<void> {
+  if (!isValidLink(link.chain, link.tidy)) return; // never a link past the cap
   const url = `${link.origin}${CRON_PATH}?chain=${link.chain}&run=${link.runId}${link.tidy ? "&tidy=1" : ""}`;
   try {
     await fetch(url, { headers: { authorization: `Bearer ${link.secret}` }, signal: AbortSignal.timeout(NEXT_LINK_WAIT_MS) });
@@ -55,6 +78,7 @@ export async function requestNextLink(link: NextLink): Promise<void> {
 
 /** After the current answer is sent, asks the cron route for the next link. */
 export function scheduleNextLink(link: NextLink): void {
+  if (!isValidLink(link.chain, link.tidy)) return;
   after(() => requestNextLink(link));
 }
 

@@ -8,7 +8,7 @@ import type { AdvanceResult } from "@/lib/drive/advance";
 const m = vi.hoisted(() => ({ after: vi.fn() }));
 vi.mock("next/server", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/server")>()), after: m.after }));
 
-const { CRON_PATH, MAX_CHAIN, chainTarget, needsAnotherLink, requestNextLink, scheduleNextLink, wantsNextLink } = await import("@/lib/drive/chain");
+const { CRON_PATH, MAX_CHAIN, TIDY_LINK_CHAIN, chainTarget, isValidLink, needsAnotherLink, requestNextLink, scheduleNextLink, wantsNextLink } = await import("@/lib/drive/chain");
 
 const SECRET = "test-cron-secret-value-12345";
 const ORIGIN = "https://app.example.com";
@@ -59,15 +59,55 @@ describe("wantsNextLink", () => {
     expect(wantsNextLink(result(), 0)).toBe(false);
   });
 
-  it("keeps the cap for a put off tidy-up and for a second vault still in progress", () => {
-    for (const unfinished of [result({ tidyDeferred: true }), result({ mirror: { status: "in-progress", copied: 1, remaining: 3 } })]) {
-      expect(wantsNextLink(unfinished, 19)).toBe(true);
-      expect(wantsNextLink(unfinished, 20)).toBe(false);
+  it("keeps the cap for a second vault still in progress: a link at 19 follows, one at 20 does not", () => {
+    const filling = result({ mirror: { status: "in-progress", copied: 1, remaining: 3 } });
+    expect(wantsNextLink(filling, 19)).toBe(true);
+    expect(wantsNextLink(filling, 20)).toBe(false);
+  });
+
+  it("allows exactly one tidy-only link past the cap, and only for a finished run whose tidy-up was put off", () => {
+    expect(TIDY_LINK_CHAIN).toBe(MAX_CHAIN + 1);
+    for (const status of ["complete", "partial"] as const) {
+      expect(wantsNextLink(result({ status, tidyDeferred: true }), 19)).toBe(true);
+      expect(wantsNextLink(result({ status, tidyDeferred: true }), 20)).toBe(true);
     }
+    // Unfinished: more copying is not allowed past the cap, the cron carries it on.
+    expect(wantsNextLink(result({ status: "in-progress", tidyDeferred: true }), 20)).toBe(false);
+    // Nothing put off: nothing to do.
+    expect(wantsNextLink(result({ status: "partial" }), 20)).toBe(false);
+    expect(wantsNextLink(result({ status: "complete" }), 20)).toBe(false);
+  });
+
+  it("never allows a link beyond the tidy-only one, whatever the result says, so no loop is possible", () => {
+    const everything = [
+      result({ status: "in-progress", tidyDeferred: true, mirror: { status: "in-progress", copied: 1, remaining: 3 } }),
+      result({ tidyDeferred: true }),
+      result({ status: "partial", tidyDeferred: true }),
+      result({ mirror: { status: "in-progress", copied: 1, remaining: 3 } }),
+    ];
+    for (const r of everything) for (const chain of [21, 22, 23, 99]) expect(wantsNextLink(r, chain)).toBe(false);
   });
 
   it("does not ask for a next link for a second vault that is in progress only because its slice was put off, once it is done", () => {
     expect(wantsNextLink(result({ mirror: { status: "complete", copied: 5, remaining: 0 }, tidyDeferred: false }), 3)).toBe(false);
+  });
+});
+
+describe("isValidLink", () => {
+  it("accepts links 0 to 20 as they are, and link 21 only as a tidy link", () => {
+    for (const chain of [0, 1, 19, 20]) {
+      expect(isValidLink(chain, false)).toBe(true);
+      expect(isValidLink(chain, true)).toBe(true);
+    }
+    expect(isValidLink(TIDY_LINK_CHAIN, true)).toBe(true);
+    expect(isValidLink(TIDY_LINK_CHAIN, false)).toBe(false);
+  });
+
+  it("refuses anything past link 21, negative numbers and fractions", () => {
+    for (const chain of [22, 23, 99, 1000, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(isValidLink(chain, true)).toBe(false);
+      expect(isValidLink(chain, false)).toBe(false);
+    }
   });
 });
 
@@ -100,7 +140,36 @@ describe("requestNextLink", () => {
   });
 });
 
+describe("the cap on links", () => {
+  it("never sends a link past the cap: 21 only as a tidy link, nothing beyond", async () => {
+    const base = { origin: ORIGIN, secret: SECRET, runId: "2026-12-03" };
+    for (const link of [
+      { chain: 21, tidy: false },
+      { chain: 22, tidy: true },
+      { chain: 22, tidy: false },
+      { chain: -1, tidy: false },
+      { chain: 1.5, tidy: false },
+    ]) {
+      await requestNextLink({ ...base, ...link });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await requestNextLink({ ...base, chain: TIDY_LINK_CHAIN, tidy: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${ORIGIN}${CRON_PATH}?chain=21&run=2026-12-03&tidy=1`);
+  });
+
+});
+
 describe("scheduleNextLink", () => {
+  it("hands nothing to after() for a link past the cap", () => {
+    scheduleNextLink({ origin: ORIGIN, secret: SECRET, chain: 21, runId: "2026-12-03", tidy: false });
+    scheduleNextLink({ origin: ORIGIN, secret: SECRET, chain: 22, runId: "2026-12-03", tidy: true });
+    expect(m.after).not.toHaveBeenCalled();
+    scheduleNextLink({ origin: ORIGIN, secret: SECRET, chain: 21, runId: "2026-12-03", tidy: true });
+    expect(m.after).toHaveBeenCalledTimes(1);
+  });
+
   it("hands exactly one callback to after(), which makes the call when it runs", async () => {
     scheduleNextLink({ origin: ORIGIN, secret: SECRET, chain: 1, runId: "2026-12-03", tidy: false });
     expect(m.after).toHaveBeenCalledTimes(1);

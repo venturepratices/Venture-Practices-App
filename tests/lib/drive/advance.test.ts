@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdvanceDeps, AdvanceResult } from "@/lib/drive/advance";
+import { wantsNextLink } from "@/lib/drive/chain";
 import { DatabaseHalfTooSlowError, DuplicateVaultKeyError, EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, type TickResult } from "@/lib/drive/backup-run";
 import { TamperedError, VaultKeyFileError, WrongKeyError } from "@/lib/drive/crypto";
 import { DriveAccessError, DriveIntegrityError } from "@/lib/drive/errors";
@@ -1055,7 +1056,7 @@ describe("advanceBackup: what it tells the tick and the read-back (the wiring)",
     expect(m.runBackupTick.mock.calls[0][1]).toEqual({ runId: RUN, startedAt: expect.any(Number), finish: true });
   });
 
-  it("after a run finished by the last link, still goes backup, promote, retention, mirror, health, all inside the lease, even if that link copied nothing itself", async () => {
+  it("after a run finished by the last link in under 20 seconds, still goes backup, promote, retention, mirror, health, all inside the lease, even if that link copied nothing itself (a slow last link is the next describe)", async () => {
     const { deps } = rig({ mirror: true });
     m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
       m.calls.push("tick");
@@ -1249,6 +1250,86 @@ describe("advanceBackup: a planted future-dated run is never trusted as the newe
     await advanceBackup({ chain: 0, verify: false }, deps);
     const steps = ["tick", "promote:first", "retention:first", "mirror", "promote:second", "retention:second", "health"];
     expect(m.calls.filter((c) => steps.includes(c))).toEqual(steps);
+  });
+});
+
+describe("advanceBackup: the last link of the chain and the one tidy-only link after it", () => {
+  const capLink = { chain: 20, verify: false, runId: RUN, lastLink: true };
+  const tidyOnly = { chain: 21, verify: false, runId: RUN, tidy: true, lastLink: true };
+  const WHOLE_TIDY_UP = ["promote:first", "retention:first", "mirror", "promote:second", "retention:second", "health"];
+
+  /** A tick that copies for `ms` and then finishes the run as partial (what the last link does with its whole budget). */
+  function slowFinish(clock: { t: number }, ms: number): void {
+    m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
+      m.calls.push("tick");
+      clock.t += ms;
+      return tickResult({ runId: opts.runId, status: "partial", uploaded: 6, skipped: [{ pathname: "a.pdf", reason: "not copied yet" }] });
+    });
+  }
+
+  /** A tick on a run that is already finished: nothing to upload. */
+  function foundFinished(clock: { t: number }, ms = 0): void {
+    m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
+      m.calls.push("tick");
+      clock.t += ms;
+      return tickResult({ runId: opts.runId, status: "partial", uploaded: 0, skipped: [{ pathname: "a.pdf", reason: "not copied yet" }] });
+    });
+  }
+
+  it("a last link that copies for its whole budget finishes the run as partial, puts its whole tidy-up off, and the chain now asks for the tidy-only link", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    slowFinish(clock, 40_000);
+    const result = asResult(await advanceBackup(capLink, deps));
+    expect(result).toMatchObject({ status: "partial", uploaded: 6, retention: null, mirror: null, health: null, tidyDeferred: true });
+    expect(m.runBackupTick.mock.calls[0][1].finish).toBe(true);
+    // Nothing destructive ran on a link with no time left: the lease, the writable check and the tick only.
+    expect(m.calls).toEqual(["lock:acquire", "checkWritable", "tick", "lock:release"]);
+    expect(wantsNextLink(result, 20)).toBe(true);
+    expect(wantsNextLink(result, 21)).toBe(false);
+  });
+
+  it("the tidy-only link does promote, retention, mirror and health, in that order, after its own tick and inside its own lease", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    slowFinish(clock, 40_000);
+    await advanceBackup(capLink, deps);
+
+    m.calls.length = 0;
+    clock.t += 5_000; // the next link is a separate call with its own minute
+    foundFinished(clock);
+    const result = asResult(await advanceBackup(tidyOnly, deps));
+    expect(m.calls).toEqual(["lock:acquire", "checkWritable", "tick", ...WHOLE_TIDY_UP, "lock:release"]);
+    expect(result).toMatchObject({ status: "partial", uploaded: 0, tidyDeferred: false, health: { status: "ok" } });
+    expect(result.retention).not.toBeNull();
+    expect(wantsNextLink(result, 21)).toBe(false);
+  });
+
+  it("the tidy-only link asks for nothing more, even when it too has to put work off, so no loop is possible", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    foundFinished(clock, 25_000);
+    const result = asResult(await advanceBackup(tidyOnly, deps));
+    expect(result.tidyDeferred).toBe(true);
+    expect(m.calls).not.toContain("retention:first");
+    for (const chain of [21, 22, 40]) expect(wantsNextLink(result, chain)).toBe(false);
+  });
+
+  it("a last link that finished the run with time to spare does the whole tidy-up itself and asks for no tidy-only link", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    foundFinished(clock, 5_000);
+    const result = asResult(await advanceBackup(capLink, deps));
+    expect(m.calls).toEqual(["lock:acquire", "checkWritable", "tick", ...WHOLE_TIDY_UP, "lock:release"]);
+    expect(result.tidyDeferred).toBe(false);
+    expect(wantsNextLink(result, 20)).toBe(false);
+  });
+
+  it("an unfinished run at the cap asks for no link at all (the cron carries it on)", async () => {
+    const { deps, clock } = rig({ mirror: true });
+    m.runBackupTick.mockImplementation(async (_d: unknown, opts: { runId: string }) => {
+      clock.t += 40_000;
+      return tickResult({ runId: opts.runId, status: "in-progress", remaining: 30, uploaded: 5 });
+    });
+    const result = asResult(await advanceBackup(capLink, deps));
+    expect(result.status).toBe("in-progress");
+    expect(wantsNextLink(result, 20)).toBe(false);
   });
 });
 

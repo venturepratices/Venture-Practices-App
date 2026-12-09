@@ -209,7 +209,7 @@ describe("GET /api/cron/backup-to-drive: the query", () => {
     expect(advance).not.toHaveBeenCalled();
   });
 
-  it("refuses a chain number that is not a whole number from 0 to 20", async () => {
+  it("refuses a chain number that is not a whole number from 0 to 20 (21 is only the tidy-only link, see below)", async () => {
     for (const chain of ["abc", "-1", "1.5", "21", "", "999", "1e1"]) {
       const res = await route.GET(request(`?chain=${chain}`));
       expect(res.status).toBe(400);
@@ -222,8 +222,22 @@ describe("GET /api/cron/backup-to-drive: the query", () => {
     expect(advance).toHaveBeenCalledTimes(1);
   });
 
-  it("tells the backup it is the last link only at the end of the chain (chain 20), tidy link or not", async () => {
-    for (const [query, lastLink] of [["", false], ["?chain=1&run=2026-12-03", false], ["?chain=19&run=2026-12-03", false], ["?chain=19&run=2026-12-03&tidy=1", false], ["?chain=20&run=2026-12-03", true], ["?chain=20&run=2026-12-03&tidy=1", true]] as const) {
+  it("accepts link 21 only as a tidy link with a run id, and nothing beyond it", async () => {
+    for (const query of ["?chain=21&run=2026-12-03", "?chain=21&tidy=1", "?chain=21", "?chain=22&run=2026-12-03&tidy=1", "?chain=22&run=2026-12-03", "?chain=99&run=2026-12-03&tidy=1"]) {
+      const res = await route.GET(request(query));
+      expect(res.status, query).toBe(400);
+      expect(await res.json()).toEqual({ ok: false, error: "Bad request" });
+    }
+    expect(advance).not.toHaveBeenCalled();
+
+    const res = await route.GET(request("?chain=21&run=2026-12-03&tidy=1"));
+    expect(res.status).toBe(200);
+    expect(advance).toHaveBeenCalledTimes(1);
+    expect(advance).toHaveBeenCalledWith(expect.objectContaining({ chain: 21, runId: "2026-12-03", tidy: true, lastLink: true }));
+  });
+
+  it("tells the backup it is the last link only at the end of the chain (chain 20 and the tidy-only link 21), tidy link or not", async () => {
+    for (const [query, lastLink] of [["", false], ["?chain=1&run=2026-12-03", false], ["?chain=19&run=2026-12-03", false], ["?chain=19&run=2026-12-03&tidy=1", false], ["?chain=20&run=2026-12-03", true], ["?chain=20&run=2026-12-03&tidy=1", true], ["?chain=21&run=2026-12-03&tidy=1", true]] as const) {
       advance.mockClear();
       await route.GET(request(query));
       expect(advance.mock.calls[0][0].lastLink, query).toBe(lastLink);
@@ -290,14 +304,48 @@ describe("GET /api/cron/backup-to-drive: chaining the next slice", () => {
     expect(fetchMock.mock.calls[0][0]).not.toContain("tidy");
   });
 
-  it("keeps the chain cap for a deferred tidy-up: none at chain 20, one more at chain 19", async () => {
+  it("keeps the chain cap for a deferred tidy-up: a tidy link at chain 19 and one tidy-only link past the last copying link", async () => {
     advance.mockResolvedValue(result({ status: "complete", tidyDeferred: true }));
-    await route.GET(request("?chain=20&run=2026-12-03"));
-    expect(m.after).not.toHaveBeenCalled();
-
     await route.GET(request("?chain=19&run=2026-12-03"));
     await runScheduled();
     expect(fetchMock.mock.calls[0][0]).toBe(`${ORIGIN}/api/cron/backup-to-drive?chain=20&run=2026-12-03&tidy=1`);
+  });
+
+  it("schedules ONE tidy-only link after the last link when that link had to put its tidy-up off (finished run, tidy-up left)", async () => {
+    for (const status of ["partial", "complete"] as const) {
+      m.after.mockClear();
+      fetchMock.mockClear();
+      advance.mockResolvedValue(result({ status, tidyDeferred: true }));
+      await route.GET(request("?chain=20&run=2026-12-03"));
+      await runScheduled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe(`${ORIGIN}/api/cron/backup-to-drive?chain=21&run=2026-12-03&tidy=1`);
+    }
+  });
+
+  it("schedules nothing after the last link when the run is unfinished, or when nothing was put off", async () => {
+    for (const over of [{ status: "in-progress" as const, tidyDeferred: true }, { status: "partial" as const }, { status: "complete" as const, mirror: { status: "in-progress" as const, copied: 2, remaining: 9 } }]) {
+      advance.mockResolvedValue(result(over));
+      const res = await route.GET(request("?chain=20&run=2026-12-03"));
+      expect(res.status).toBe(200);
+    }
+    expect(m.after).not.toHaveBeenCalled();
+  });
+
+  it("never schedules past the tidy-only link, even when it defers again, is unfinished or leaves the second vault half done", async () => {
+    for (const over of [
+      { status: "complete" as const, tidyDeferred: true },
+      { status: "partial" as const, tidyDeferred: true },
+      { status: "in-progress" as const, tidyDeferred: true },
+      { status: "in-progress" as const },
+      { status: "complete" as const, mirror: { status: "in-progress" as const, copied: 2, remaining: 9 }, tidyDeferred: true },
+    ]) {
+      advance.mockResolvedValue(result(over));
+      const res = await route.GET(request("?chain=21&run=2026-12-03&tidy=1"));
+      expect(res.status).toBe(200);
+    }
+    expect(m.after).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("also carries on while the second vault is still being filled", async () => {
