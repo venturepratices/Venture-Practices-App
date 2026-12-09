@@ -100,19 +100,34 @@ export async function listRuns(store: DriveStore, now: Date): Promise<RunSummary
  * budget is over; it says nothing about the file).
  */
 export async function readManifestOrNull(store: DriveStore, folderId: string): Promise<Manifest | null> {
+  const read = await readManifestState(store, folderId);
+  return read.state === "ok" ? read.manifest : null;
+}
+
+/** Why a folder has no usable manifest: none at all, a file that is not a valid manifest, or a file Drive would not hand over. */
+export type ManifestState = { state: "ok"; manifest: Manifest } | { state: "none" } | { state: "invalid" } | { state: "unreadable" };
+
+/**
+ * readManifestOrNull with the reason kept. `none`: the folder holds no manifest.json file. `invalid`: the file was
+ * downloaded and is not a valid manifest. `unreadable`: Drive would not hand the bytes over (a 403, a transient
+ * failure, anything but a time-out or abort). A failed listing and a time-out or abort throw, as in readManifestOrNull.
+ * Someone deciding whether to REPLACE a folder's contents needs the difference: only `none` and `invalid` say the
+ * manifest is really absent or wrong; `unreadable` says nothing about the file.
+ */
+export async function readManifestState(store: DriveStore, folderId: string): Promise<ManifestState> {
   const entry = (await store.list(folderId)).find((e) => !e.isFolder && e.name === MANIFEST_FILE);
-  if (!entry) return null;
+  if (!entry) return { state: "none" };
   let text: string;
   try {
     text = (await store.download(entry.id)).toString("utf8");
   } catch (error) {
     if (ranOutOfTime(error)) throw error;
-    return null;
+    return { state: "unreadable" };
   }
   try {
-    return parseManifest(text);
+    return { state: "ok", manifest: parseManifest(text) };
   } catch (error) {
-    if (error instanceof ManifestError) return null;
+    if (error instanceof ManifestError) return { state: "invalid" };
     throw error;
   }
 }

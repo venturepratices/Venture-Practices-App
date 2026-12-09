@@ -9,7 +9,7 @@ import {
   monthKey,
   runIdToDate,
 } from "./format";
-import { isFutureRunId, listRuns, manifestBelongsToRun, readManifestOrNull } from "./runs";
+import { isFutureRunId, listRuns, manifestBelongsToRun, readManifestOrNull, readManifestState } from "./runs";
 import type { DriveStore, Manifest } from "./types";
 
 /**
@@ -262,23 +262,30 @@ async function hasManifestFile(store: DriveStore, folderId: string): Promise<boo
  * part-way leaves the month incomplete (no manifest) and never half-complete.
  * Returns false, copying nothing, when that month is already there (with a valid
  * manifest, partial or not: an existing copy is never replaced). Run again after
- * a failure it finishes the copy.
+ * a failure it finishes the copy: a monthly folder with NO manifest.json, or with
+ * one that downloaded fine but is not a valid manifest for that month, is rebuilt.
+ * A manifest.json that cannot be downloaded (a transient failure, a 403) says
+ * nothing about the file, so that month is left alone this pass (false, no error,
+ * nothing copied or replaced) and tried again at the next one; a time-out or abort
+ * is thrown.
  *
  * A PARTIAL run (status "partial": the database is whole but some files are
  * missing, because the first big copy of them is not finished) is never copied:
  * a monthly copy is kept for a year and never replaced, so a partial one would
  * stay the month's only backup. When `runId` is partial the newest COMPLETE
- * daily run of the same month is copied instead (a later one wins; the call of
- * the next day finds it), and when the month has none yet nothing is copied and
- * false is returned, no error: it is tried again at the next run. A month that
- * ends with only partial runs gets no monthly copy, which is accepted.
+ * daily run of the same month AT OR BEFORE `runId` is copied instead (never a
+ * later day, and never a folder dated in the future by `now`: someone who can add
+ * folders could plant one, and would choose what the month's copy holds), and
+ * when there is none nothing is copied and false is returned, no error: the call
+ * of the next day tries again. A month that ends with only partial runs gets no
+ * monthly copy, which is accepted.
  * A run that is not finished at all (no readable manifest) is still an error.
  *
  * KNOWN LIMIT (manifests are not signed, so nothing can tell a real one from a planted one): someone who can
  * add folders can plant `monthly/<this month>` with a valid looking manifest.json. This then returns false, and
  * that month gets no real monthly copy. Retention keeps such a folder like any other monthly copy.
  */
-export async function promoteMonthly(store: DriveStore, runId: string): Promise<boolean> {
+export async function promoteMonthly(store: DriveStore, runId: string, now: Date = new Date()): Promise<boolean> {
   if (!isRunId(runId)) throw new Error(`"${runId}" is not a run id (YYYY-MM-DD), so it cannot be copied into monthly/`);
   const month = monthKey(runIdToDate(runId));
 
@@ -286,7 +293,11 @@ export async function promoteMonthly(store: DriveStore, runId: string): Promise<
   const monthlyFolders = root.filter((e) => e.isFolder && e.name === MONTHLY_FOLDER);
   for (const monthlyFolder of monthlyFolders) {
     for (const child of await store.list(monthlyFolder.id)) {
-      if (child.isFolder && child.name === month && (await hasValidManifest(store, child.id, "monthly", month))) return false;
+      if (!child.isFolder || child.name !== month) continue;
+      const read = await readManifestState(store, child.id);
+      // A manifest Drive would not hand over says nothing about the copy: leave the month alone this pass.
+      if (read.state === "unreadable") return false;
+      if (read.state === "ok" && manifestBelongsToRun("monthly", month, read.manifest.runId)) return false;
     }
   }
 
@@ -316,9 +327,9 @@ export async function promoteMonthly(store: DriveStore, runId: string): Promise<
   if (source === undefined && !finished) {
     throw new Error(`The daily backup ${runId} is not complete (it has no readable manifest.json), so it cannot be copied into monthly/${month}.`);
   }
-  // It is partial: never copied. The newest complete run of the month instead, or nothing yet.
+  // It is partial: never copied. The newest complete run of the month at or before it instead (and not from the future), or nothing yet.
   if (source === undefined) {
-    search: for (const name of [...folders.keys()].filter((n) => n !== runId).sort(newestFirst)) {
+    search: for (const name of [...folders.keys()].filter((n) => n < runId && !isFutureRunId(n, now)).sort(newestFirst)) {
       for (const candidate of folders.get(name) ?? []) {
         const manifest = await validManifest(store, candidate, "daily", name);
         if (manifest !== null && manifest.status === "complete") {
@@ -358,10 +369,6 @@ async function copyContents(store: DriveStore, sourceId: string, targetId: strin
 async function validManifest(store: DriveStore, folderId: string, kind: "daily" | "monthly", name: string): Promise<Manifest | null> {
   const manifest = await readManifestOrNull(store, folderId);
   return manifest !== null && manifestBelongsToRun(kind, name, manifest.runId) ? manifest : null;
-}
-
-async function hasValidManifest(store: DriveStore, folderId: string, kind: "daily" | "monthly", name: string): Promise<boolean> {
-  return (await validManifest(store, folderId, kind, name)) !== null;
 }
 
 /**

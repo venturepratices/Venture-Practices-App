@@ -1337,7 +1337,7 @@ describe("applyRetention: a manifest.json Drive will not hand over (a Google-nat
     expect(trash).not.toHaveBeenCalled();
   });
 
-  it("promoteMonthly: a daily source whose manifest cannot be read is not complete, and a monthly whose manifest cannot be read is rebuilt", async () => {
+  it("promoteMonthly: a daily source whose manifest cannot be read is not complete", async () => {
     const store = new MemoryDriveStore();
     const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
     const source = await store.ensureFolder(daily, "2026-02-01");
@@ -1345,16 +1345,93 @@ describe("applyRetention: a manifest.json Drive will not hand over (a Google-nat
     await store.upload(source, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
     await forbidManifests(store, [source]);
     await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow(/not complete/);
+  });
+});
 
-    const other = new MemoryDriveStore();
-    const otherDaily = await other.ensureFolder(other.rootId, DAILY_FOLDER);
-    const otherSource = await other.ensureFolder(otherDaily, "2026-02-01");
-    await other.upload(otherSource, "db-index.json", Buffer.from("{}"));
-    await other.upload(otherSource, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
-    const monthly = await other.ensureFolder(await other.ensureFolder(other.rootId, MONTHLY_FOLDER), "2026-02");
-    await other.upload(monthly, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
-    await forbidManifests(other, [monthly]);
-    expect(await promoteMonthly(other, "2026-02-01")).toBe(true);
+describe("promoteMonthly: the month that is already there", () => {
+  /** A complete daily 2026-02-01 and a monthly/2026-02 holding a good copy of it (a file plus a valid manifest.json). */
+  async function monthWithCopy() {
+    const store = new MemoryDriveStore();
+    const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const source = await store.ensureFolder(daily, "2026-02-01");
+    await store.upload(source, "db-index.json", Buffer.from('{"daily":true}'));
+    await store.upload(source, POOL_REFS_FILE, Buffer.from("[]"));
+    await store.upload(source, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
+    const monthly = await store.ensureFolder(await store.ensureFolder(store.rootId, MONTHLY_FOLDER), "2026-02");
+    await store.upload(monthly, "db-index.json", Buffer.from('{"monthly":"the good copy"}'));
+    await store.upload(monthly, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
+    return { store, monthly };
+  }
+
+  /** Makes the download of the manifest.json inside `folder` fail with `error`. */
+  async function refuseManifest(store: MemoryDriveStore, folder: string, error: Error) {
+    const id = (await store.list(folder)).find((e) => e.name === MANIFEST_FILE)!.id;
+    const real = store.download.bind(store);
+    vi.spyOn(store, "download").mockImplementation(async (fileId) => {
+      if (fileId === id) throw error;
+      return real(fileId);
+    });
+  }
+
+  it.each([
+    ["a 403", Object.assign(new Error("Forbidden"), { code: 403 })],
+    ["a dropped connection", Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })],
+    ["a server error", Object.assign(new Error("Google Drive answered HTTP 500."), { status: 500 })],
+    ["something that is not an Error", "boom"],
+  ])("leaves a good existing monthly alone, copying and trashing nothing, when %s hits the download of its manifest", async (_label, thrown) => {
+    const { store, monthly } = await monthWithCopy();
+    await refuseManifest(store, monthly, thrown as Error);
+    const before = store.files().map((f) => `${f.path}:${f.md5}`);
+    const spies = [vi.spyOn(store, "copy"), vi.spyOn(store, "upload"), vi.spyOn(store, "ensureFolder"), vi.spyOn(store, "trash")];
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(false);
+
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+  });
+
+  it("tries the same month again on the next pass, and leaves it alone once the manifest reads fine", async () => {
+    const { store, monthly } = await monthWithCopy();
+    await refuseManifest(store, monthly, Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }));
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(false);
+    vi.restoreAllMocks();
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(false);
+  });
+
+  it("lets a time-out or abort through, copying nothing", async () => {
+    const { store, monthly } = await monthWithCopy();
+    const timeout = Object.assign(new Error("Google Drive did not start answering in time."), { code: "TimeoutError" });
+    await refuseManifest(store, monthly, timeout);
+    const copy = vi.spyOn(store, "copy");
+
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toBe(timeout);
+
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  it("rebuilds a monthly folder that has no manifest.json at all (an interrupted copy)", async () => {
+    const { store, monthly } = await monthWithCopy();
+    const manifestId = (await store.list(monthly)).find((e) => e.name === MANIFEST_FILE)!.id;
+    await store.trash(manifestId);
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+
+    expect(livePaths(store)).toContain("monthly/2026-02/manifest.json");
+    expect(store.files().find((f) => f.path === "monthly/2026-02/db-index.json")?.bytes.toString("utf8")).toBe('{"daily":true}');
+  });
+
+  it("rebuilds a monthly folder whose manifest downloaded fine but is not a valid manifest", async () => {
+    const { store, monthly } = await monthWithCopy();
+    await store.upload(monthly, MANIFEST_FILE, Buffer.from("garbage"));
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+    expect(JSON.parse(store.files().find((f) => f.path === "monthly/2026-02/manifest.json")!.bytes.toString("utf8"))).toMatchObject({ runId: "2026-02-01" });
+  });
+
+  it("rebuilds a monthly folder whose valid manifest names another month", async () => {
+    const { store, monthly } = await monthWithCopy();
+    await store.upload(monthly, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-03-01" }))));
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+    expect(JSON.parse(store.files().find((f) => f.path === "monthly/2026-02/manifest.json")!.bytes.toString("utf8"))).toMatchObject({ runId: "2026-02-01" });
   });
 });
 
@@ -1375,12 +1452,15 @@ describe("promoteMonthly: a partial run is never the month's copy", () => {
     return file ? (JSON.parse(file.bytes.toString("utf8")) as { runId: string; status: string }) : null;
   }
 
-  it("promotes the later complete run when the first run of the month is partial", async () => {
+  it("does not look ahead: a partial first run promotes nothing, and the next day's call promotes that day", async () => {
     const store = new MemoryDriveStore();
     await seedRun(store, "2026-02-01", "partial");
     await seedRun(store, "2026-02-02");
 
-    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(false);
+    expect(livePaths(store).some((p) => p.startsWith("monthly/"))).toBe(false);
+
+    expect(await promoteMonthly(store, "2026-02-02")).toBe(true);
 
     expect(await monthlyManifest(store, "2026-02")).toMatchObject({ runId: "2026-02-02", status: "complete" });
     const copied = store.files().find((f) => f.path === "monthly/2026-02/db-index.json");
@@ -1438,7 +1518,7 @@ describe("promoteMonthly: a partial run is never the month's copy", () => {
     expect(await monthlyManifest(store, "2026-02")).toMatchObject({ runId: "2026-02-01" });
   });
 
-  it("takes the newest complete run of the month when the run asked for is partial and the complete ones are older or newer", async () => {
+  it("takes the newest complete run of the month before the partial run that was asked for", async () => {
     const store = new MemoryDriveStore();
     await seedRun(store, "2026-02-03");
     await seedRun(store, "2026-02-04");
@@ -1484,8 +1564,8 @@ describe("promoteMonthly: a partial run is never the month's copy", () => {
 
   it("names the run it really copies (the replacement) when that run loses its manifest.json meanwhile", async () => {
     const store = new MemoryDriveStore();
-    await seedRun(store, "2026-02-01", "partial");
-    const replacement = await seedRun(store, "2026-02-02");
+    const replacement = await seedRun(store, "2026-02-01");
+    await seedRun(store, "2026-02-02", "partial");
     const realList = store.list.bind(store);
     let reads = 0;
     vi.spyOn(store, "list").mockImplementation(async (folderId) => {
@@ -1495,7 +1575,7 @@ describe("promoteMonthly: a partial run is never the month's copy", () => {
       return reads === 1 ? entries : entries.filter((e) => e.name !== MANIFEST_FILE);
     });
 
-    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow("The daily backup 2026-02-02 lost its manifest.json");
+    await expect(promoteMonthly(store, "2026-02-02")).rejects.toThrow("The daily backup 2026-02-01 lost its manifest.json");
   });
 
   it("still refuses a run that was never finished, even when a complete run exists in the month", async () => {
@@ -1504,6 +1584,63 @@ describe("promoteMonthly: a partial run is never the month's copy", () => {
     const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
     await store.ensureFolder(daily, "2026-02-03");
     await expect(promoteMonthly(store, "2026-02-03")).rejects.toThrow(/not complete/);
+  });
+
+  it("never takes a planted later day of the month as the replacement", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-01", "partial");
+    await seedRun(store, "2026-02-05"); // planted: a complete looking run dated after the one being promoted
+    const copy = vi.spyOn(store, "copy");
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(false);
+
+    expect(copy).not.toHaveBeenCalled();
+    expect(livePaths(store).some((p) => p.startsWith("monthly/"))).toBe(false);
+  });
+
+  it("takes the newest complete run at or before the one asked for, ignoring a planted later one", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-02");
+    await seedRun(store, "2026-02-03");
+    await seedRun(store, "2026-02-04", "partial");
+    await seedRun(store, "2026-02-09"); // planted
+    await seedRun(store, "2026-02-20"); // planted
+
+    expect(await promoteMonthly(store, "2026-02-04")).toBe(true);
+
+    expect(await monthlyManifest(store, "2026-02")).toMatchObject({ runId: "2026-02-03", status: "complete" });
+  });
+
+  it("never takes a folder dated in the future, even when it is not later than the run asked for", async () => {
+    const store = new MemoryDriveStore();
+    const now = new Date("2026-02-03T10:00:00Z");
+    await seedRun(store, "2026-02-03");
+    await seedRun(store, "2026-02-10"); // future at `now`, and before the run asked for
+    await seedRun(store, "2026-02-20", "partial");
+
+    expect(await promoteMonthly(store, "2026-02-20", now)).toBe(true);
+
+    expect(await monthlyManifest(store, "2026-02")).toMatchObject({ runId: "2026-02-03" });
+  });
+
+  it("promotes nothing when the only complete run besides the partial one is in the future or later", async () => {
+    const store = new MemoryDriveStore();
+    const now = new Date("2026-02-03T10:00:00Z");
+    await seedRun(store, "2026-02-10");
+    await seedRun(store, "2026-02-20", "partial");
+    expect(await promoteMonthly(store, "2026-02-20", now)).toBe(false);
+    expect(livePaths(store).some((p) => p.startsWith("monthly/"))).toBe(false);
+  });
+
+  it("uses the clock when no time is given (2026-12-03 here): a run ten days ahead is the future, today is not", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-12-10");
+    await seedRun(store, "2026-12-20", "partial");
+    expect(await promoteMonthly(store, "2026-12-20")).toBe(false);
+
+    await seedRun(store, "2026-12-03");
+    expect(await promoteMonthly(store, "2026-12-20")).toBe(true);
+    expect(await monthlyManifest(store, "2026-12")).toMatchObject({ runId: "2026-12-03" });
   });
 
   it("keeps a partial monthly copy that is already in the vault like any other: counted, kept, trashed only when it is the 13th", async () => {

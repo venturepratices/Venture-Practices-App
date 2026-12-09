@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ManifestError } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import { isFutureRunId, listRuns, manifestBelongsToRun, readManifest, readManifestOrNull } from "@/lib/drive/runs";
+import { isFutureRunId, listRuns, manifestBelongsToRun, readManifest, readManifestOrNull, readManifestState } from "@/lib/drive/runs";
 import type { Manifest } from "@/lib/drive/types";
 
 import { makeManifest } from "./fixtures";
@@ -480,5 +480,54 @@ describe("a manifest.json that Drive will not hand over (a Google-native file an
     const folder = await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
     await forbidManifests(store, [folder]);
     await expect(readManifest(store, folder)).rejects.toThrow("Forbidden");
+  });
+});
+
+describe("readManifestState: why a manifest could not be had", () => {
+  const forbidden = () => Object.assign(new Error("Forbidden"), { code: 403 });
+
+  it("tells none, invalid, unreadable and ok apart", async () => {
+    const store = new MemoryDriveStore();
+    const good = await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    const none = await addRun(store, "daily", "2026-12-02");
+    const folderOnly = await addRun(store, "daily", "2026-12-01");
+    await store.ensureFolder(folderOnly, "manifest.json");
+    const invalid = await addRun(store, "daily", "2026-11-30", "not json");
+    const refused = await addRun(store, "daily", "2026-11-29", makeManifest({ runId: "2026-11-29" }));
+    const refusedId = (await store.list(refused)).find((e) => e.name === "manifest.json")!.id;
+    const real = store.download.bind(store);
+    vi.spyOn(store, "download").mockImplementation(async (id) => {
+      if (id === refusedId) throw forbidden();
+      return real(id);
+    });
+
+    expect(await readManifestState(store, good)).toMatchObject({ state: "ok", manifest: { runId: "2026-12-03" } });
+    expect(await readManifestState(store, none)).toEqual({ state: "none" });
+    expect(await readManifestState(store, folderOnly)).toEqual({ state: "none" });
+    expect(await readManifestState(store, invalid)).toEqual({ state: "invalid" });
+    expect(await readManifestState(store, refused)).toEqual({ state: "unreadable" });
+  });
+
+  it("lets a time-out or abort and a failed listing through", async () => {
+    const store = new MemoryDriveStore();
+    const slow = await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    const slowId = (await store.list(slow)).find((e) => e.name === "manifest.json")!.id;
+    const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+    const realDownload = store.download.bind(store);
+    vi.spyOn(store, "download").mockImplementation(async (id) => {
+      if (id === slowId) throw timeout;
+      return realDownload(id);
+    });
+    await expect(readManifestState(store, slow)).rejects.toBe(timeout);
+
+    const outage = new Error("Drive is down");
+    vi.spyOn(store, "list").mockRejectedValue(outage);
+    await expect(readManifestState(store, slow)).rejects.toBe(outage);
+  });
+
+  it("readManifestOrNull answers null for everything but ok", async () => {
+    const store = new MemoryDriveStore();
+    const invalid = await addRun(store, "daily", "2026-11-30", "not json");
+    expect(await readManifestOrNull(store, invalid)).toBeNull();
   });
 });
