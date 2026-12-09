@@ -151,8 +151,8 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
       lostComment: null,
       source: null,
       owner: MEMBERS_T24[0],
-      organization: { id: "o1", name: "Oak Creek Dental", phone: null },
-      person: { id: "pe1", name: "Sarah K.", email: null, phone: null, canEdit: true },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: null, archived: false },
+      person: { id: "pe1", name: "Sarah K.", email: null, phone: null, canEdit: true, archived: false },
       expectedCloseDate: null,
     },
     pipeline: PIPELINE_T24,
@@ -288,8 +288,8 @@ describe("Deal panel Contact card", () => {
     return makePanel({
       deal: {
         ...base.deal,
-        person: { id: "pe1", name: "Sarah K.", email: "sarah@oak.example", phone: "(512) 555-0142", canEdit: true, ...person },
-        organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+        person: { id: "pe1", name: "Sarah K.", email: "sarah@oak.example", phone: "(512) 555-0142", canEdit: true, archived: false, ...person },
+        organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", archived: false },
       },
     });
   };
@@ -327,5 +327,76 @@ describe("Deal panel Contact card", () => {
     const html = renderContent(makePanel({ deal: { ...base.deal, person: null } }));
 
     expect(html).toContain("No person on this deal yet");
+  });
+});
+
+describe("Deal panel with an archived person or organization", () => {
+  // An archived contact opens nowhere ("Contact not found."), so its cell shows muted text and a
+  // neutral "Archived" pill, with no Open link. Change stays for whoever may edit the deal.
+  const TAG = /<span[^>]*bg-status-neutral[^>]*>Archived<\/span>/g;
+  const linked = (archived: { person?: boolean; organization?: boolean }, canEdit = true) => {
+    const base = makePanel();
+    return makePanel({
+      canEdit,
+      deal: {
+        ...base.deal,
+        organization: { id: "o1", name: "Test Org", phone: null, archived: archived.organization ?? false },
+        person: { id: "pe1", name: "Benjamin Shaver Test", email: null, phone: null, canEdit, archived: archived.person ?? false },
+      },
+    });
+  };
+  /** The Details value cell (the dd) beside one label. */
+  const cell = (html: string, label: string) => {
+    const match = new RegExp(String.raw`<dt[^>]*>${label}</dt>(<dd[\s\S]*?</dd>)`).exec(html);
+    expect(match, label).not.toBeNull();
+    return match![1];
+  };
+
+  it("shows an archived person as muted text with the tag and no Open link, keeping Change", () => {
+    const person = cell(renderContent(linked({ person: true })), "Person");
+
+    expect(person).toMatch(/<span class="[^"]*min-w-0[^"]*break-words[^"]*text-muted-foreground[^"]*">Benjamin Shaver Test<span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(person).not.toContain("Open");
+    expect(person).toContain('aria-label="Change person"');
+  });
+
+  it("does the same for an archived organization, and leaves the live person's Open link alone", () => {
+    const html = renderContent(linked({ organization: true }));
+    const organization = cell(html, "Organization");
+
+    expect(organization).toMatch(/<span class="[^"]*text-muted-foreground[^"]*">Test Org<span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(organization).not.toContain("Open");
+    expect(organization).toContain('aria-label="Change organization"');
+    expect(html).not.toContain('aria-label="Open Test Org"');
+
+    const person = cell(html, "Person");
+    expect(person).toContain('aria-label="Open Benjamin Shaver Test"');
+    expect(person).not.toContain("Archived");
+  });
+
+  it("leaves a live contact exactly as it was: plain name, Open link, no tag", () => {
+    const html = renderContent(linked({}));
+
+    expect(html.match(TAG)).toBeNull();
+    expect(html).toContain('aria-label="Open Test Org"');
+    expect(html).toContain('aria-label="Open Benjamin Shaver Test"');
+    expect(cell(html, "Person")).not.toContain("text-muted-foreground");
+  });
+
+  it("shows only the name and the tag to someone who cannot edit the deal", () => {
+    const person = cell(renderContent(linked({ person: true }, false)), "Person");
+
+    expect(person).toContain(">Archived</span>");
+    expect(person).not.toContain("Open");
+    expect(person).not.toContain("Change");
+  });
+
+  it("puts the tag after the person's name in the panel header too", () => {
+    const header = (html: string) => html.slice(0, html.indexOf(">Details<"));
+
+    expect(header(renderContent(linked({ person: true })))).toMatch(
+      /<span class="[^"]*truncate[^"]*">Benjamin Shaver Test<\/span><span[^>]*bg-status-neutral[^>]*>Archived<\/span>/,
+    );
+    expect(header(renderContent(linked({}))).match(TAG)).toBeNull();
   });
 });

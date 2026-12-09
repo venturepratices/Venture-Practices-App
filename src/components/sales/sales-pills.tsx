@@ -91,6 +91,16 @@ export function DaysPill({ days, rotting, className }: { days: number; rotting: 
   );
 }
 
+/**
+ * "Archived" beside a linked contact's name (mockup `.tag`): a neutral pill, so
+ * a deal or lead that points at an archived person or organization says why it
+ * has no Open link (that contact opens nowhere). The words are the whole
+ * accessible text. A pill that must sit inline after a name passes `ml-1.5`.
+ */
+export function ArchivedTag({ className }: { className?: string }) {
+  return <span className={cn(PILL, "align-[1px] bg-status-neutral text-status-neutral-foreground", className)}>Archived</span>;
+}
+
 const AVATAR_TONES = ["bg-amber-300", "bg-teal-300", "bg-blue-300", "bg-violet-300"] as const;
 
 /** The owner's initials in a 22px circle, coloured the same for the same person everywhere. */

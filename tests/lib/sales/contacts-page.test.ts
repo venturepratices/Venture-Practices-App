@@ -202,7 +202,7 @@ describe("contacts-query", () => {
 describe("loadContactRows: people", () => {
   it("lists people the person may see, never their email or phone", async () => {
     state.people = [
-      storedPerson(1, { name: "Sarah K.", organization: { name: "Oak Creek Dental" }, _count: { deals: 2 } }),
+      storedPerson(1, { name: "Sarah K.", organization: { name: "Oak Creek Dental", archivedAt: null }, _count: { deals: 2 } }),
       storedPerson(2, { name: "Laura B.", ownerId: "b" }),
     ];
     const page = await loadContactRows(rep, query());
@@ -214,7 +214,7 @@ describe("loadContactRows: people", () => {
         id: true,
         name: true,
         ownerId: true,
-        organization: { select: { name: true } },
+        organization: { select: { name: true, archivedAt: true } },
         _count: { select: repOpenDeals },
       },
       orderBy: [{ name: "asc" }, { id: "asc" }],
@@ -227,11 +227,28 @@ describe("loadContactRows: people", () => {
     expect(db.salesOrganization.findMany).not.toHaveBeenCalled();
     expect(page).toEqual({
       rows: [
-        { kind: "person", id: "p1", name: "Sarah K.", organizationName: "Oak Creek Dental", openDeals: 2, ownerId: "r" },
-        { kind: "person", id: "p2", name: "Laura B.", organizationName: null, openDeals: 0, ownerId: "b" },
+        { kind: "person", id: "p1", name: "Sarah K.", organizationName: "Oak Creek Dental", organizationArchived: false, openDeals: 2, ownerId: "r" },
+        { kind: "person", id: "p2", name: "Laura B.", organizationName: null, organizationArchived: false, openDeals: 0, ownerId: "b" },
       ],
       nextCursor: null,
     });
+  });
+
+  it("marks a person whose organization is archived, and nobody else, so the list can tag the name", async () => {
+    state.people = [
+      storedPerson(1, { name: "Maria L.", organization: { name: "Test Org", archivedAt: ARCHIVED_AT } }),
+      storedPerson(2, { name: "Sarah K.", organization: { name: "Oak Creek Dental", archivedAt: null } }),
+      storedPerson(3, { name: "Laura B." }),
+    ];
+    const page = await loadContactRows(rep, query());
+
+    expect(page.rows.map((row) => [row.id, (row as { organizationArchived: boolean }).organizationArchived])).toEqual([
+      ["p1", true],
+      ["p2", false],
+      ["p3", false],
+    ]);
+    // The row says only that it is archived, never when.
+    expect(JSON.stringify(page.rows)).not.toContain("2026-12-01");
   });
 
   it("counts every open deal for an admin or someone who sees everyone's", async () => {
@@ -379,7 +396,7 @@ describe("loadContactRows: archived scope", () => {
           id: true,
           name: true,
           ownerId: true,
-          organization: { select: { name: true } },
+          organization: { select: { name: true, archivedAt: true } },
           _count: { select: everyOpenDeal },
           archivedAt: true,
         },
@@ -444,7 +461,7 @@ describe("loadContactRows: archived scope", () => {
   describe("the rows", () => {
     it("carries when each person was archived and by whom, and the organization name", async () => {
       state.people = [
-        archivedPerson(1, { name: "Sarah K.", organization: { name: "Oak Creek Dental" }, _count: { deals: 2 } }),
+        archivedPerson(1, { name: "Sarah K.", organization: { name: "Oak Creek Dental", archivedAt: null }, _count: { deals: 2 } }),
         archivedPerson(2, { name: "Laura B.", ownerId: "b", archivedAt: new Date("2026-11-20T08:30:00.000Z") }),
       ];
       state.auditRows = [
@@ -460,6 +477,7 @@ describe("loadContactRows: archived scope", () => {
             id: "p1",
             name: "Sarah K.",
             organizationName: "Oak Creek Dental",
+            organizationArchived: false,
             openDeals: 2,
             ownerId: "r",
             archivedAt: "2026-12-01T10:00:00.000Z",
@@ -470,6 +488,7 @@ describe("loadContactRows: archived scope", () => {
             id: "p2",
             name: "Laura B.",
             organizationName: null,
+            organizationArchived: false,
             openDeals: 0,
             ownerId: "b",
             archivedAt: "2026-11-20T08:30:00.000Z",
@@ -541,7 +560,7 @@ describe("loadContactRows: archived scope", () => {
         const people = await loadContactRows(rep, query({ scope }));
         const organizations = await loadContactRows(rep, query({ scope, tab: "organizations" }));
 
-        expect(Object.keys(people.rows[0]), scope).toEqual(["kind", "id", "name", "organizationName", "openDeals", "ownerId"]);
+        expect(Object.keys(people.rows[0]), scope).toEqual(["kind", "id", "name", "organizationName", "organizationArchived", "openDeals", "ownerId"]);
         expect(Object.keys(organizations.rows[0]), scope).toEqual(["kind", "id", "name", "contactName", "openDeals", "ownerId"]);
       }
     });
@@ -695,6 +714,7 @@ describe("loadContactsPage: archived scope", () => {
         id: "p1",
         name: "Sarah K.",
         organizationName: null,
+        organizationArchived: false,
         openDeals: 0,
         ownerId: "r",
         archivedAt: "2026-12-01T10:00:00.000Z",
@@ -714,7 +734,7 @@ describe("loadContactsPage", () => {
     expect(personArgs()).not.toHaveProperty("skip");
     expect(data).toEqual({
       query: { tab: "people", scope: "mine", q: "", cursor: null },
-      rows: [{ kind: "person", id: "p1", name: "Sarah K.", organizationName: null, openDeals: 0, ownerId: "r" }],
+      rows: [{ kind: "person", id: "p1", name: "Sarah K.", organizationName: null, organizationArchived: false, openDeals: 0, ownerId: "r" }],
       nextCursor: null,
       members: MEMBERS,
       canSeeEveryone: false,
@@ -732,12 +752,12 @@ describe("GET /api/sales/contacts/[kind]", () => {
   const allQueries = () => Object.values(db).flatMap((delegate) => Object.values(delegate).flatMap((fn) => fn.mock.calls));
 
   it("answers one page of people, searched", async () => {
-    state.people = [storedPerson(1, { name: "Sarah K.", organization: { name: "Oak Creek Dental" } })];
+    state.people = [storedPerson(1, { name: "Sarah K.", organization: { name: "Oak Creek Dental", archivedAt: null } })];
     const res = await get("people", "?q=oak");
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
-      rows: [{ kind: "person", id: "p1", name: "Sarah K.", organizationName: "Oak Creek Dental", openDeals: 0, ownerId: "r" }],
+      rows: [{ kind: "person", id: "p1", name: "Sarah K.", organizationName: "Oak Creek Dental", organizationArchived: false, openDeals: 0, ownerId: "r" }],
       nextCursor: null,
     });
     expect(personArgs().where).toMatchObject({ AND: [REP_VISIBLE, expect.anything()] });

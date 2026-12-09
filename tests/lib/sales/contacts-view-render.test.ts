@@ -44,6 +44,7 @@ const SARAH: PersonRow = {
   id: "p1",
   name: "Sarah K.",
   organizationName: "Oak Creek Dental",
+  organizationArchived: false,
   openDeals: 2,
   ownerId: "u1",
 };
@@ -53,6 +54,7 @@ const LAURA: PersonRow = {
   id: "p2",
   name: "Laura B.",
   organizationName: null,
+  organizationArchived: false,
   openDeals: 0,
   ownerId: "u1",
 };
@@ -157,6 +159,21 @@ describe("Contacts People tab (server render)", () => {
     // Owner initials.
     expect(html).toContain(">Ben E.</span>");
     for (const label of ["Organization:", "Open deals:", "Owner:"]) expect(html, label).toContain(`${label} </span>`);
+  });
+
+  it("tags the organization name with Archived when that organization is archived, and only then", () => {
+    const html = render(peopleData({ rows: [{ ...SARAH, organizationArchived: true }, LAURA] }));
+    // The tag (a neutral pill; the page's own "Archived" scope button is not one) sits right after
+    // the name, inside the same cell, as plain words a screen reader reads too.
+    const tag = /<span[^>]*bg-status-neutral[^>]*>Archived<\/span>/g;
+    expect(html).toMatch(new RegExp(`<span>Oak Creek Dental${tag.source}</span>`));
+    expect(html.match(tag)).toHaveLength(1);
+    // The name stays readable text, not a link.
+    expect(html).not.toMatch(/<a[^>]*>Oak Creek Dental/);
+
+    const live = render(peopleData());
+    expect(live).toContain(">Oak Creek Dental<");
+    expect(live.match(tag)).toBeNull();
   });
 
   it("offers Show more when there are more people", () => {

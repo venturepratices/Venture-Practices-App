@@ -25,7 +25,7 @@ import { Input } from "@/components/ui/input";
 import { ArchivedEmpty, ArchivedNote, ArchivedTable } from "@/components/sales/archived-contact-rows";
 import { SEGMENT, SEGMENT_GROUP } from "@/components/sales/deals-toolbar";
 import { NewOrganizationDialog, NewPersonDialog } from "@/components/sales/new-contact-dialogs";
-import { MUTED_TEXT, OwnerAvatar } from "@/components/sales/sales-pills";
+import { ArchivedTag, MUTED_TEXT, OwnerAvatar } from "@/components/sales/sales-pills";
 import { useSalesShortcut } from "@/components/sales/sales-shortcuts";
 import { ShortcutsButton } from "@/components/sales/shortcuts-help-dialog";
 
@@ -493,7 +493,10 @@ function PersonRowView({
       <td className={cn(CELL)}>
         <RowLabel>Organization:</RowLabel>
         {row.organizationName ? (
-          <span>{row.organizationName}</span>
+          <span>
+            {row.organizationName}
+            {row.organizationArchived ? <ArchivedTag className="ml-1.5" /> : null}
+          </span>
         ) : (
           <span className={MUTED_TEXT}>None</span>
         )}

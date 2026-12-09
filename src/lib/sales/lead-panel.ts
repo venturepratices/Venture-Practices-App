@@ -30,10 +30,10 @@ export type LeadPanelData = {
     source: string;
     createdAt: string;
     owner: SalesMemberOption;
-    /** The practice, with its phone for the Contact card. */
-    organization: { id: string; name: string; phone: string | null } | null;
-    /** The person, with the email and phone the Contact card shows. `canEdit`: the contact's owner or an admin may fill them in from the card. */
-    person: { id: string; name: string; email: string | null; phone: string | null; canEdit: boolean } | null;
+    /** The practice, with its phone for the Contact card. `archived`: it opens nowhere, so the panel shows its name without an Open link. */
+    organization: { id: string; name: string; phone: string | null; archived: boolean } | null;
+    /** The person, with the email and phone the Contact card shows. `canEdit`: the contact's owner or an admin may fill them in from the card. `archived`: as for the practice. */
+    person: { id: string; name: string; email: string | null; phone: string | null; canEdit: boolean; archived: boolean } | null;
   };
   /** The deal a converted lead became, only when this person may open it. */
   convertedDeal: { id: string; title: string } | null;
@@ -59,9 +59,10 @@ const PANEL_LEAD_SELECT = {
   ownerId: true,
   convertedDealId: true,
   owner: { select: { id: true, name: true } },
-  organization: { select: { id: true, name: true, phone: true } },
+  // archivedAt only decides `archived`; the date is never sent on.
+  organization: { select: { id: true, name: true, phone: true, archivedAt: true } },
   // ownerId only decides `canEdit`; it is never sent on.
-  person: { select: { id: true, name: true, email: true, phone: true, ownerId: true } },
+  person: { select: { id: true, name: true, email: true, phone: true, ownerId: true, archivedAt: true } },
 } satisfies Prisma.SalesLeadSelect;
 
 /**
@@ -122,7 +123,14 @@ export async function loadLeadPanel(
       source: lead.source,
       createdAt: lead.createdAt.toISOString(),
       owner: lead.owner,
-      organization: lead.organization,
+      organization: lead.organization
+        ? {
+            id: lead.organization.id,
+            name: lead.organization.name,
+            phone: lead.organization.phone,
+            archived: lead.organization.archivedAt !== null,
+          }
+        : null,
       person: lead.person
         ? {
             id: lead.person.id,
@@ -130,6 +138,7 @@ export async function loadLeadPanel(
             email: lead.person.email,
             phone: lead.person.phone,
             canEdit: canEditContact(actor, lead.person),
+            archived: lead.person.archivedAt !== null,
           }
         : null,
     },

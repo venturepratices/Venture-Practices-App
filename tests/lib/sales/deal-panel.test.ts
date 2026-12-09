@@ -48,8 +48,8 @@ const deal = (extra: Row = {}) => ({
   personId: "pe1",
   organizationId: "o1",
   owner: { id: "r", name: "Rachel P." },
-  organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
-  person: { id: "pe1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", ownerId: "r" },
+  organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", archivedAt: null },
+  person: { id: "pe1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", ownerId: "r", archivedAt: null },
   expectedCloseDate: null,
   pipeline: PIPELINE,
   ...extra,
@@ -152,8 +152,34 @@ describe("loadDealPanel", () => {
     expect(select.organization.select).toMatchObject({ id: true, name: true, phone: true });
   });
 
+  it("says whether the person and the practice are archived, so the panel can drop their dead Open link", async () => {
+    const db = fakeDb();
+    await loadDealPanel(rep, "d1", db as never);
+
+    const select = db.salesDeal.findFirst.mock.calls[0][0].select as { person: { select: Row }; organization: { select: Row } };
+    expect(select.person.select).toMatchObject({ archivedAt: true });
+    expect(select.organization.select).toMatchObject({ archivedAt: true });
+
+    const live = await loadDealPanel(rep, "d1", fakeDb() as never);
+    expect(live?.deal.person?.archived).toBe(false);
+    expect(live?.deal.organization?.archived).toBe(false);
+
+    const archivedAt = new Date("2026-12-01T10:00:00.000Z");
+    const archivedPerson = deal({ person: { ...deal().person, archivedAt } });
+    const person = await loadDealPanel(rep, "d1", fakeDb({ deal: archivedPerson }) as never);
+    expect(person?.deal.person?.archived).toBe(true);
+    expect(person?.deal.organization?.archived).toBe(false);
+
+    const archivedOrganization = deal({ organization: { ...deal().organization, archivedAt } });
+    const organization = await loadDealPanel(rep, "d1", fakeDb({ deal: archivedOrganization }) as never);
+    expect(organization?.deal.organization?.archived).toBe(true);
+    expect(organization?.deal.person?.archived).toBe(false);
+    // Only the fact goes to the browser, not when it happened.
+    expect(JSON.stringify(organization?.deal.organization)).not.toContain("2026-12-01");
+  });
+
   it("lets the contact's owner or an admin fill in the person's details from the card, nobody else", async () => {
-    const theirs = deal({ person: { id: "pe1", name: "Sarah K.", email: null, phone: null, ownerId: "b" } });
+    const theirs = deal({ person: { id: "pe1", name: "Sarah K.", email: null, phone: null, ownerId: "b", archivedAt: null } });
 
     expect((await loadDealPanel(seesAll, "d1", fakeDb({ deal: theirs }) as never))?.deal.person?.canEdit).toBe(false);
     expect((await loadDealPanel(admin, "d1", fakeDb({ deal: theirs }) as never))?.deal.person?.canEdit).toBe(true);
@@ -188,8 +214,8 @@ describe("loadDealPanel", () => {
       lostComment: null,
       source: "Referral",
       owner: { id: "r", name: "Rachel P." },
-      organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
-      person: { id: "pe1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", canEdit: true },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", archived: false },
+      person: { id: "pe1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", canEdit: true, archived: false },
       expectedCloseDate: null,
     });
     expect(panel?.pipeline).toEqual(PIPELINE);

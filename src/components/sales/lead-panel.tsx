@@ -31,7 +31,7 @@ import { GmailThreadsSection } from "@/components/sales/gmail-threads-section";
 import { HotHundredAddButton } from "@/components/sales/hot-100-add-button";
 import { LeadDetails } from "@/components/sales/lead-details";
 import { NextSteps } from "@/components/sales/next-steps";
-import { OwnerAvatar } from "@/components/sales/sales-pills";
+import { ArchivedTag, OwnerAvatar } from "@/components/sales/sales-pills";
 import { PanelTimeline } from "@/components/sales/timeline/panel-timeline";
 import { useActivityDone } from "@/components/sales/use-activity-done";
 
@@ -476,7 +476,10 @@ function LeadPanelHeader({
           <User aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
           <span className="sr-only">Person: </span>
           {lead.person ? (
-            <span className="truncate">{lead.person.name}</span>
+            <>
+              <span className="truncate">{lead.person.name}</span>
+              {lead.person.archived ? <ArchivedTag /> : null}
+            </>
           ) : (
             <span className="text-muted-foreground">{open ? "No person yet" : "No person"}</span>
           )}
@@ -486,7 +489,10 @@ function LeadPanelHeader({
           <Building2 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
           <span className="sr-only">Organization: </span>
           {lead.organization ? (
-            <span className="truncate">{lead.organization.name}</span>
+            <>
+              <span className="truncate">{lead.organization.name}</span>
+              {lead.organization.archived ? <ArchivedTag /> : null}
+            </>
           ) : (
             <span className="text-muted-foreground">{open ? "No organization yet" : "No organization"}</span>
           )}

@@ -29,6 +29,8 @@ export type PersonRow = ArchivedRowFields & {
   id: string;
   name: string;
   organizationName: string | null;
+  /** The organization is archived: the People list tags its name, since it opens nowhere. */
+  organizationArchived: boolean;
   openDeals: number;
   ownerId: string;
 };
@@ -118,7 +120,7 @@ async function loadPeopleRows(actor: SalesActor, query: ContactsQuery, db: Conta
       id: true,
       name: true,
       ownerId: true,
-      organization: { select: { name: true } },
+      organization: { select: { name: true, archivedAt: true } },
       _count: { select: openDealsCount(actor) },
       ...(archived ? { archivedAt: true } : {}),
     },
@@ -134,6 +136,7 @@ async function loadPeopleRows(actor: SalesActor, query: ContactsQuery, db: Conta
       id: row.id,
       name: row.name,
       organizationName: row.organization?.name ?? null,
+      organizationArchived: row.organization !== null && row.organization.archivedAt !== null,
       openDeals: row._count.deals,
       ownerId: row.ownerId,
       ...(archivedBy && { archivedAt: row.archivedAt?.toISOString(), archivedById: archivedBy.get(row.id) ?? null }),
