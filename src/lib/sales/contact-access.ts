@@ -11,9 +11,20 @@ export const NOT_YOUR_CONTACT = "Only the contact's owner or an admin can change
 
 type ContactWhere = Prisma.SalesPersonWhereInput & Prisma.SalesOrganizationWhereInput;
 
-/** "mine" = contacts the actor owns; "everyone" = every contact the actor may see. */
-function visibleContactWhere(actor: SalesActor, scope: "everyone" | "mine"): ContactWhere {
+type ContactScope = "everyone" | "mine" | "archived";
+
+/**
+ * "mine" = contacts the actor owns; "everyone" = every contact the actor may
+ * see; "archived" = the archived contacts the actor may restore: every one for
+ * an admin, else only the ones they own (the see-all-deals rule does not apply),
+ * and never one archived by a merge (`mergedIntoId` set).
+ */
+function visibleContactWhere(actor: SalesActor, scope: ContactScope): ContactWhere {
   const userId = actor.userId;
+  if (scope === "archived") {
+    const archived = { archivedAt: { not: null }, mergedIntoId: null };
+    return actor.isAdmin ? archived : { ...archived, ownerId: userId };
+  }
   if (scope === "mine") return { archivedAt: null, ownerId: userId };
   if (actor.isAdmin || actor.seesAllDeals) return { archivedAt: null };
   return {
@@ -26,11 +37,11 @@ function visibleContactWhere(actor: SalesActor, scope: "everyone" | "mine"): Con
   };
 }
 
-export function visiblePersonWhere(actor: SalesActor, scope: "everyone" | "mine"): Prisma.SalesPersonWhereInput {
+export function visiblePersonWhere(actor: SalesActor, scope: ContactScope): Prisma.SalesPersonWhereInput {
   return visibleContactWhere(actor, scope);
 }
 
-export function visibleOrganizationWhere(actor: SalesActor, scope: "everyone" | "mine"): Prisma.SalesOrganizationWhereInput {
+export function visibleOrganizationWhere(actor: SalesActor, scope: ContactScope): Prisma.SalesOrganizationWhereInput {
   return visibleContactWhere(actor, scope);
 }
 

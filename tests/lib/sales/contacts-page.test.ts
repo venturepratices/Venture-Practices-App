@@ -31,12 +31,24 @@ const MEMBERS = [
   { id: "r", name: "Robert O." },
 ];
 
-const state = { people: [] as Row[], organizations: [] as Row[] };
+const state = { people: [] as Row[], organizations: [] as Row[], auditRows: [] as Row[] };
 
 const db = {
   salesPerson: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => state.people) },
   salesOrganization: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => state.organizations) },
   teamMember: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => MEMBERS) },
+  // Honors the three filters the archived lookup sends and, when asked, the newest-first order, so a
+  // lookup that forgot to sort would read the oldest row and fail.
+  salesAuditLog: {
+    findMany: vi.fn<(args: Args) => Promise<unknown>>(async ({ where, orderBy }) => {
+      const { entityType, entityId, action } = where as { entityType: string; entityId: { in: string[] }; action: string };
+      const matching = state.auditRows.filter(
+        (row) => row.entityType === entityType && entityId.in.includes(row.entityId as string) && row.action === action,
+      );
+      const newestFirst = (orderBy as Row[] | undefined)?.some((order) => order.at === "desc");
+      return newestFirst ? [...matching].sort((a, b) => (b.at as Date).getTime() - (a.at as Date).getTime()) : matching;
+    }),
+  },
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 
@@ -62,6 +74,11 @@ const REP_VISIBLE = {
 };
 const ALL_VISIBLE = { archivedAt: null };
 
+// The Archived view (DJ's rule): an admin sees every archived contact, anyone else only the ones
+// they own (not the see-all-deals rule), and a contact archived by a merge is never listed.
+const ALL_ARCHIVED = { archivedAt: { not: null }, mergedIntoId: null };
+const archivedOwnedBy = (userId: string) => ({ ...ALL_ARCHIVED, ownerId: userId });
+
 const repOpenDeals = { deals: { where: { status: "OPEN", archivedAt: null, ownerId: "r" } } };
 const everyOpenDeal = { deals: { where: { status: "OPEN", archivedAt: null } } };
 
@@ -83,6 +100,21 @@ const storedOrganization = (i: number, extra: Row = {}): Row => ({
 });
 const manyPeople = (count: number) => Array.from({ length: count }, (_, i) => storedPerson(i + 1));
 
+const ARCHIVED_AT = new Date("2026-12-01T10:00:00.000Z");
+const archivedPerson = (i: number, extra: Row = {}) => storedPerson(i, { archivedAt: ARCHIVED_AT, ...extra });
+const archivedOrganization = (i: number, extra: Row = {}) =>
+  storedOrganization(i, { archivedAt: ARCHIVED_AT, _count: { deals: 0, people: 0 }, ...extra });
+/** A history row: who archived (or restored) a contact, and when. */
+const auditRow = (entityId: string, at: string, extra: Row = {}): Row => ({
+  entityType: "SalesPerson",
+  entityId,
+  action: "archived",
+  actorType: "USER",
+  actorId: "b",
+  at: new Date(at),
+  ...extra,
+});
+
 const personArgs = (call = 0) => db.salesPerson.findMany.mock.calls[call][0];
 const organizationArgs = (call = 0) => db.salesOrganization.findMany.mock.calls[call][0];
 
@@ -90,6 +122,7 @@ beforeEach(() => {
   for (const delegate of Object.values(db)) for (const fn of Object.values(delegate)) fn.mockClear();
   state.people = [];
   state.organizations = [];
+  state.auditRows = [];
   requireSalesUserMock.mockReset().mockResolvedValue(rep);
 });
 
@@ -132,6 +165,27 @@ describe("contacts-query", () => {
     expect(parseContactsQuery({ cursor: "c".repeat(64) }).cursor).toBe("c".repeat(64));
     expect(parseContactsQuery({ cursor: "c".repeat(65) }).cursor).toBeNull();
     expect(parseContactsQuery({ cursor: "" }).cursor).toBeNull();
+  });
+
+  it("reads the archived scope, writes it back, and sends any other scope to everyone", () => {
+    expect(parseContactsQuery({ scope: "archived" })).toEqual({ tab: "people", scope: "archived", q: "", cursor: null });
+    expect(parseContactsQuery({ tab: "organizations", scope: ["archived", "mine"], q: "oak" })).toEqual({
+      tab: "organizations",
+      scope: "archived",
+      q: "oak",
+      cursor: null,
+    });
+    expect(parseContactsQuery({ scope: "archive" }).scope).toBe("everyone");
+    expect(parseContactsQuery({ scope: "Archived" }).scope).toBe("everyone");
+    expect(parseContactsQuery({ scope: "" }).scope).toBe("everyone");
+
+    expect(contactsQueryToSearch(query({ scope: "archived" }))).toBe("scope=archived");
+    expect(contactsQueryToSearch(query({ tab: "organizations", scope: "archived", q: "oak", cursor: "x" }))).toBe(
+      "tab=organizations&scope=archived&q=oak",
+    );
+    // Written, then read back, it is the same query (the cursor is never written).
+    const archived = query({ tab: "organizations", scope: "archived", q: "oak" });
+    expect(parseContactsQuery(Object.fromEntries(new URLSearchParams(contactsQueryToSearch(archived))))).toEqual(archived);
   });
 
   it("is client-safe: no prisma and no next server imports", () => {
@@ -310,6 +364,347 @@ describe("loadContactRows: organizations", () => {
   });
 });
 
+describe("loadContactRows: archived scope", () => {
+  const archivedQuery = (patch: Partial<ContactsQuery> = {}) => query({ scope: "archived", ...patch });
+  const archivedOrganizationsQuery = (patch: Partial<ContactsQuery> = {}) => archivedQuery({ tab: "organizations", ...patch });
+
+  describe("who sees what", () => {
+    it("lists every archived person for an admin, and never a live one or a merged-away one", async () => {
+      state.people = [archivedPerson(1, { ownerId: "r" }), archivedPerson(2, { ownerId: "b" })];
+      const page = await loadContactRows(admin, archivedQuery());
+
+      expect(personArgs()).toEqual({
+        where: ALL_ARCHIVED,
+        select: {
+          id: true,
+          name: true,
+          ownerId: true,
+          organization: { select: { name: true } },
+          _count: { select: everyOpenDeal },
+          archivedAt: true,
+        },
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+        take: 51,
+      });
+      expect(page.rows.map((row) => row.id)).toEqual(["p1", "p2"]);
+      expect(db.salesOrganization.findMany).not.toHaveBeenCalled();
+    });
+
+    it("lists every archived organization for an admin, and never a live one or a merged-away one", async () => {
+      state.organizations = [archivedOrganization(1), archivedOrganization(2, { ownerId: "b" })];
+      const page = await loadContactRows(admin, archivedOrganizationsQuery());
+
+      expect(organizationArgs().where).toEqual(ALL_ARCHIVED);
+      expect(page.rows.map((row) => row.id)).toEqual(["o1", "o2"]);
+      expect(db.salesPerson.findMany).not.toHaveBeenCalled();
+    });
+
+    it("lists only the archived contacts a rep owns", async () => {
+      await loadContactRows(rep, archivedQuery());
+      await loadContactRows(rep, archivedOrganizationsQuery());
+
+      expect(personArgs().where).toEqual(archivedOwnedBy("r"));
+      expect(organizationArgs().where).toEqual(archivedOwnedBy("r"));
+    });
+
+    it("does not widen it for someone who sees everyone's deals", async () => {
+      await loadContactRows(seesAll, archivedQuery());
+      await loadContactRows(seesAll, archivedOrganizationsQuery());
+
+      expect(personArgs().where).toEqual(archivedOwnedBy("s"));
+      expect(organizationArgs().where).toEqual(archivedOwnedBy("s"));
+    });
+
+    it("keeps archived contacts out of Everyone and Just me", async () => {
+      for (const scope of ["everyone", "mine"] as const) {
+        for (const actor of [admin, rep]) {
+          db.salesPerson.findMany.mockClear();
+          db.salesOrganization.findMany.mockClear();
+          await loadContactRows(actor, query({ scope }));
+          await loadContactRows(actor, query({ scope, tab: "organizations" }));
+
+          const label = `${actor.userId} ${scope}`;
+          expect(personArgs().where, label).toMatchObject({ archivedAt: null });
+          expect(organizationArgs().where, label).toMatchObject({ archivedAt: null });
+          expect(JSON.stringify(personArgs().where), label).not.toContain("mergedIntoId");
+        }
+      }
+    });
+
+    it("never reads the history for Everyone or Just me", async () => {
+      state.people = [storedPerson(1)];
+      await loadContactRows(admin, query());
+      await loadContactRows(rep, query({ scope: "mine" }));
+      await loadContactRows(admin, query({ tab: "organizations" }));
+
+      expect(db.salesAuditLog.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the rows", () => {
+    it("carries when each person was archived and by whom, and the organization name", async () => {
+      state.people = [
+        archivedPerson(1, { name: "Sarah K.", organization: { name: "Oak Creek Dental" }, _count: { deals: 2 } }),
+        archivedPerson(2, { name: "Laura B.", ownerId: "b", archivedAt: new Date("2026-11-20T08:30:00.000Z") }),
+      ];
+      state.auditRows = [
+        auditRow("p1", "2026-12-01T10:00:00.000Z", { actorId: "b" }),
+        auditRow("p2", "2026-11-20T08:30:00.000Z", { actorId: "r" }),
+      ];
+      const page = await loadContactRows(rep, archivedQuery());
+
+      expect(page).toEqual({
+        rows: [
+          {
+            kind: "person",
+            id: "p1",
+            name: "Sarah K.",
+            organizationName: "Oak Creek Dental",
+            openDeals: 2,
+            ownerId: "r",
+            archivedAt: "2026-12-01T10:00:00.000Z",
+            archivedById: "b",
+          },
+          {
+            kind: "person",
+            id: "p2",
+            name: "Laura B.",
+            organizationName: null,
+            openDeals: 0,
+            ownerId: "b",
+            archivedAt: "2026-11-20T08:30:00.000Z",
+            archivedById: "r",
+          },
+        ],
+        nextCursor: null,
+      });
+      // Plain values only: the whole page survives JSON.
+      expect(JSON.parse(JSON.stringify(page))).toEqual(page);
+    });
+
+    it("carries when each organization was archived, by whom, and how many live people it has", async () => {
+      state.organizations = [
+        archivedOrganization(1, { name: "Oak Creek Dental", people: [{ name: "Sarah K." }], _count: { deals: 1, people: 2 } }),
+        archivedOrganization(2, { name: "Elm Street Dental", ownerId: "b" }),
+      ];
+      state.auditRows = [auditRow("o1", "2026-12-01T10:00:00.000Z", { entityType: "SalesOrganization", actorId: "b" })];
+      const page = await loadContactRows(admin, archivedOrganizationsQuery());
+
+      expect(organizationArgs()).toEqual({
+        where: ALL_ARCHIVED,
+        select: {
+          id: true,
+          name: true,
+          ownerId: true,
+          people: { where: ALL_VISIBLE, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 1, select: { name: true } },
+          // Live people only: not archived, not merged away.
+          _count: { select: { ...everyOpenDeal, people: { where: { archivedAt: null, mergedIntoId: null } } } },
+          archivedAt: true,
+        },
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+        take: 51,
+      });
+      expect(page).toEqual({
+        rows: [
+          {
+            kind: "organization",
+            id: "o1",
+            name: "Oak Creek Dental",
+            contactName: "Sarah K.",
+            openDeals: 1,
+            ownerId: "r",
+            archivedAt: "2026-12-01T10:00:00.000Z",
+            archivedById: "b",
+            peopleCount: 2,
+          },
+          {
+            kind: "organization",
+            id: "o2",
+            name: "Elm Street Dental",
+            contactName: null,
+            openDeals: 0,
+            ownerId: "b",
+            archivedAt: "2026-12-01T10:00:00.000Z",
+            archivedById: null,
+            peopleCount: 0,
+          },
+        ],
+        nextCursor: null,
+      });
+    });
+
+    it("leaves the rows of Everyone and Just me exactly as they were", async () => {
+      state.people = [storedPerson(1)];
+      state.organizations = [storedOrganization(1)];
+
+      for (const scope of ["everyone", "mine"] as const) {
+        const people = await loadContactRows(rep, query({ scope }));
+        const organizations = await loadContactRows(rep, query({ scope, tab: "organizations" }));
+
+        expect(Object.keys(people.rows[0]), scope).toEqual(["kind", "id", "name", "organizationName", "openDeals", "ownerId"]);
+        expect(Object.keys(organizations.rows[0]), scope).toEqual(["kind", "id", "name", "contactName", "openDeals", "ownerId"]);
+      }
+    });
+  });
+
+  describe("who archived it", () => {
+    it("reads the history once for the whole page, asking for the archived rows of just those people, newest first", async () => {
+      state.people = [archivedPerson(1), archivedPerson(2), archivedPerson(3)];
+      await loadContactRows(admin, archivedQuery());
+
+      expect(db.salesAuditLog.findMany).toHaveBeenCalledTimes(1);
+      expect(db.salesAuditLog.findMany.mock.calls[0][0]).toEqual({
+        where: { entityType: "SalesPerson", entityId: { in: ["p1", "p2", "p3"] }, action: "archived" },
+        orderBy: [{ at: "desc" }, { id: "desc" }],
+        select: { entityId: true, actorType: true, actorId: true },
+      });
+    });
+
+    it("asks for an organization's own history", async () => {
+      state.organizations = [archivedOrganization(1), archivedOrganization(2)];
+      await loadContactRows(admin, archivedOrganizationsQuery());
+
+      expect(db.salesAuditLog.findMany).toHaveBeenCalledTimes(1);
+      expect(db.salesAuditLog.findMany.mock.calls[0][0].where).toEqual({
+        entityType: "SalesOrganization",
+        entityId: { in: ["o1", "o2"] },
+        action: "archived",
+      });
+    });
+
+    it("names whoever archived it most recently (archived, restored, archived again)", async () => {
+      state.people = [archivedPerson(1)];
+      // Stored oldest first on purpose: only a newest-first lookup reads "r".
+      state.auditRows = [
+        auditRow("p1", "2026-10-01T09:00:00.000Z", { actorId: "b" }),
+        auditRow("p1", "2026-10-02T09:00:00.000Z", { action: "restored", actorId: "b" }),
+        auditRow("p1", "2026-12-01T10:00:00.000Z", { actorId: "r" }),
+      ];
+      const page = await loadContactRows(admin, archivedQuery());
+
+      expect(page.rows[0]).toMatchObject({ id: "p1", archivedById: "r" });
+    });
+
+    it("answers null when there is no archived row for it", async () => {
+      state.people = [archivedPerson(1), archivedPerson(2)];
+      state.auditRows = [
+        auditRow("p2", "2026-12-01T10:00:00.000Z", { actorId: "b" }),
+        // Another kind of contact with the same id, and a restore: neither counts.
+        auditRow("p1", "2026-12-01T10:00:00.000Z", { entityType: "SalesOrganization", actorId: "b" }),
+        auditRow("p1", "2026-12-02T10:00:00.000Z", { action: "restored", actorId: "b" }),
+      ];
+      const page = await loadContactRows(admin, archivedQuery());
+
+      expect(page.rows.map((row) => [row.id, (row as { archivedById?: string | null }).archivedById])).toEqual([
+        ["p1", null],
+        ["p2", "b"],
+      ]);
+    });
+
+    it("answers null when it was not a person who archived it (a rule, an import, a webhook or a bot key)", async () => {
+      state.people = [archivedPerson(1), archivedPerson(2), archivedPerson(3), archivedPerson(4)];
+      state.auditRows = [
+        auditRow("p1", "2026-12-01T10:00:00.000Z", { actorType: "SYSTEM", actorId: null }),
+        auditRow("p2", "2026-12-01T10:00:00.000Z", { actorType: "WEBHOOK", actorId: null }),
+        // A bot row carries the person it works for as its actorId; it is still not that person.
+        auditRow("p3", "2026-12-01T10:00:00.000Z", { actorType: "BOT", actorId: "b" }),
+        // The newest row decides, even when an older one has a person on it.
+        auditRow("p4", "2026-11-01T10:00:00.000Z", { actorId: "b" }),
+        auditRow("p4", "2026-12-01T10:00:00.000Z", { actorType: "SYSTEM", actorId: null }),
+      ];
+      const page = await loadContactRows(admin, archivedQuery());
+
+      expect(page.rows.map((row) => (row as { archivedById?: string | null }).archivedById)).toEqual([null, null, null, null]);
+    });
+
+    it("does not read the history for an empty page", async () => {
+      await loadContactRows(admin, archivedQuery());
+      await loadContactRows(admin, archivedOrganizationsQuery());
+
+      expect(db.salesAuditLog.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("paging and search", () => {
+    it("pages by 50 by name, and the cursor carries on in the archived scope", async () => {
+      state.people = Array.from({ length: 51 }, (_, i) => archivedPerson(i + 1));
+      const first = await loadContactRows(admin, archivedQuery());
+
+      expect(first.rows).toHaveLength(50);
+      expect(first.nextCursor).toBe("p50");
+      expect(personArgs()).toMatchObject({ where: ALL_ARCHIVED, orderBy: [{ name: "asc" }, { id: "asc" }], take: 51 });
+      expect(personArgs()).not.toHaveProperty("cursor");
+      // The history is read for the 50 rows shown, not the extra one read to know there is more.
+      const asked = (db.salesAuditLog.findMany.mock.calls[0][0].where.entityId as { in: string[] }).in;
+      expect(asked).toHaveLength(50);
+      expect(asked).not.toContain("p51");
+
+      state.people = [archivedPerson(51)];
+      const next = await loadContactRows(admin, archivedQuery({ cursor: "p50" }));
+
+      expect(personArgs(1)).toMatchObject({ where: ALL_ARCHIVED, cursor: { id: "p50" }, skip: 1, take: 51 });
+      expect(next.rows.map((row) => row.id)).toEqual(["p51"]);
+      expect(next.nextCursor).toBeNull();
+    });
+
+    it("pages organizations the same way", async () => {
+      state.organizations = Array.from({ length: 51 }, (_, i) => archivedOrganization(i + 1));
+      const page = await loadContactRows(admin, archivedOrganizationsQuery());
+
+      expect(page.rows).toHaveLength(50);
+      expect(page.nextCursor).toBe("o50");
+
+      await loadContactRows(admin, archivedOrganizationsQuery({ cursor: "o50" }));
+      expect(organizationArgs(1)).toMatchObject({ cursor: { id: "o50" }, skip: 1, take: 51 });
+    });
+
+    it("searches within the archived contacts without loosening who is visible", async () => {
+      await loadContactRows(rep, archivedQuery({ q: "oak" }));
+      await loadContactRows(rep, archivedOrganizationsQuery({ q: "oak" }));
+
+      expect(personArgs().where).toEqual({
+        AND: [
+          archivedOwnedBy("r"),
+          {
+            OR: [
+              { name: { contains: "oak", mode: "insensitive" } },
+              { organization: { name: { contains: "oak", mode: "insensitive" } } },
+            ],
+          },
+        ],
+      });
+      expect(organizationArgs().where).toEqual({
+        AND: [archivedOwnedBy("r"), { name: { contains: "oak", mode: "insensitive" } }],
+      });
+    });
+  });
+});
+
+describe("loadContactsPage: archived scope", () => {
+  it("answers the first archived page with the members to name who archived each contact", async () => {
+    state.people = [archivedPerson(1, { name: "Sarah K." })];
+    state.auditRows = [auditRow("p1", "2026-12-01T10:00:00.000Z", { actorId: "b" })];
+    const data = await loadContactsPage(admin, query({ scope: "archived", cursor: "p50" }));
+
+    expect(personArgs()).not.toHaveProperty("cursor");
+    expect(personArgs().where).toEqual(ALL_ARCHIVED);
+    expect(data.query).toEqual({ tab: "people", scope: "archived", q: "", cursor: null });
+    expect(data.rows).toEqual([
+      {
+        kind: "person",
+        id: "p1",
+        name: "Sarah K.",
+        organizationName: null,
+        openDeals: 0,
+        ownerId: "r",
+        archivedAt: "2026-12-01T10:00:00.000Z",
+        archivedById: "b",
+      },
+    ]);
+    expect(data.members).toEqual(MEMBERS);
+  });
+});
+
 describe("loadContactsPage", () => {
   it("answers the first page, the team members and whether to offer Everyone / Just me", async () => {
     state.people = [storedPerson(1, { name: "Sarah K." })];
@@ -353,6 +748,19 @@ describe("GET /api/sales/contacts/[kind]", () => {
 
     expect(db.salesPerson.findMany).not.toHaveBeenCalled();
     expect(organizationArgs()).toMatchObject({ where: { archivedAt: null, ownerId: "r" }, cursor: { id: "o50" }, skip: 1 });
+  });
+
+  it("answers one page of the archived scope for \"Show more\"", async () => {
+    requireSalesUserMock.mockResolvedValue(admin);
+    state.organizations = [archivedOrganization(1, { _count: { deals: 0, people: 3 } })];
+    const res = await get("organizations", "?scope=archived&cursor=o0");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      rows: [{ kind: "organization", id: "o1", archivedAt: "2026-12-01T10:00:00.000Z", archivedById: null, peopleCount: 3 }],
+      nextCursor: null,
+    });
+    expect(organizationArgs()).toMatchObject({ where: ALL_ARCHIVED, cursor: { id: "o0" }, skip: 1 });
   });
 
   it("refuses any other list", async () => {

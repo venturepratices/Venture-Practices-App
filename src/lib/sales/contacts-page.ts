@@ -11,11 +11,20 @@ import type { ContactsQuery } from "@/lib/sales/contacts-query";
 // widens it. Only the columns a row shows are read (never a person's email or
 // phone, spec 3.10), and each row's open-deal count carries the Deals board's
 // owner filter, so a see-own rep never learns how many deals another rep has
-// with a contact (A4). Plain serializable rows.
+// with a contact (A4). Plain serializable rows. The Archived scope also says when
+// and by whom each contact was archived (one history query per page).
 
-type ContactsDb = Pick<typeof prisma, "salesPerson" | "salesOrganization" | "teamMember">;
+type ContactsDb = Pick<typeof prisma, "salesPerson" | "salesOrganization" | "teamMember" | "salesAuditLog">;
 
-export type PersonRow = {
+/** Only on the rows of the Archived scope (`scope=archived`); the other scopes leave them out. */
+type ArchivedRowFields = {
+  /** When the contact was archived (ISO). */
+  archivedAt?: string;
+  /** Who archived it (a team member's id, for the `members` list), or null when unknown: no history row, or not done by a person. */
+  archivedById?: string | null;
+};
+
+export type PersonRow = ArchivedRowFields & {
   kind: "person";
   id: string;
   name: string;
@@ -24,7 +33,7 @@ export type PersonRow = {
   ownerId: string;
 };
 
-export type OrganizationRow = {
+export type OrganizationRow = ArchivedRowFields & {
   kind: "organization";
   id: string;
   name: string;
@@ -32,6 +41,8 @@ export type OrganizationRow = {
   contactName: string | null;
   openDeals: number;
   ownerId: string;
+  /** Archived scope only: its live people (not archived, not merged away). */
+  peopleCount?: number;
 };
 
 export type ContactRow = PersonRow | OrganizationRow;
@@ -71,7 +82,32 @@ function cursorArgs(query: ContactsQuery): { cursor?: { id: string }; skip?: num
   return query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {};
 }
 
+/**
+ * Who archived each of these contacts: the actor of its newest "archived"
+ * history row (archived, restored, archived again names the last one), or null
+ * when there is no such row or it was not a person (a rule, import, webhook or
+ * bot key made it). One query for the whole page.
+ */
+async function loadArchivedByIds(
+  entityType: "SalesPerson" | "SalesOrganization",
+  ids: string[],
+  db: ContactsDb,
+): Promise<Map<string, string | null>> {
+  const archivedBy = new Map<string, string | null>();
+  if (ids.length === 0) return archivedBy;
+  const rows = await db.salesAuditLog.findMany({
+    where: { entityType, entityId: { in: ids }, action: "archived" },
+    orderBy: [{ at: "desc" }, { id: "desc" }],
+    select: { entityId: true, actorType: true, actorId: true },
+  });
+  for (const row of rows) {
+    if (!archivedBy.has(row.entityId)) archivedBy.set(row.entityId, row.actorType === "USER" ? row.actorId : null);
+  }
+  return archivedBy;
+}
+
 async function loadPeopleRows(actor: SalesActor, query: ContactsQuery, db: ContactsDb): Promise<ContactRowsPage> {
+  const archived = query.scope === "archived";
   const contains = { contains: query.q, mode: "insensitive" } as const;
   const rows = await db.salesPerson.findMany({
     where: withSearch<Prisma.SalesPersonWhereInput>(
@@ -84,12 +120,14 @@ async function loadPeopleRows(actor: SalesActor, query: ContactsQuery, db: Conta
       ownerId: true,
       organization: { select: { name: true } },
       _count: { select: openDealsCount(actor) },
+      ...(archived ? { archivedAt: true } : {}),
     },
     orderBy: BY_NAME,
     take: CONTACTS_PAGE_SIZE + 1,
     ...cursorArgs(query),
   });
   const { shown, nextCursor } = page(rows);
+  const archivedBy = archived ? await loadArchivedByIds("SalesPerson", shown.map((row) => row.id), db) : null;
   return {
     rows: shown.map((row) => ({
       kind: "person",
@@ -98,12 +136,14 @@ async function loadPeopleRows(actor: SalesActor, query: ContactsQuery, db: Conta
       organizationName: row.organization?.name ?? null,
       openDeals: row._count.deals,
       ownerId: row.ownerId,
+      ...(archivedBy && { archivedAt: row.archivedAt?.toISOString(), archivedById: archivedBy.get(row.id) ?? null }),
     })),
     nextCursor,
   };
 }
 
 async function loadOrganizationRows(actor: SalesActor, query: ContactsQuery, db: ContactsDb): Promise<ContactRowsPage> {
+  const archived = query.scope === "archived";
   const rows = await db.salesOrganization.findMany({
     where: withSearch<Prisma.SalesOrganizationWhereInput>(
       visibleOrganizationWhere(actor, query.scope),
@@ -115,13 +155,20 @@ async function loadOrganizationRows(actor: SalesActor, query: ContactsQuery, db:
       ownerId: true,
       // The Contact column names only someone this viewer may see.
       people: { where: visiblePersonWhere(actor, "everyone"), orderBy: OLDEST_FIRST, take: 1, select: { name: true } },
-      _count: { select: openDealsCount(actor) },
+      _count: {
+        select: {
+          ...openDealsCount(actor),
+          ...(archived ? { people: { where: { archivedAt: null, mergedIntoId: null } } } : {}),
+        },
+      },
+      ...(archived ? { archivedAt: true } : {}),
     },
     orderBy: BY_NAME,
     take: CONTACTS_PAGE_SIZE + 1,
     ...cursorArgs(query),
   });
   const { shown, nextCursor } = page(rows);
+  const archivedBy = archived ? await loadArchivedByIds("SalesOrganization", shown.map((row) => row.id), db) : null;
   return {
     rows: shown.map((row) => ({
       kind: "organization",
@@ -130,6 +177,11 @@ async function loadOrganizationRows(actor: SalesActor, query: ContactsQuery, db:
       contactName: row.people[0]?.name ?? null,
       openDeals: row._count.deals,
       ownerId: row.ownerId,
+      ...(archivedBy && {
+        archivedAt: row.archivedAt?.toISOString(),
+        archivedById: archivedBy.get(row.id) ?? null,
+        peopleCount: row._count.people,
+      }),
     })),
     nextCursor,
   };
