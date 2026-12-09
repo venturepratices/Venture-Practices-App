@@ -3,7 +3,7 @@ import { README_FILE, README_TEXT } from "./backup-readme";
 import { lockForeignProgress, readProgress, writeProgress } from "./blob-progress";
 import { VAULT_KEY_FILE, aadBlobIndex, createVaultKey, encryptBuffer, openVaultKey, parseVaultKeyFile } from "./crypto";
 import { DB_HALF_LIMIT_MS, readDbIndex, writeDatabase } from "./db-half";
-import { DriveIntegrityError } from "./errors";
+import { DriveAccessError, DriveIntegrityError } from "./errors";
 import { BLOBS_INDEX_FILE, DAILY_FOLDER, FORMAT_VERSION, MANIFEST_FILE, ManifestError, OMITTED_TABLES, POOL_REFS_FILE, dateKey, gzipJson, isRunId, parseManifest, sha256Hex } from "./format";
 import {
   copyBlobFiles,
@@ -196,7 +196,13 @@ async function resolveVault(store: DriveStore, root: DriveEntry[], masterKey: Bu
     return masterKey ? { ...createVaultKey(masterKey), isNew: true } : null;
   }
   // Copies with the same bytes (a create whose answer was lost, then made again) are one key; any difference fails closed.
-  const [first, ...others] = await Promise.all(files.map((file) => store.download(file.id)));
+  // Every copy must be read: one that cannot be is never skipped (fail closed). The Google store's own errors carry
+  // no file names or ids and keep their class (the alert lines depend on it); any other error is replaced by a fixed one.
+  const [first, ...others] = await Promise.all(files.map((file) => store.download(file.id))).catch((error: unknown) => {
+    const explained = explainDriveError(error);
+    if (explained instanceof DriveAccessError || (explained instanceof Error && explained.name === "DriveHttpError")) throw explained;
+    throw new Error("A vault-key.json could not be read, so it is not clear which key locks the vault, and nothing was backed up. Run the backup again.");
+  });
   if (others.some((bytes) => !bytes.equals(first))) throw new DuplicateVaultKeyError();
   if (!masterKey) throw new EncryptionKeyMissingError();
   const { encryption } = parseVaultKeyFile(first.toString("utf8"));

@@ -2584,6 +2584,48 @@ describe("runBackupTick: a vault key file that is doubled or appears mid-tick (M
     expect((await verifyRun(store, RUN2, { masterKey })).problems).toEqual([]);
   });
 
+  describe("a doubled vault-key.json whose second copy cannot be read", () => {
+    const failures: [string, (id: string) => Error][] = [
+      ["a 403-like refusal", (id) => Object.assign(new Error(`The user does not have sufficient permissions for file ${id}.`), { code: 403, errors: [{ reason: "appNotAuthorizedToFile" }] })],
+      ["a timeout", (id) => Object.assign(new Error(`ETIMEDOUT while downloading ${id}`), { code: "ETIMEDOUT" })],
+      // The Google store's own error (names no file): kept as it is, so the alert still says Drive did not answer.
+      ["the Google store's own error", () => Object.assign(new Error("Google Drive could not be reached (TimeoutError)."), { name: "DriveHttpError" })],
+    ];
+    for (const [label, makeError] of failures) {
+      it(`fails closed on ${label}: writes nothing, says no key mismatch, names no file id`, async () => {
+        const masterKey = randomBytes(32);
+        const blobs = new FakeBlobSource();
+        blobs.add("sales-files/a.pdf", "alpha");
+        const { store, deps, clock } = setup({ masterKey, blobs });
+        await runBackupTick(deps);
+        addDuplicate(store, store.rootId, "vault-key.json", read(store, "vault-key.json"));
+        const keyIds = (await store.list(store.rootId)).filter((e) => e.name === "vault-key.json").map((e) => e.id);
+        expect(keyIds).toHaveLength(2);
+        deps.store = new Proxy(store, {
+          get(target, prop) {
+            const value = Reflect.get(target, prop, target);
+            if (prop === "download") {
+              return (id: string) => (id === keyIds[1] ? Promise.reject(makeError(id)) : target.download(id));
+            }
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }) as DriveStore;
+        const before = store.files().map((f) => `${f.path}:${f.md5}`);
+
+        clock.now = DAY2;
+        const error = await runBackupTick(deps).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(DuplicateVaultKeyError);
+        expect((error as Error).message).not.toMatch(/more than one|not the same/);
+        if (label.startsWith("the Google")) expect((error as Error).name).toBe("DriveHttpError");
+        for (const id of keyIds) expect((error as Error).message).not.toContain(id);
+        expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+        expect(paths(store).some((p) => p.startsWith(`daily/${RUN2}`))).toBe(false);
+      });
+    }
+  });
+
   it("does not write its new key when another vault-key.json appeared just before (another backup's key)", async () => {
     const memory = new MemoryDriveStore();
     const theirs = Buffer.from(JSON.stringify({ formatVersion: 1, note: "another backup's key" }));
