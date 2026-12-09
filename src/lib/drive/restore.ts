@@ -14,7 +14,7 @@ import {
   keyIdOf,
   openVaultKey,
 } from "./crypto";
-import { BLOBS_FOLDER, OMITTED_TABLES, TABLES_FOLDER, gunzipJson, isMonthId, isRunId, partFileName, sha256Hex } from "./format";
+import { BLOBS_FOLDER, BLOBS_INDEX_FILE, OMITTED_TABLES, TABLES_FOLDER, gunzipJson, isMonthId, isRunId, partFileName, sha256Hex } from "./format";
 import { isFutureRunId, listRuns } from "./runs";
 import type { BlobIndexEntry, DriveEntry, DriveStore, EncryptionInfo, Manifest, PartEntry, RunSummary } from "./types";
 
@@ -240,6 +240,19 @@ function describeProblem(error: unknown): string {
   return `could not be read (${describeError(error)})`;
 }
 
+/** Control characters (escape sequences, line breaks, the C1 range, line and paragraph separators). */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+/**
+ * Text read from the backup, made safe to put in a message: control characters are replaced by "?" (an escape
+ * sequence must not reach someone's terminal) and a very long value is cut. Used where the text itself is needed to
+ * find the file (a pathname in an unlocked blob index); everything else from a manifest is validated or not echoed.
+ */
+function safeText(text: string): string {
+  const clean = text.replace(CONTROL_CHARS, "?");
+  return clean.length > 300 ? `${clean.slice(0, 300)}...` : clean;
+}
+
 function rowsText(count: number): string {
   return count === 1 ? "1 row" : `${count} rows`;
 }
@@ -342,9 +355,13 @@ async function loadBlobIndex(
   const index = manifest.blobs.index;
   if (!index) return { problems: [], entries: [], present: false };
 
-  const fail = (message: string) => ({ problems: [`${index.file} ${message}`], entries: null, present: true });
+  // The writer always names it BLOBS_INDEX_FILE. A different name in the manifest is never looked up and never printed.
+  if (index.file !== BLOBS_INDEX_FILE) {
+    return { problems: [`The manifest names a blob index file other than ${BLOBS_INDEX_FILE}, so the blob index cannot be trusted`], entries: null, present: false };
+  }
+  const fail = (message: string) => ({ problems: [`${BLOBS_INDEX_FILE} ${message}`], entries: null, present: true });
   try {
-    const copies = (await store.list(run.folderId)).filter((e) => !e.isFolder && e.name === index.file);
+    const copies = (await store.list(run.folderId)).filter((e) => !e.isFolder && e.name === BLOBS_INDEX_FILE);
     if (copies.length === 0) return fail("is missing from the backup folder");
     const found = await readMatchingCopy(store, copies, index);
     if (found.problem !== null) return fail(found.problem);
@@ -409,7 +426,7 @@ class PoolListings {
 
 /** How a pooled file is named in a message: its place in the pool and the original pathname. */
 function poolLabel(entry: BlobIndexEntry): string {
-  return `blobs/${entry.store}/${entry.driveFileName} (${entry.pathname})`;
+  return `blobs/${entry.store}/${safeText(entry.driveFileName)} (${safeText(entry.pathname)})`;
 }
 
 /** Why a pooled file's PLAINTEXT does not match the index, or null when it does. */

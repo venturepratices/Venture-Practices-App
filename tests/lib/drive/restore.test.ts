@@ -1087,6 +1087,91 @@ describe("what a pooled file's Drive properties say", () => {
   });
 });
 
+describe("free text from the backup never reaches a message raw", () => {
+  const ESC = String.fromCharCode(27);
+  const NAME_OTHER = "The manifest names a blob index file other than blobs-index.json.gz, so the blob index cannot be trusted";
+
+  describe("the blob index file name in the manifest", () => {
+    async function withIndexName(name: string) {
+      const f = await buildRun({ blobs: BLOBS });
+      await rewriteManifest(f, (manifest) => {
+        if (manifest.blobs.index) manifest.blobs.index.file = name;
+      });
+      return f;
+    }
+
+    it("must be the name the writer always uses; any other is one fixed message, whatever it holds", async () => {
+      for (const name of [`evil${ESC}[2Jindex.json.gz`, "other-index.json.gz", "../blobs-index.json.gz", "blobs-index.json.gz "]) {
+        const f = await withIndexName(name);
+        for (const masterKey of [null, f.masterKey]) {
+          const report = await verifyRun(f.store, f.runId, { masterKey, sampleBlobs: 10 });
+          expect(report.ok, JSON.stringify(name)).toBe(false);
+          expect(report.problems).toEqual([NAME_OTHER]);
+        }
+        const error = (await readBlobIndex(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e)) as BackupIntegrityError;
+        expect(error).toBeInstanceOf(BackupIntegrityError);
+        expect(error.problems).toEqual([NAME_OTHER]);
+        expect(error.message).not.toContain(ESC);
+        expect(error.message).not.toContain("evil");
+      }
+    });
+
+    it("stops the files from being restored but not the database, and nothing is put anywhere", async () => {
+      const f = await withIndexName(`evil${ESC}[2Jindex.json.gz`);
+      const { snapshot } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
+      expect(snapshot.tables.clients).toHaveLength(1);
+
+      const { target, put } = fakeTarget();
+      await expect(restoreBlobs(f.store, await run(f), { main: target, assets: target }, { masterKey: f.masterKey })).rejects.toBeInstanceOf(BackupIntegrityError);
+      expect(put).not.toHaveBeenCalled();
+    });
+
+    it("names the real file in its other messages, never the one the manifest gives", async () => {
+      const f = await buildRun({ blobs: BLOBS });
+      await changeFile(f.store, `${f.runPath}/blobs-index.json.gz`, (bytes) => flipByte(bytes, 4));
+      const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+      expect(report.problems[0]).toMatch(/^blobs-index\.json\.gz /);
+    });
+  });
+
+  describe("a pooled file's name and pathname from an unlocked blob index", () => {
+    it("have control characters replaced before they are printed, and still say which file", async () => {
+      const f = await buildRun({ encrypt: false, blobs: BLOBS });
+      await rewriteBlobIndex(f, (entries) => {
+        // ESC, CR LF, the 8-bit escape introducer U+009B and a line separator U+2028: all must go.
+        entries[0].pathname = `dir/a${ESC}[31mb\r\ntxt${String.fromCharCode(0x9b)}x${String.fromCharCode(0x2028)}y`;
+        entries[0].driveFileName = `pool${ESC}[0mname`;
+      });
+      await changeFile(f.store, `blobs/main/${f.blobEntries[0].driveFileName}`, () => null);
+
+      const report = await verifyRun(f.store, f.runId, { masterKey: null, sampleBlobs: 10 });
+      expect(report.ok).toBe(false);
+      const { target } = fakeTarget();
+      const outcome = await restoreBlobs(f.store, await run(f), { main: target, assets: target }, { masterKey: null });
+
+      for (const text of [report.problems.join("\n"), outcome.problems.join("\n")]) {
+        expect(text).not.toContain(ESC);
+        expect(text).not.toMatch(/[\r\u0000-\u0008\u000b-\u001f]/);
+        expect(text).toContain("dir/a?[31mb??txt?x?y");
+        expect(text).not.toMatch(/[\u0080-\u009f\u2028\u2029]/);
+        expect(text).toContain("blobs/main/pool?[0mname");
+        expect(text).toContain("is missing from the pool folder");
+      }
+    });
+
+    it("are cut at a sensible length", async () => {
+      const f = await buildRun({ encrypt: false, blobs: BLOBS });
+      await rewriteBlobIndex(f, (entries) => {
+        entries[0].pathname = `long/${"x".repeat(5000)}`;
+      });
+      await changeFile(f.store, `blobs/main/${f.blobEntries[0].driveFileName}`, () => null);
+      const report = await verifyRun(f.store, f.runId, { masterKey: null, sampleBlobs: 10 });
+      expect(report.problems[0].length).toBeLessThan(700);
+      expect(report.problems[0]).toContain("...");
+    });
+  });
+});
+
 describe("restoreBlobs", () => {
   it("puts each file into its own store under its original path, with the decrypted bytes", async () => {
     const f = await buildRun({ blobs: BLOBS });

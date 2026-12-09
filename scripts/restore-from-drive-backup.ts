@@ -367,10 +367,21 @@ function secretsIn(url: string): string[] {
   return secrets;
 }
 
+/**
+ * A line of output with control characters replaced by "?". Line breaks and tabs stay (a multi-line message is
+ * one line to the callers). Whatever came from a backup, a store or a database, nothing can move the cursor,
+ * clear the screen or set the terminal's title through this command.
+ */
+function cleanLine(line: string): string {
+  return line.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+}
+
 /** Runs the command and returns its exit code. All output goes through `deps.out` and `deps.err`. */
 export async function runCli(argv: string[], env: Env, deps: CliDeps = {}): Promise<number> {
-  const out = deps.out ?? ((line: string) => console.log(line));
-  const err = deps.err ?? ((line: string) => console.error(line));
+  const writeOut = deps.out ?? ((line: string) => console.log(line));
+  const writeErr = deps.err ?? ((line: string) => console.error(line));
+  const out = (line: string) => writeOut(cleanLine(line));
+  const err = (line: string) => writeErr(cleanLine(line));
   const secrets: string[] = [];
 
   try {

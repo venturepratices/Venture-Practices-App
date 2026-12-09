@@ -462,6 +462,90 @@ describe("restore command: refusals before anything is touched", () => {
   });
 });
 
+describe("restore command: no control character from the backup or a database reaches the terminal", () => {
+  const ESC = String.fromCharCode(27);
+  const BLOB = [{ store: "main" as const, pathname: "archive/a.txt", bytes: Buffer.from("AAAA") }];
+  const CONTROL = /[\r\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+
+  async function runWith(f: Fixture, argv: string[], deps: Record<string, unknown> = {}, env: Record<string, string> = {}) {
+    const out: string[] = [];
+    const code = await runCli(argv, { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), ...ENV, RESTORE_BLOB_READ_WRITE_TOKEN: "new-main", RESTORE_ASSETS_READ_WRITE_TOKEN: "new-assets", ...env }, {
+      ask: null,
+      createStore: async () => f.store,
+      createClient: () => stubDb({ after: MATCHING_COUNTS }).client as never,
+      makeBlobTargets: () => ({ main: { put: async () => ({ url: "https://new.example/a" }) }, assets: { put: async () => ({ url: "https://new.example/a" }) } }),
+      out: (l: string) => out.push(l),
+      err: (l: string) => out.push(l),
+      ...deps,
+    });
+    return { code, text: out.join("\n") };
+  }
+
+  it("a blob index file name with an escape sequence is one fixed message, on --verify-only and after the database is back", async () => {
+    const f = await buildRun({ blobs: BLOB });
+    await rewriteManifest(f, (manifest) => {
+      if (manifest.blobs.index) manifest.blobs.index.file = `evil${ESC}[2Jindex.json.gz`;
+    });
+
+    const verify = await runWith(f, ["--verify-only"]);
+    expect(verify.code).toBe(1);
+    expect(verify.text).toContain("BACKUP DAMAGED");
+    expect(verify.text).toContain("The manifest names a blob index file other than blobs-index.json.gz, so the blob index cannot be trusted");
+    expect(verify.text).not.toContain("evil");
+    expect(verify.text).not.toMatch(CONTROL);
+
+    const restore = await runWith(f, ["--dry-run", "--blobs"]);
+    expect(restore.code).toBe(1);
+    expect(restore.text).toContain("SCRATCH RESTORE VERIFIED");
+    expect(restore.text).toContain("The database was restored; the uploaded files could not be: The backup failed its integrity check (1 problem):");
+    expect(restore.text).toContain("- The manifest names a blob index file other than blobs-index.json.gz");
+    expect(restore.text).not.toContain("evil");
+    expect(restore.text).not.toMatch(CONTROL);
+  });
+
+  it("whatever else prints is cleaned on the way out: an error from a store or database, an option the person typed", async () => {
+    const f = await buildRun({ blobs: BLOB });
+    const failing = await runWith(f, ["--dry-run", "--blobs"], {
+      makeBlobTargets: () => {
+        throw new Error(`first line\nthe store said ${ESC}[2J${ESC}]0;pwned\u0007 and \r overwrote the line\tcol2`);
+      },
+    });
+    // Control characters become "?"; a tab stays.
+    expect(failing.text).toContain("the uploaded files could not be: the store said ?[2J?]0;pwned? and ? overwrote the line\tcol2");
+    expect(failing.text).not.toMatch(CONTROL);
+
+    const typed = await runWith(f, ["--run", `x${ESC}[2J`]);
+    expect(typed.code).toBe(1);
+    expect(typed.text).toContain("is not a backup name");
+    expect(typed.text).not.toMatch(CONTROL);
+  });
+
+  it("cleans the lines printed with out as well as those printed with err (a database name with an escape in its address)", async () => {
+    const f = await buildRun();
+    const db = stubDb({ before: { teamMember: 2 }, after: MATCHING_COUNTS });
+    const out: string[] = [];
+    const err: string[] = [];
+    const url = "postgres://restore_user:restore-pw-123@localhost:5432/scratch%1B%5B2Jdb";
+    const code = await runCli(["--dry-run", "--allow-wipe", "--confirm-host", "localhost"], { BACKUP_ENCRYPTION_KEY: f.masterKey.toString("base64"), RESTORE_DATABASE_URL: url, DATABASE_URL: LIVE_URL }, {
+      ask: null,
+      createStore: async () => f.store,
+      createClient: () => db.client as never,
+      out: (l) => out.push(l),
+      err: (l) => err.push(l),
+    });
+    expect(code).toBe(0);
+    expect(out.join("\n")).toContain('Restoring into database "scratch?[2Jdb" on "localhost"');
+    expect(out.join("\n")).not.toMatch(CONTROL);
+  });
+
+  it("keeps the line breaks and tabs of a multi-line message", async () => {
+    const f = await buildRun({ blobs: BLOB });
+    await changeFile(f.store, `${f.runPath}/blobs-index.json.gz`, (bytes) => flipByte(bytes, 4));
+    const { text } = await runWith(f, ["--dry-run", "--blobs"]);
+    expect(text).toContain("The backup failed its integrity check (1 problem):\n- blobs-index.json.gz");
+  });
+});
+
 describe("restore command: a manifest that empties a table", () => {
   it("a table entry with no part files is a damaged backup in every mode, never 'all tables match'", async () => {
     const f = await buildRun({ snapshotVersion: CURRENT_SNAPSHOT_VERSION, tables: fullTables() });
