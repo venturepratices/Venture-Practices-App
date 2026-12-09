@@ -547,6 +547,8 @@ describe("docs/backup-guardian.gs: the file", () => {
 
   it("has a version constant: a date and a counter", () => {
     expect(loadGuardian().constant<string>("GUARDIAN_VERSION")).toMatch(/^\d{4}-\d{2}-\d{2}-\d+$/);
+    // Bumped whenever the script changes: the final wave (future-dated folders, unreadable manifests, the pool sweep re-check) is -3.
+    expect(loadGuardian().constant<string>("GUARDIAN_VERSION")).toBe("2026-12-03-3");
   });
 
   it("holds no email address and no folder or file id", () => {
