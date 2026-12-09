@@ -2180,6 +2180,68 @@ describe("runBackupTick: the function-time contract", () => {
     expect(manifestAt - startedAt).toBeGreaterThanOrEqual(42_000);
     expect(manifestAt - startedAt).toBeLessThan(42_000 + 1_500);
   });
+
+  describe("the finalize start-by gate (45 s of function time)", () => {
+    /**
+     * A first tick does the database half (one file left, so it stays in progress). The next tick lists `source`,
+     * and that listing "takes" `listMs` of an injected clock, as a slow Blob or Drive listing would.
+     */
+    async function lateListing(listMs: number, source: FakeBlobSource) {
+      const first = new FakeBlobSource();
+      first.add("sales-files/a.pdf", "alpha");
+      const { store, deps } = setup({ blobs: first });
+      expect((await runBackupTick(deps, { budgetMs: 0 })).status).toBe("in-progress");
+      let clock = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      deps.blobs = {
+        list: async () => {
+          clock += listMs;
+          return source.list();
+        },
+        open: (item) => source.open(item),
+      };
+      const before = store.files().map((f) => `${f.path}:${f.md5}`);
+      return { store, deps, startedAt: clock, before };
+    }
+    const oneFile = () => {
+      const blobs = new FakeBlobSource();
+      blobs.add("sales-files/a.pdf", "alpha");
+      return blobs;
+    };
+
+    it("does not start the finalize past 45 s: nothing left to copy, yet the tick stays in progress, writing nothing and no manifest", async () => {
+      const { store, deps, startedAt, before } = await lateListing(45_500, new FakeBlobSource());
+
+      const result = await runBackupTick(deps, { startedAt });
+
+      expect(result).toMatchObject({ status: "in-progress", remaining: 0 });
+      expect(paths(store)).not.toContain(`daily/${RUN1}/manifest.json`);
+      expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+    });
+
+    it("finalizes as before when the listings end just inside the gate", async () => {
+      const { store, deps, startedAt } = await lateListing(44_500, new FakeBlobSource());
+
+      const result = await runBackupTick(deps, { startedAt });
+
+      expect(result.status).toBe("complete");
+      expect(paths(store)).toContain(`daily/${RUN1}/manifest.json`);
+    });
+
+    it("on the day's last tick (finish), finalizes a partial run only while time allows; past the gate it stays in progress", async () => {
+      const late = await lateListing(45_500, oneFile());
+      const lateResult = await runBackupTick(late.deps, { startedAt: late.startedAt, finish: true });
+      expect(lateResult.status).toBe("in-progress");
+      expect(paths(late.store)).not.toContain(`daily/${RUN1}/manifest.json`);
+      expect(late.store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(late.before);
+
+      vi.restoreAllMocks();
+      const inTime = await lateListing(44_500, oneFile());
+      const inTimeResult = await runBackupTick(inTime.deps, { startedAt: inTime.startedAt, finish: true });
+      expect(inTimeResult.status).toBe("partial");
+      expect(manifestOf(inTime.store, RUN1).blobs.skipped).toEqual([{ pathname: "sales-files/a.pdf", reason: "not copied yet" }]);
+    });
+  });
 });
 
 describe("runBackupTick: the database half, fast and time-boxed", () => {

@@ -8,6 +8,7 @@ import { BLOBS_INDEX_FILE, DAILY_FOLDER, FORMAT_VERSION, MANIFEST_FILE, Manifest
 import {
   copyBlobFiles,
   explainDriveError,
+  HARD_LIMIT_MS,
   hasLockedPoolFiles,
   skippedLabel,
   storedIntact,
@@ -28,6 +29,13 @@ export type { Skipped } from "./pool-copy";
 const DEFAULT_BUDGET_MS = 40_000;
 /** How long past the budget one file may keep copying (the hard cap in pool-copy.ts still applies). */
 const DEFAULT_GRACE_MS = 4_000;
+/**
+ * The latest the finalize may START, in function time (from startedAt). Copies stop by HARD_LIMIT_MS (42 s); slow Blob
+ * or Drive listings can still push the finalize later. Its three puts (pool refs, the blob index, the manifest) take
+ * about 3 to 6 s, so a start by 45 s ends by about 51 s, leaving room for one retry before the 60 s kill. Past it the
+ * tick stays in progress, writing nothing, and the next tick (or the 09:30 cron) finalizes.
+ */
+export const FINALIZE_START_BY_MS = HARD_LIMIT_MS + 3_000;
 
 export type BackupTickDeps = {
   store: DriveStore;
@@ -172,7 +180,10 @@ export async function runBackupTick(deps: BackupTickDeps, opts: BackupTickOption
     return { runId, status: "in-progress", uploaded: ctx.uploaded, remaining: files.remaining, skipped: files.skipped, encrypted };
   }
 
-  // (4) The run's indexes, then the manifest LAST.
+  // (4) The run's indexes, then the manifest LAST, but only while there is time for them (also on the last tick).
+  if (Date.now() - timing.start > FINALIZE_START_BY_MS) {
+    return { runId, status: "in-progress", uploaded: ctx.uploaded, remaining: files.remaining, skipped: files.skipped, encrypted };
+  }
   const status = await writeManifest(ctx, deps, dbIndex, vault?.encryption ?? "none", files.entries, files.skipped);
   return { runId, status, uploaded: ctx.uploaded, remaining: files.remaining, skipped: files.skipped, encrypted };
 }
