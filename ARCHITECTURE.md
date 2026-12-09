@@ -150,7 +150,17 @@ Rules that must not be broken:
 - Retention never runs before a finished tick, and always inside the tick lease.
 - No secret, key, Blob pathname, Drive file name or raw error text in an alert, the Backups page or an API answer. Fixed sentences and counts only.
 - Fail closed on key problems: once a vault has a `vault-key.json`, a missing or wrong key fails the run; nothing is written unlocked into a locked vault.
-- The restore CLI writes only to `RESTORE_DATABASE_URL` and refuses the live database, or a target with team members unless `--allow-wipe`.
+- The restore CLI writes only to `RESTORE_DATABASE_URL` and refuses the live database, or a target with team members unless `--allow-wipe`, and then also unless the operator names the target's host (`--confirm-host`, or typed at a real terminal). It refuses a night that is not encrypted while a key is given (`--allow-unencrypted`) and a night dated in the future (`--allow-future`, never for `latest`), and a manifest whose table list does not fit its snapshot version (`restore.ts`).
+
+How a run is paced and kept honest (module names only):
+
+- `tick-lease.ts`: a tick takes a per-run lock, waits 4 s (`LEASE_SETTLE_MS`), reads it back by id and looks for a second lock file, so two ticks cannot both run.
+- `backup-run.ts`: the finalize (pool refs, blob index, manifest) may only START within 45 s of function time (`FINALIZE_START_BY_MS`), otherwise the tick stays in progress and writes nothing. `db-half.ts` boxes the database half at 35 s.
+- `chain.ts` and the cron route: a tick that is not finished starts the next link by itself, up to 20. The 20th link runs with `finish`, which finalizes a PARTIAL run (database restorable, files not yet copied listed as skipped), plus ONE extra tidy-only link (21) if that last link finished the run but had no time to tidy up.
+- Run folders dated in the future (`isFutureRunId` in `runs.ts`, the guardian has the same rule) are ignored and reported: never counted as a backup, mirrored, restored from or trashed, and the health check fails while one exists.
+- `retention.ts`: age floors. A complete daily run is trashed only when it is past the keep count AND at least that many days old, so a planted folder can only make real runs live longer. A run whose manifest names another run is not complete. A manifest that cannot be downloaded or parsed counts as unreadable and is kept. `promoteMonthly` copies a monthly only from a COMPLETE run, never from a partial one.
+- `scratch-guard.ts` and `backup-admin.ts`: before the Backups page's practice restore erases anything, a write-then-look probe proves the practice database is a different database from the live one (a nonce written through the practice connection must not be visible through the live one; anything unclear refuses). The page never passes `allowUnencrypted` or `allowFuture`.
+- Known limit: `manifest.json` is not signed, so someone who can write to the vault (but has no lock key) can plant folders or edit a night's table list. The restore's shape checks catch the common forms only.
 
 ## Multi-tenancy boundary: agency vs. client vs. guest
 
