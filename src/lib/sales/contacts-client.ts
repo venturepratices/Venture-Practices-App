@@ -2,7 +2,7 @@ import type { MergeCounts } from "@/lib/sales/contact-merge";
 import type { ContactKind, ContactsQuery } from "@/lib/sales/contacts-query";
 import { contactsQueryToSearch } from "@/lib/sales/contacts-query";
 import type { DuplicateInfo } from "@/lib/sales/duplicates";
-import { endSentence, joinNames } from "@/lib/sales/format";
+import { dayLabel, endSentence, joinNames, shortName } from "@/lib/sales/format";
 
 // Pure helpers for the Contacts page and the contact panel (no prisma, no
 // server imports: the server modules above are read for their types only).
@@ -70,6 +70,23 @@ export function contactsEmptyState(query: ContactsQuery): ContactsEmptyState {
       }new=${kind}`,
     },
   };
+}
+
+/**
+ * The Archived column's text: "Dec 3 by Robert E." (the day, then who archived
+ * it). Just the day when nobody can be named: the history has no person behind
+ * it, or the one it names is not on the team list (`names`, id to full name).
+ * Empty when the row carries no archive date.
+ */
+export function archivedLabel(
+  row: { archivedAt?: string; archivedById?: string | null },
+  names: ReadonlyMap<string, string>,
+  now: Date,
+): string {
+  if (!row.archivedAt) return "";
+  const day = dayLabel(new Date(row.archivedAt), now);
+  const by = row.archivedById ? names.get(row.archivedById) : undefined;
+  return by ? `${day} by ${shortName(by)}` : day;
 }
 
 // --- Contact panel (Task 23) ---

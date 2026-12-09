@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ContactsPageData, OrganizationRow, PersonRow } from "@/lib/sales/contacts-page";
 
@@ -213,5 +213,140 @@ describe("Contacts, see-own rep (server render)", () => {
     const html = render(peopleData({ canSeeEveryone: false, rows: [SARAH, LAURA] }), REP_OWN);
     expect(html).not.toContain("mailto:");
     expect(html).not.toContain("tel:");
+  });
+});
+
+// The Archived scope (`?scope=archived`): the scope switch's third choice, the
+// note, the archived table and its own empty state, for every kind of viewer.
+
+const ARCHIVED_SARAH: PersonRow = {
+  ...SARAH,
+  archivedAt: "2026-12-03T15:00:00.000Z",
+  archivedById: "u2",
+};
+
+const ARCHIVED_OAK: OrganizationRow = {
+  ...OAK,
+  peopleCount: 2,
+  archivedAt: "2026-12-03T15:00:00.000Z",
+  archivedById: "u2",
+};
+
+function archivedData(extra: Partial<ContactsPageData> = {}, tab: "people" | "organizations" = "people"): ContactsPageData {
+  return {
+    ...peopleData(),
+    query: { tab, scope: "archived", q: "", cursor: null },
+    rows: tab === "people" ? [ARCHIVED_SARAH] : [ARCHIVED_OAK],
+    ...extra,
+  };
+}
+
+/** The scope switch as label -> aria-pressed, read from the group's own buttons. */
+function scopeChoices(html: string): Record<string, string> {
+  const group = /aria-label="Whose contacts"[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
+  return Object.fromEntries(
+    [...group.matchAll(/<button[^>]*aria-pressed="(true|false)"[^>]*>([\s\S]*?)<\/button>/g)].map((match) => [
+      match[2].replace(/<[^>]*>/g, ""),
+      match[1],
+    ]),
+  );
+}
+
+describe("Contacts scope switch with Archived (server render)", () => {
+  it("gives someone who can see everyone Everyone, Just me and Archived (with the Archive icon)", () => {
+    const html = render(peopleData());
+    expect(scopeChoices(html)).toEqual({ Everyone: "true", "Just me": "false", Archived: "false" });
+    expect(/<button[^>]*>(?:(?!<\/button>)[\s\S])*lucide-archive(?:(?!<\/button>)[\s\S])*Archived<\/button>/.exec(html)).not.toBeNull();
+  });
+
+  it("presses the choice the URL names, including Archived", () => {
+    expect(scopeChoices(render(archivedData()))).toEqual({ Everyone: "false", "Just me": "false", Archived: "true" });
+    const mine = peopleData({ query: { tab: "people", scope: "mine", q: "", cursor: null } });
+    expect(scopeChoices(render(mine))).toEqual({ Everyone: "false", "Just me": "true", Archived: "false" });
+  });
+
+  it("gives someone who cannot see everyone a two-choice Active and Archived switch", () => {
+    const html = render(peopleData({ canSeeEveryone: false, rows: [SARAH] }), REP_OWN);
+    expect(scopeChoices(html)).toEqual({ Active: "true", Archived: "false" });
+    expect(html).not.toContain(">Everyone</button>");
+    expect(html).not.toContain(">Just me</button>");
+  });
+
+  it("presses Archived for them when the URL asks for it, and Active for any other scope", () => {
+    expect(scopeChoices(render(archivedData({ canSeeEveryone: false }), REP_OWN))).toEqual({ Active: "false", Archived: "true" });
+    const mine = peopleData({ canSeeEveryone: false, query: { tab: "people", scope: "mine", q: "", cursor: null } });
+    expect(scopeChoices(render(mine, REP_OWN))).toEqual({ Active: "true", Archived: "false" });
+  });
+
+  it("still offers Active and Archived to someone whose active list is empty, so Archived stays reachable", () => {
+    const html = render(peopleData({ canSeeEveryone: false, rows: [] }), REP_OWN);
+    expect(scopeChoices(html)).toEqual({ Active: "true", Archived: "false" });
+    expect(html).not.toContain('placeholder="Search people"');
+    expect(html).toContain("No people yet.");
+  });
+});
+
+describe("Contacts Archived scope (server render)", () => {
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-09T15:00:00.000Z"));
+  });
+  afterAll(() => vi.useRealTimers());
+
+  it("shows the note and the archived People table instead of the live one", () => {
+    const html = render(archivedData());
+    expect(html).toContain("Archived contacts are hidden from Contacts, deals and search.");
+    expect(html).toContain("You are an admin, so you see everyone&#x27;s.");
+    expect(html).toMatch(/<th[^>]*>Archived<\/th>/);
+    expect(html).not.toContain("Open deals");
+    expect(html).toContain(">Dec 3 by Robert E.</td>");
+    expect(html).toContain('aria-label="Restore Sarah K."');
+    // Names are plain text: no row link, no panel.
+    expect(html).not.toContain("data-person-id");
+    expect(html).not.toContain("?person=p1");
+  });
+
+  it("tells a rep they see the contacts they own", () => {
+    const html = render(archivedData({ canSeeEveryone: false }), REP_OWN);
+    expect(html).toContain("You see the contacts you own.");
+    expect(html).not.toContain("You are an admin");
+  });
+
+  it("shows the archived Organizations table with the people count", () => {
+    const html = render(archivedData({}, "organizations"));
+    expect(html).toMatch(/<th[^>]*>People<\/th>/);
+    expect(html).toContain(">2 people<");
+    expect(html).toContain('aria-label="Restore Oak Creek Dental"');
+    expect(html).not.toContain("data-organization-id");
+  });
+
+  it("keeps the search box and Show more working", () => {
+    const html = render(archivedData({ nextCursor: "p1" }));
+    expect(html).toContain('placeholder="Search people"');
+    expect(html).toContain(">Show more</button>");
+  });
+
+  it("says nothing is archived, with no Add button, and keeps the switch to go back", () => {
+    const html = render(archivedData({ rows: [] }));
+    expect(html).toContain("Nothing archived.");
+    expect(html).toContain("Contacts you archive from their panel show up here, and you can restore them.");
+    expect(html).toContain("Archived contacts are hidden from Contacts, deals and search.");
+    expect(html).not.toContain("No people yet.");
+    expect(html).not.toContain("new=person");
+    expect(scopeChoices(html)).toEqual({ Everyone: "false", "Just me": "false", Archived: "true" });
+    expect(html).toContain('placeholder="Search people"');
+  });
+
+  it("says nothing is archived on the Organizations tab too, in the same words", () => {
+    const html = render(archivedData({ rows: [] }, "organizations"));
+    expect(html).toContain("Nothing archived.");
+    expect(html).not.toContain("No organizations yet.");
+  });
+
+  it("answers a search that found nothing with the one-line strip, staying on Archived", () => {
+    const html = render(archivedData({ rows: [], query: { tab: "people", scope: "archived", q: "oak", cursor: null } }));
+    expect(html).toMatch(/role="status"[^>]*>[\s\S]*?No people match &quot;oak&quot;\.[\s\S]*?Clear search/);
+    expect(html).toMatch(/<a[^>]*href="\/sales\/contacts\?scope=archived"[^>]*>Clear search<\/a>/);
+    expect(html).not.toContain("Nothing archived.");
   });
 });
