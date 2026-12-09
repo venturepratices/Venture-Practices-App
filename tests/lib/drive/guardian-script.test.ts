@@ -1522,6 +1522,24 @@ const scenarios: Scenario[] = [
     expectTs: { trashedPool: 0, skipped: null, trashedDaily: [], keptUnreadable: [] },
   },
   {
+    name: "a partial monthly copy counts like any other: the 13th goes, the partial newest stays",
+    build: async (v) => {
+      await v.addRun("daily", dayId(0));
+      for (let i = 0; i < 13; i += 1) {
+        await v.addRun("monthly", monthId(i), i === 0 ? { rawManifest: JSON.stringify(makeManifest({ runId: `${monthId(0)}-01`, status: "partial" })) } : {});
+      }
+    },
+    expectTs: { trashedMonthly: [monthId(12)], skipped: null, keptUnreadable: [] },
+  },
+  {
+    name: "a partial daily run counts like a complete one: the 31st goes",
+    build: async (v) => {
+      await v.addRun("daily", dayId(0), { rawManifest: JSON.stringify(makeManifest({ runId: dayId(0), status: "partial" })) });
+      for (let i = 1; i < 31; i += 1) await v.addRun("daily", dayId(i));
+    },
+    expectTs: { trashedDaily: [dayId(30)], skipped: null, keptUnreadable: [] },
+  },
+  {
     name: "a Drive role that cannot trash: nothing is touched, and it says why",
     canTrash: false,
     build: async (v) => {

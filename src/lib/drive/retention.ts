@@ -10,7 +10,7 @@ import {
   runIdToDate,
 } from "./format";
 import { isFutureRunId, listRuns, manifestBelongsToRun, readManifestOrNull } from "./runs";
-import type { DriveStore } from "./types";
+import type { DriveStore, Manifest } from "./types";
 
 /**
  * Which backups to keep and which to throw away. Retention is where a bug or a
@@ -260,8 +260,19 @@ async function hasManifestFile(store: DriveStore, folderId: string): Promise<boo
  * Copies the daily run `runId` into `monthly/<its month>/`, every file
  * including the ones in tables/, with manifest.json copied LAST so a failure
  * part-way leaves the month incomplete (no manifest) and never half-complete.
- * Returns false, copying nothing, when that month is already there and
- * complete. Run again after a failure it finishes the copy.
+ * Returns false, copying nothing, when that month is already there (with a valid
+ * manifest, partial or not: an existing copy is never replaced). Run again after
+ * a failure it finishes the copy.
+ *
+ * A PARTIAL run (status "partial": the database is whole but some files are
+ * missing, because the first big copy of them is not finished) is never copied:
+ * a monthly copy is kept for a year and never replaced, so a partial one would
+ * stay the month's only backup. When `runId` is partial the newest COMPLETE
+ * daily run of the same month is copied instead (a later one wins; the call of
+ * the next day finds it), and when the month has none yet nothing is copied and
+ * false is returned, no error: it is tried again at the next run. A month that
+ * ends with only partial runs gets no monthly copy, which is accepted.
+ * A run that is not finished at all (no readable manifest) is still an error.
  */
 export async function promoteMonthly(store: DriveStore, runId: string): Promise<boolean> {
   if (!isRunId(runId)) throw new Error(`"${runId}" is not a run id (YYYY-MM-DD), so it cannot be copied into monthly/`);
@@ -275,26 +286,50 @@ export async function promoteMonthly(store: DriveStore, runId: string): Promise<
     }
   }
 
-  // Two same-name folders can exist (two ticks racing): copy the complete one, not simply the first.
-  const sources: string[] = [];
+  // The daily folders of this month by run id (two same-name folders can exist: two ticks racing).
+  const folders = new Map<string, string[]>();
   for (const dailyFolder of root.filter((e) => e.isFolder && e.name === DAILY_FOLDER)) {
-    for (const entry of await store.list(dailyFolder.id)) if (entry.isFolder && entry.name === runId) sources.push(entry.id);
+    for (const entry of await store.list(dailyFolder.id)) {
+      if (entry.isFolder && isRunId(entry.name) && entry.name.startsWith(`${month}-`)) folders.set(entry.name, [...(folders.get(entry.name) ?? []), entry.id]);
+    }
   }
-  if (sources.length === 0) throw new Error(`There is no daily backup ${runId} to copy into monthly/${month}.`);
+  const own = folders.get(runId) ?? [];
+  if (own.length === 0) throw new Error(`There is no daily backup ${runId} to copy into monthly/${month}.`);
+
+  // The run asked for, when it is finished and complete (of two same-name folders, the complete one, not simply the first).
   let source: string | undefined;
-  for (const candidate of sources) {
-    if (await hasValidManifest(store, candidate, "daily", runId)) {
+  let sourceRunId = runId;
+  let finished = false;
+  for (const candidate of own) {
+    const manifest = await validManifest(store, candidate, "daily", runId);
+    if (manifest === null) continue;
+    finished = true;
+    if (manifest.status === "complete") {
       source = candidate;
       break;
     }
   }
-  if (source === undefined) {
+  if (source === undefined && !finished) {
     throw new Error(`The daily backup ${runId} is not complete (it has no readable manifest.json), so it cannot be copied into monthly/${month}.`);
   }
+  // It is partial: never copied. The newest complete run of the month instead, or nothing yet.
+  if (source === undefined) {
+    search: for (const name of [...folders.keys()].filter((n) => n !== runId).sort(newestFirst)) {
+      for (const candidate of folders.get(name) ?? []) {
+        const manifest = await validManifest(store, candidate, "daily", name);
+        if (manifest !== null && manifest.status === "complete") {
+          source = candidate;
+          sourceRunId = name;
+          break search;
+        }
+      }
+    }
+  }
+  if (source === undefined) return false;
 
   const target = await store.ensureFolder(await store.ensureFolder(store.rootId, MONTHLY_FOLDER), month);
   const manifest = (await store.list(source)).find((e) => !e.isFolder && e.name === MANIFEST_FILE);
-  if (!manifest) throw new Error(`The daily backup ${runId} lost its manifest.json while it was being copied.`);
+  if (!manifest) throw new Error(`The daily backup ${sourceRunId} lost its manifest.json while it was being copied.`);
 
   await copyContents(store, source, target, true);
   await store.copy(manifest.id, target, MANIFEST_FILE);
@@ -312,12 +347,17 @@ async function copyContents(store: DriveStore, sourceId: string, targetId: strin
 }
 
 /**
- * True when the folder holds a valid manifest.json that names this very run. A foreign manifest does not count, and
- * neither does one Drive will not hand over (see readManifestOrNull). A failed listing and a time-out still throw.
+ * The manifest of the folder when it is a valid manifest.json that names this very run, else null. A foreign manifest
+ * does not count, and neither does one Drive will not hand over (see readManifestOrNull). A failed listing and a
+ * time-out still throw.
  */
-async function hasValidManifest(store: DriveStore, folderId: string, kind: "daily" | "monthly", name: string): Promise<boolean> {
+async function validManifest(store: DriveStore, folderId: string, kind: "daily" | "monthly", name: string): Promise<Manifest | null> {
   const manifest = await readManifestOrNull(store, folderId);
-  return manifest !== null && manifestBelongsToRun(kind, name, manifest.runId);
+  return manifest !== null && manifestBelongsToRun(kind, name, manifest.runId) ? manifest : null;
+}
+
+async function hasValidManifest(store: DriveStore, folderId: string, kind: "daily" | "monthly", name: string): Promise<boolean> {
+  return (await validManifest(store, folderId, kind, name)) !== null;
 }
 
 /**

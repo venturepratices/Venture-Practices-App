@@ -1357,3 +1357,166 @@ describe("applyRetention: a manifest.json Drive will not hand over (a Google-nat
     expect(await promoteMonthly(other, "2026-02-01")).toBe(true);
   });
 });
+
+describe("promoteMonthly: a partial run is never the month's copy", () => {
+  /** daily/<id> with a valid manifest of the given status (partial: the database is whole but some files are missing). */
+  async function seedRun(store: MemoryDriveStore, id: string, status: "complete" | "partial" = "complete"): Promise<string> {
+    const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const folder = await store.ensureFolder(daily, id);
+    await store.upload(folder, "db-index.json", Buffer.from(JSON.stringify({ run: id })));
+    await store.upload(folder, POOL_REFS_FILE, Buffer.from("[]"));
+    await store.upload(folder, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: id, status }))));
+    return folder;
+  }
+
+  /** The manifest of monthly/<month>, or null when there is none. */
+  async function monthlyManifest(store: MemoryDriveStore, month: string) {
+    const file = store.files().find((f) => f.path === `monthly/${month}/manifest.json`);
+    return file ? (JSON.parse(file.bytes.toString("utf8")) as { runId: string; status: string }) : null;
+  }
+
+  it("promotes the later complete run when the first run of the month is partial", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-01", "partial");
+    await seedRun(store, "2026-02-02");
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+
+    expect(await monthlyManifest(store, "2026-02")).toMatchObject({ runId: "2026-02-02", status: "complete" });
+    const copied = store.files().find((f) => f.path === "monthly/2026-02/db-index.json");
+    expect(copied?.bytes.toString("utf8")).toBe(JSON.stringify({ run: "2026-02-02" }));
+    expect(await promoteMonthly(store, "2026-02-02")).toBe(false);
+  });
+
+  it("follows the daily ticks: nothing on the partial day (no error), the next complete day becomes the month", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-01", "partial");
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(false);
+    expect(livePaths(store).some((p) => p.startsWith("monthly/"))).toBe(false);
+
+    await seedRun(store, "2026-02-02");
+    expect(await promoteMonthly(store, "2026-02-02")).toBe(true);
+    expect(await monthlyManifest(store, "2026-02")).toMatchObject({ runId: "2026-02-02", status: "complete" });
+  });
+
+  it("promotes nothing, and does not throw, in a month that has only partial runs", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-01", "partial");
+    await seedRun(store, "2026-02-02", "partial");
+    const copy = vi.spyOn(store, "copy");
+    const ensure = vi.spyOn(store, "ensureFolder");
+
+    expect(await promoteMonthly(store, "2026-02-02")).toBe(false);
+
+    expect(copy).not.toHaveBeenCalled();
+    expect(ensure).not.toHaveBeenCalled();
+    expect(livePaths(store).some((p) => p.startsWith("monthly/"))).toBe(false);
+  });
+
+  it("leaves a partial monthly copy that is already there untouched, and does not copy over it", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-02");
+    const monthly = await store.ensureFolder(await store.ensureFolder(store.rootId, MONTHLY_FOLDER), "2026-02");
+    await store.upload(monthly, "db-index.json", Buffer.from("old partial copy"));
+    await store.upload(monthly, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01", status: "partial" }))));
+    const before = store.files().map((f) => `${f.path}:${f.md5}`);
+    const copy = vi.spyOn(store, "copy");
+    const upload = vi.spyOn(store, "upload");
+
+    expect(await promoteMonthly(store, "2026-02-02")).toBe(false);
+
+    expect(copy).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+  });
+
+  it("copies the run it was asked for when that run is complete, even if a newer complete run exists", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-01");
+    await seedRun(store, "2026-02-05");
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+    expect(await monthlyManifest(store, "2026-02")).toMatchObject({ runId: "2026-02-01" });
+  });
+
+  it("takes the newest complete run of the month when the run asked for is partial and the complete ones are older or newer", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-03");
+    await seedRun(store, "2026-02-04");
+    await seedRun(store, "2026-02-05", "partial");
+    await seedRun(store, "2026-02-06", "partial");
+
+    expect(await promoteMonthly(store, "2026-02-06")).toBe(true);
+
+    expect(await monthlyManifest(store, "2026-02")).toMatchObject({ runId: "2026-02-04", status: "complete" });
+  });
+
+  it("never takes a run of another month as the replacement", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-28");
+    await seedRun(store, "2026-03-01", "partial");
+    await seedRun(store, "2026-04-01");
+
+    expect(await promoteMonthly(store, "2026-03-01")).toBe(false);
+
+    expect(livePaths(store).some((p) => p.startsWith("monthly/"))).toBe(false);
+  });
+
+  it("copies the complete one of two same-name folders when the other is partial", async () => {
+    const store = new MemoryDriveStore();
+    const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const partial = await seedRun(store, "2026-02-01", "partial");
+    const holder = await store.ensureFolder(store.rootId, "second-folder-holder");
+    await store.upload(holder, "db-index.json", Buffer.from('{"complete":true}'));
+    await store.upload(holder, POOL_REFS_FILE, Buffer.from("[]"));
+    await store.upload(holder, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
+    const realList = store.list.bind(store);
+    vi.spyOn(store, "list").mockImplementation(async (folderId) => {
+      const entries = await realList(folderId);
+      if (folderId !== daily) return entries;
+      const original = entries.find((e) => e.id === partial);
+      return original ? [original, { ...original, id: holder }] : entries;
+    });
+
+    expect(await promoteMonthly(store, "2026-02-01")).toBe(true);
+
+    expect(store.files().find((f) => f.path === "monthly/2026-02/db-index.json")?.bytes.toString("utf8")).toBe('{"complete":true}');
+  });
+
+  it("names the run it really copies (the replacement) when that run loses its manifest.json meanwhile", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-01", "partial");
+    const replacement = await seedRun(store, "2026-02-02");
+    const realList = store.list.bind(store);
+    let reads = 0;
+    vi.spyOn(store, "list").mockImplementation(async (folderId) => {
+      const entries = await realList(folderId);
+      if (folderId !== replacement) return entries;
+      reads += 1;
+      return reads === 1 ? entries : entries.filter((e) => e.name !== MANIFEST_FILE);
+    });
+
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow("The daily backup 2026-02-02 lost its manifest.json");
+  });
+
+  it("still refuses a run that was never finished, even when a complete run exists in the month", async () => {
+    const store = new MemoryDriveStore();
+    await seedRun(store, "2026-02-02");
+    const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    await store.ensureFolder(daily, "2026-02-03");
+    await expect(promoteMonthly(store, "2026-02-03")).rejects.toThrow(/not complete/);
+  });
+
+  it("keeps a partial monthly copy that is already in the vault like any other: counted, kept, trashed only when it is the 13th", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0));
+    const months = Array.from({ length: 13 }, (_, i) => new Date(Date.UTC(2026, 11 - i, 1)).toISOString().slice(0, 7));
+    for (const [i, month] of months.entries()) {
+      await v.addRun("monthly", month, i === 0 ? { rawManifest: JSON.stringify(makeManifest({ runId: `${month}-01`, status: "partial" })) } : {});
+    }
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toMatchObject({ trashedMonthly: [months[12]], keptUnreadable: [], skipped: null });
+    expect(livePaths(v.store)).toContain(`monthly/${months[0]}/manifest.json`);
+  });
+});
