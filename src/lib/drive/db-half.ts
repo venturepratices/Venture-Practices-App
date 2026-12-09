@@ -76,7 +76,14 @@ export async function readDbIndex(store: DriveStore, runFolder: string, dataKey:
   return intact ? index : null;
 }
 
-/** The database half must be done within this much function time (counted from the tick's startedAt), or the tick stops with DatabaseHalfTooSlowError. */
+/**
+ * The database half must be done within this much function time, or the tick stops with DatabaseHalfTooSlowError.
+ * It counts from the tick's startedAt, which is the FUNCTION start (advance.ts), so it includes everything before the
+ * half: the lease with its LEASE_SETTLE_MS wait (4 s, tick-lease.ts), the Drive probe and the prelude (root listing,
+ * vault key, README). The half itself therefore gets only what is left, about 28 s, not 35 s. Day-one test: time the
+ * first real database half on production data from the function start; it must end before about 35 s (the
+ * DatabaseHalfTooSlowError alert is the signal it did not), with a few seconds to spare.
+ */
 export const DB_HALF_LIMIT_MS = 35_000;
 /** Part uploads at once: enough to hide Drive's per-call delay, few enough not to trip its rate limits. */
 const PART_WORKERS = 4;
