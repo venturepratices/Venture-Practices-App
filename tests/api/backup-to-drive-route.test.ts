@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdvanceResult } from "@/lib/drive/advance";
-import { DatabaseHalfTooSlowError, StaleTablePartError } from "@/lib/drive/backup-run";
+import { DatabaseHalfTooSlowError, DuplicateVaultKeyError, StaleTablePartError } from "@/lib/drive/backup-run";
 import { WrongKeyError } from "@/lib/drive/crypto";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
 
@@ -455,6 +455,31 @@ describe("GET /api/cron/backup-to-drive: with the real backup step underneath", 
     expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).toMatch(/Move or trash today's backup folder in the vault by hand/);
     expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).not.toMatch(/Content manager/);
     expect(JSON.stringify(m.alertAdmins.mock.calls[0][0])).not.toContain("SECRET-STALE-DETAIL");
+  });
+
+  it("answers the fixed 500 for two different vault key files, logs only the error's name, and alerts once with the remedy and no names", async () => {
+    vi.stubEnv("GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON", FAKE_DRIVE_ENV.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON);
+    vi.stubEnv("GOOGLE_DRIVE_BACKUP_FOLDER_ID", FAKE_DRIVE_ENV.GOOGLE_DRIVE_BACKUP_FOLDER_ID);
+    m.createGoogleDriveStore.mockReturnValue(new MemoryDriveStore());
+    const duplicate = new DuplicateVaultKeyError();
+    duplicate.message = "SECRET-DUPLICATE-DETAIL id=1AbCdEf";
+    m.runBackupTick.mockRejectedValue(duplicate);
+
+    const res = await route.GET(request());
+
+    expect(res.status).toBe(500);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ ok: false, error: "Backup failed" });
+    expect(consoleText()).toContain("DuplicateVaultKeyError");
+    expect(m.alertAdmins).toHaveBeenCalledTimes(1);
+    const alert = JSON.stringify(m.alertAdmins.mock.calls[0][0]);
+    expect(alert).toMatch(/more than one different key file/);
+    expect(alert).toMatch(/Do not delete anything until you are sure/);
+    for (const leak of ["SECRET-DUPLICATE-DETAIL", "1AbCdEf"]) {
+      expect(text).not.toContain(leak);
+      expect(consoleText()).not.toContain(leak);
+      expect(alert).not.toContain(leak);
+    }
   });
 
   it("answers the fixed 500 for a database copy that ran out of its time box, logs only the error's name, and alerts once in fixed words", async () => {

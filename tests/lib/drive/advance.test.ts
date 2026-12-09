@@ -3,9 +3,10 @@ import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdvanceDeps, AdvanceResult } from "@/lib/drive/advance";
-import { DatabaseHalfTooSlowError, EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, type TickResult } from "@/lib/drive/backup-run";
-import { WrongKeyError } from "@/lib/drive/crypto";
-import { DriveAccessError } from "@/lib/drive/errors";
+import { DatabaseHalfTooSlowError, DuplicateVaultKeyError, EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, type TickResult } from "@/lib/drive/backup-run";
+import { TamperedError, VaultKeyFileError, WrongKeyError } from "@/lib/drive/crypto";
+import { DriveAccessError, DriveIntegrityError } from "@/lib/drive/errors";
+import { ManifestError } from "@/lib/drive/format";
 import { dateKey } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
 import { LEASE_SETTLE_MS, LOCK_FILE } from "@/lib/drive/tick-lease";
@@ -1277,6 +1278,9 @@ describe("advanceBackup: failures", () => {
       [new EncryptionKeyMissingError(), /not set/i],
       [new VaultKeyMissingError(), /vault-key\.json/i],
       [new StaleTablePartError(), /could not be checked or replaced/i],
+      [new DuplicateVaultKeyError(), /more than one different key file/i],
+      [new VaultKeyFileError("VKF-DETAIL-1", [{ path: "p", message: "m" }]), /is damaged/i],
+      [new DriveIntegrityError("INTEGRITY-DETAIL-1"), /stored a file differently/i],
     ];
     for (const [error, expected] of cases) {
       const { deps, alerts } = rig();
@@ -1285,6 +1289,110 @@ describe("advanceBackup: failures", () => {
       expect(alerts).toHaveLength(1);
       expect(alerts[0].lines.join(" ")).toMatch(expected);
       expect(JSON.stringify(alerts)).not.toContain(error.message);
+    }
+  });
+
+  /** Errors with a marker, a pathname and an id in their own message: none of it may reach an alert. */
+  function leaky<T extends Error>(error: T): T {
+    error.message = `${error.message} SECRET-ERROR-TEXT tables/tasks.part-0001.json.gz id=1AbCdEfGh`;
+    return error;
+  }
+  const LEAKS = ["SECRET-ERROR-TEXT", "tasks.part", "1AbCdEfGh", "tables/"];
+
+  it("tells an operator what to do about two different vault key files, in fixed short words and no names", async () => {
+    const { deps, alerts } = rig();
+    const error = leaky(new DuplicateVaultKeyError());
+    m.runBackupTick.mockRejectedValue(error);
+    await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].title).toBe("The Google Drive backup failed");
+    const text = alerts[0].lines.join(" ");
+    expect(text).toMatch(/more than one different key file/i);
+    expect(text).toMatch(/Nothing was backed up|nothing was backed up/);
+    expect(text).toMatch(/extra files named vault-key\.json/);
+    expect(text).toMatch(/Keep the one you made first/);
+    expect(text).toMatch(/Do not delete anything until you are sure/);
+    expect(text).toMatch(/tech helper/i);
+    expect(text).not.toMatch(/unexpected problem/i);
+    for (const leak of LEAKS) expect(JSON.stringify(alerts)).not.toContain(leak);
+  });
+
+  it("tells an operator what to do about a damaged vault key file, without making a new key", async () => {
+    const { deps, alerts } = rig();
+    const error = leaky(new VaultKeyFileError("vault-key.json is not valid JSON", [{ path: "encryption.wrapTag", message: "SECRET-ISSUE" }]));
+    m.runBackupTick.mockRejectedValue(error);
+    await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+    expect(alerts).toHaveLength(1);
+    const text = alerts[0].lines.join(" ");
+    expect(text).toMatch(/vault key file \(vault-key\.json\) is damaged/i);
+    expect(text).toMatch(/Do not make a new key/);
+    expect(text).toMatch(/runbook/i);
+    expect(text).not.toMatch(/unexpected problem/i);
+    for (const leak of [...LEAKS, "SECRET-ISSUE", "wrapTag"]) expect(JSON.stringify(alerts)).not.toContain(leak);
+  });
+
+  it("says Drive stored a file differently, or two backups wrote at once, and that the next run tries again", async () => {
+    const { deps, alerts } = rig();
+    const error = leaky(new DriveIntegrityError('Google Drive stored "tasks.part-0001.json.gz" incorrectly'));
+    m.runBackupTick.mockRejectedValue(error);
+    await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+    expect(alerts).toHaveLength(1);
+    const text = alerts[0].lines.join(" ");
+    expect(text).toMatch(/stored a file differently from what was sent/i);
+    expect(text).toMatch(/next run tries again/i);
+    expect(text).not.toMatch(/unexpected problem/i);
+    for (const leak of LEAKS) expect(JSON.stringify(alerts)).not.toContain(leak);
+  });
+
+  it("says Drive did not answer, and that this is usually temporary, for the store's own HTTP failure (matched by name: the class is private to the store)", async () => {
+    const { deps, alerts } = rig();
+    const error = leaky(new Error("Google Drive answered HTTP 503 (backendError)"));
+    error.name = "DriveHttpError";
+    m.runBackupTick.mockRejectedValue(error);
+    await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+    expect(alerts).toHaveLength(1);
+    const text = alerts[0].lines.join(" ");
+    expect(text).toMatch(/did not answer, or answered with an error/i);
+    expect(text).toMatch(/usually temporary/i);
+    expect(text).not.toMatch(/unexpected problem/i);
+    for (const leak of [...LEAKS, "503", "backendError"]) expect(JSON.stringify(alerts)).not.toContain(leak);
+  });
+
+  it("keeps the generic line, with no text from the error, for the classes that can only be bugs on this path", async () => {
+    // TamperedError and ManifestError are caught inside the backup; BlobListError never leaves the Blob source (the module is mocked here, so the real class is loaded).
+    const { BlobListError } = await vi.importActual<typeof import("@/lib/drive/blob-source")>("@/lib/drive/blob-source");
+    for (const error of [leaky(new TamperedError("x")), leaky(new ManifestError("x", [])), leaky(new BlobListError([], ["assets"], new Error("x")))]) {
+      const { deps, alerts } = rig();
+      m.runBackupTick.mockRejectedValue(error);
+      await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].lines.join(" ")).toMatch(/unexpected problem/i);
+      for (const leak of LEAKS) expect(JSON.stringify(alerts)).not.toContain(leak);
+    }
+  });
+
+  it("gives every alert line of every error class here as a fixed text: nothing from a changed message ever shows up", async () => {
+    const classes: (() => Error)[] = [
+      () => new DuplicateVaultKeyError(),
+      () => new VaultKeyFileError("x", []),
+      () => new DriveIntegrityError("x"),
+      () => new StaleTablePartError(),
+      () => new DatabaseHalfTooSlowError(),
+      () => new VaultKeyMissingError(),
+      () => new EncryptionKeyMissingError(),
+      () => new WrongKeyError("x"),
+    ];
+    for (const make of classes) {
+      const texts = new Set<string>();
+      for (const message of ["", "SECRET-ONE tables/a.json.gz", "SECRET-TWO id=ZzYyXx"]) {
+        const { deps, alerts } = rig();
+        const error = make();
+        error.message = message;
+        m.runBackupTick.mockRejectedValue(error);
+        await expect(advanceBackup({ chain: 0, verify: false }, deps)).rejects.toBe(error);
+        texts.add(JSON.stringify(alerts));
+      }
+      expect(texts.size, make().name).toBe(1);
     }
   });
 

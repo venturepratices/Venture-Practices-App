@@ -17,11 +17,11 @@ import {
   type Run,
 } from "./advance-steps";
 import { alertAdmins } from "./alerts";
-import { DatabaseHalfTooSlowError, EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, runBackupTick, type TickResult } from "./backup-run";
+import { DatabaseHalfTooSlowError, DuplicateVaultKeyError, EncryptionKeyMissingError, StaleTablePartError, VaultKeyMissingError, runBackupTick, type TickResult } from "./backup-run";
 import { createBlobSource } from "./blob-source";
 import { DriveConfigError, getDriveConfig } from "./config";
-import { CryptoConfigError, WrongKeyError, parseMasterKey } from "./crypto";
-import { DriveAccessError } from "./errors";
+import { CryptoConfigError, VaultKeyFileError, WrongKeyError, parseMasterKey } from "./crypto";
+import { DriveAccessError, DriveIntegrityError } from "./errors";
 import { dateKey, isRunId } from "./format";
 import { createGoogleDriveStore } from "./google-store";
 import { takeLease } from "./tick-lease";
@@ -271,7 +271,15 @@ function safeAlert(send: AlertFn): AlertFn {
   };
 }
 
-/** Fixed, plain-English lines for an alert. Never the error's own message: it can quote a key or a file name. */
+/** Google Drive did not answer, or answered with an error. The store's own class (private to google-store.ts) is matched by its name. */
+const isDriveHttpError = (error: unknown): boolean => error instanceof Error && error.name === "DriveHttpError";
+
+/**
+ * Fixed, plain-English lines for an alert. Never the error's own message: it can quote a key or a file name.
+ * Every error an operator can act on has its own lines. Not mapped on purpose, because they cannot leave the backup
+ * (they are caught where they happen) and would only be bugs: TamperedError, ManifestError, BlobListError; they get the
+ * generic line, and the function logs have the rest.
+ */
 function failureLines(error: unknown): string[] {
   if (error instanceof DriveAccessError) return ["Google Drive refused the backup.", error.hint];
   if (error instanceof WrongKeyError) {
@@ -291,6 +299,31 @@ function failureLines(error: unknown): string[] {
     return [
       "An older file in today's backup could not be checked or replaced, so the backup stopped.",
       "Move or trash today's backup folder in the vault by hand, then press Back up now (or wait for the next run).",
+    ];
+  }
+  if (error instanceof DuplicateVaultKeyError) {
+    // Only two DIFFERENT key files reach here (byte-identical copies are tolerated by the backup).
+    return [
+      "The vault holds more than one different key file, so it is not clear which key locks it. Nothing was backed up.",
+      "Open the vault folder in Google Drive and look for extra files named vault-key.json. Keep the one you made first. Do not delete anything until you are sure: ask your tech helper before removing the other.",
+    ];
+  }
+  if (error instanceof VaultKeyFileError) {
+    return [
+      "The vault key file (vault-key.json) is damaged or is not a valid key file, so nothing was backed up.",
+      "Do not make a new key. Put back a good copy of vault-key.json from another copy of the vault, or ask your tech helper to rebuild it from any manifest.json in the vault. The backup runbook says how.",
+    ];
+  }
+  if (error instanceof DriveIntegrityError) {
+    return [
+      "Google Drive stored a file differently from what was sent, or two backups wrote at the same moment, so this run stopped. Nothing was marked finished.",
+      "The next run tries again. If it keeps happening, tell your tech helper.",
+    ];
+  }
+  if (isDriveHttpError(error)) {
+    return [
+      "Google Drive did not answer, or answered with an error, so the backup stopped.",
+      "This is usually temporary and the next run tries again. If it keeps happening, check that the backup folder is still shared with the service account.",
     ];
   }
   if (error instanceof DatabaseHalfTooSlowError) {
