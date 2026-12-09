@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 //
 // Nothing real runs past the gate: the database and every outside service a
 // route touches first are replaced by stubs that record that the gate let the
-// request through and then stop it. Slack, Google, HighLevel and Blob are
-// never called.
+// request through and then stop it. Slack, Google (Calendar and Drive), HighLevel
+// and Blob are never called.
 
 const h = vi.hoisted(() => {
   const state = { reached: false };
@@ -50,6 +50,10 @@ vi.mock("@/lib/highlevel", () => ({
   syncCallsForAllConnectedClients: h.stub(),
 }));
 vi.mock("@vercel/blob", () => ({ list: h.stub() }));
+// The Google Drive backup cron: its backup step (advanceBackup) is the first thing past the gate. Without
+// Drive settings the real step answers "not configured" before touching any stub, which would look like a
+// refusal here. The follow-up link (scheduleNextLink) only runs after advanceBackup returns, so it never runs.
+vi.mock("@/lib/drive/advance", () => ({ advanceBackup: h.stub() }));
 vi.mock("@/lib/task-status", () => ({ getCompleteStatusId: h.stub() }));
 vi.mock("@/lib/priority-level", () => ({ getPriorityLevelOptions: h.stub() }));
 vi.mock("@/lib/activity-log", () => ({ logActivity: h.stub() }));
