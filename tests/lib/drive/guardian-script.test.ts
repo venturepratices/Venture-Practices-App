@@ -1040,7 +1040,16 @@ type Scenario = {
   /** What the TypeScript pass must say, so a scenario cannot quietly stop reaching the branch it is named for. */
   expectTs: Partial<RetentionResult>;
   canTrash?: boolean;
+  /** Run folders (like "daily/2026-11-29") whose manifest.json Drive will not hand over: the download answers 403, as for a Google-native file. */
+  forbidManifests?: string[];
 };
+
+/** The id of the manifest.json inside the run folder at `path` (like "daily/2026-11-29"). */
+async function manifestIdAt(store: MemoryDriveStore, path: string): Promise<string> {
+  let folderId = store.rootId;
+  for (const name of path.split("/")) folderId = (await store.list(folderId)).find((e) => e.isFolder && e.name === name)!.id;
+  return (await store.list(folderId)).find((e) => !e.isFolder && e.name === MANIFEST_FILE)!.id;
+}
 
 const MANIFEST_V2 = JSON.stringify({ ...makeManifest(), formatVersion: 2 });
 const unreadableManifests: [string, string][] = [
@@ -1466,6 +1475,53 @@ const scenarios: Scenario[] = [
     expectTs: { trashedDaily: [], skipped: null, keptUnreadable: [dayId(31)] },
   },
   {
+    name: "a manifest.json Drive will not hand over (403), newest run: it does not count, the 31st readable run goes",
+    forbidManifests: [`daily/${dayId(0)}`],
+    build: async (v) => void (await seed(v, 32)),
+    expectTs: { trashedDaily: [dayId(31)], skipped: null, keptUnreadable: [] },
+  },
+  {
+    name: "a manifest.json Drive will not hand over, old run: kept, reported, and its pool files stay",
+    forbidManifests: [`daily/${dayId(6)}`],
+    build: async (v) => {
+      await v.addRun("daily", dayId(0), { refs: [] });
+      await v.addRun("daily", dayId(6), { refs: ["main/only-here.png__aaaa0000"] });
+      await v.addPool("main", "only-here.png__aaaa0000", 30);
+      await v.addPool("main", "unused.png__bbbb1111", 30);
+    },
+    expectTs: { trashedDaily: [], skipped: null, keptUnreadable: [dayId(6)], trashedPool: 1 },
+  },
+  {
+    name: "a manifest.json Drive will not hand over, monthly copy: kept and reported however old",
+    forbidManifests: ["monthly/2020-01"],
+    build: async (v) => {
+      await v.addRun("daily", dayId(0));
+      for (let i = 0; i < 12; i += 1) await v.addRun("monthly", monthId(i + 1));
+      await v.addRun("monthly", "2020-01");
+    },
+    expectTs: { trashedMonthly: [], skipped: null, keptUnreadable: ["2020-01"] },
+  },
+  {
+    name: "a manifest.json Drive will not hand over, future folder: reported as future, never a failure",
+    forbidManifests: ["daily/2099-01-01"],
+    build: async (v) => {
+      await v.addRun("daily", dayId(0), { refs: [] });
+      await v.addRun("daily", "2099-01-01");
+      await v.addPool("main", "unused.png__aaaa0000", 30);
+    },
+    expectTs: { trashedPool: 1, skipped: null, keptUnreadable: [], futureRuns: ["2099-01-01"] },
+  },
+  {
+    name: "a manifest.json Drive will not hand over, young run: the pool is left alone",
+    forbidManifests: [`daily/${dayId(2)}`],
+    build: async (v) => {
+      await v.addRun("daily", dayId(0));
+      await v.addRun("daily", dayId(2));
+      await v.addPool("main", "unused.png__aaaa0000", 30);
+    },
+    expectTs: { trashedPool: 0, skipped: null, trashedDaily: [], keptUnreadable: [] },
+  },
+  {
     name: "a Drive role that cannot trash: nothing is touched, and it says why",
     canTrash: false,
     build: async (v) => {
@@ -1501,6 +1557,18 @@ describe("the whole retention pass: the script does what applyRetention does on 
     drive.canTrashChildren = scenario.canTrash ?? true;
     drive.pageLimit = pageLimit;
     await exportStore(v.store, drive);
+
+    // The same files refuse to be read in both worlds (the ids are the same in the fake Drive).
+    const refused = new Set<string>();
+    for (const path of scenario.forbidManifests ?? []) refused.add(await manifestIdAt(v.store, path));
+    if (refused.size > 0) {
+      const realDownload = v.store.download.bind(v.store);
+      vi.spyOn(v.store, "download").mockImplementation(async (id) => {
+        if (refused.has(id)) throw Object.assign(new Error("Forbidden"), { code: 403 });
+        return realDownload(id);
+      });
+      for (const id of refused) drive.forbiddenFetch.add(id);
+    }
 
     const trash = vi.spyOn(v.store, "trash");
     const ts = await applyRetention(v.store, NOW);
