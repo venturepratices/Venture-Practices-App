@@ -810,14 +810,13 @@ describe("restore command: confirming that an existing target may be erased", ()
     it("shows the host and the database before asking, then goes ahead when the host is typed", async () => {
       let shown: string[] = [];
       let question = "";
-      let h!: ReturnType<typeof harness>;
       const ask = vi.fn(async (q: string) => {
         shown = [...h.out];
         question = q;
         return "  LOCALHOST \n";
       });
       const f = await buildRun();
-      h = harness(f, stubDb({ before: { teamMember: 9 }, after: MATCHING_COUNTS }), { ask });
+      const h = harness(f, stubDb({ before: { teamMember: 9 }, after: MATCHING_COUNTS }), { ask });
 
       expect(await h.run(["--dry-run", "--allow-wipe"], ENV)).toBe(0);
       expect(ask).toHaveBeenCalledTimes(1);
