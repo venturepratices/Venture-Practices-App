@@ -175,7 +175,8 @@ export type RetentionResult = {
  * "Not complete" is not the same as "unfinished". listRuns calls a run not
  * complete when manifest.json is absent AND when it is present but fails to
  * parse (a newer app version wrote it, the validator was tightened, one file is
- * damaged). Only the first is unfinished work. THE RULE (the guardian script
+ * damaged) AND when it names another run (copied in from elsewhere, see
+ * manifestBelongsToRun). Only the first is unfinished work. THE RULE (the guardian script
  * mirrors it): an unfinished daily run is trashed only when its folder has NO
  * manifest.json file at all; a present-but-unreadable one is kept and reported
  * in `keptUnreadable`, and its pool files stay protected. The check runs
