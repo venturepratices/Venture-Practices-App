@@ -740,3 +740,58 @@ describe("probeMirror", () => {
     expect([...probed.complete]).toEqual([`daily:${dayId(1)}`]);
   });
 });
+
+describe("loadBackupDashboard with a manifest.json Drive will not hand over", () => {
+  /** Makes `download` of the manifest.json of the daily run `runId` fail with `error`. */
+  async function forbid(store: MemoryDriveStore, runId: string, error: Error) {
+    const daily = (await store.list(store.rootId)).find((e) => e.name === "daily")!;
+    const folder = (await store.list(daily.id)).find((e) => e.name === runId)!;
+    const manifestId = (await store.list(folder.id)).find((e) => e.name === "manifest.json")!.id;
+    const real = store.download.bind(store);
+    vi.spyOn(store, "download").mockImplementation(async (id) => {
+      if (id === manifestId) throw error;
+      return real(id);
+    });
+  }
+  const forbidden = () => Object.assign(new Error("Forbidden"), { code: 403 });
+
+  it("shows the run as unreadable, lists it among the unreadable ones, and still loads", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    await addDailies(store, 5, { encrypt: false });
+    await forbid(store, dayId(3), forbidden());
+
+    const data = await loadData(store);
+
+    expect(data.rows.map((r) => [r.runId, r.status === "unreadable"])).toEqual([
+      [dayId(0), false],
+      [dayId(1), false],
+      [dayId(2), false],
+      [dayId(3), true],
+      [dayId(4), false],
+    ]);
+    expect(data.keptUnreadable).toEqual([dayId(3)]);
+    expect(data.copiesKept.daily).toBe(4);
+  });
+
+  it("takes the run before as the newest backup when the newest one cannot be read", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    await addDailies(store, 4, { encrypt: false });
+    await forbid(store, dayId(0), forbidden());
+
+    const data = await loadData(store);
+
+    expect(data.health.lastCompleteRunId).toBe(dayId(1));
+    expect(data.rows[0]).toMatchObject({ runId: dayId(0), status: "unreadable" });
+  });
+
+  it("answers with the fixed Drive sentence, not an exception, when a read runs out of time", async () => {
+    const store = new MemoryDriveStore({ canTrash: false });
+    await addDailies(store, 3, { encrypt: false });
+    await forbid(store, dayId(1), Object.assign(new Error("Google Drive did not start answering in time."), { code: "TimeoutError" }));
+
+    const result = await loadBackupDashboard(NOW, { env: BASE_ENV, primary: store, mirror: null });
+
+    expect(result).toEqual({ configured: true, loadError: expect.any(String) });
+    expect(JSON.stringify(result)).not.toContain("did not start answering");
+  });
+});

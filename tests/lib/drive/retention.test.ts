@@ -1228,3 +1228,132 @@ describe("promoteMonthly: two folders of the same day", () => {
     await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow(/not complete/);
   });
 });
+
+describe("applyRetention: a manifest.json Drive will not hand over (a Google-native file answers 403)", () => {
+  const forbidden = () => Object.assign(new Error("Forbidden"), { code: 403 });
+
+  /** Makes `download` of the manifest.json of each run folder fail with `error`, the way Drive does for a Google-native file. */
+  async function forbidManifests(store: MemoryDriveStore, folders: string[], error: Error = forbidden()) {
+    const ids = new Set<string>();
+    for (const folder of folders) ids.add((await store.list(folder)).find((e) => !e.isFolder && e.name === MANIFEST_FILE)!.id);
+    const real = store.download.bind(store);
+    vi.spyOn(store, "download").mockImplementation(async (id) => {
+      if (ids.has(id)) throw error;
+      return real(id);
+    });
+  }
+
+  it("keeps and reports an old run whose manifest cannot be read, and protects the pool files it lists", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0), { refs: [] });
+    const old = await v.addRun("daily", dayId(6), { refs: ["main/only-here.png__aaaa0000"] });
+    await v.addPool("main", "only-here.png__aaaa0000", 30);
+    await v.addPool("main", "unused.png__bbbb1111", 30);
+    await forbidManifests(v.store, [old]);
+    const trash = vi.spyOn(v.store, "trash");
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toEqual({ trashedDaily: [], trashedMonthly: [], trashedPool: 1, skipped: null, keptUnreadable: [dayId(6)], futureRuns: [] });
+    expect(trash).toHaveBeenCalledTimes(1);
+    expect(livePaths(v.store)).toContain("blobs/main/only-here.png__aaaa0000");
+    expect(livePaths(v.store)).not.toContain("blobs/main/unused.png__bbbb1111");
+    expect(livePaths(v.store)).toContain(`daily/${dayId(6)}/manifest.json`);
+  });
+
+  it("does not use up the guard: 3 doomed runs, one of them unreadable, trash 2", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0));
+    await v.addRun("daily", dayId(4), { complete: false });
+    await v.addRun("daily", dayId(5), { complete: false });
+    const unreadable = await v.addRun("daily", dayId(6));
+    await forbidManifests(v.store, [unreadable]);
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toMatchObject({ trashedDaily: [dayId(4), dayId(5)], skipped: null, keptUnreadable: [dayId(6)] });
+  });
+
+  it("does not count the unreadable newest run as a backup: the 31st readable one is the one past the keep count", async () => {
+    const v = makeVault();
+    const folders: string[] = [];
+    for (let i = 0; i < 32; i += 1) folders.push(await v.addRun("daily", dayId(i)));
+    await forbidManifests(v.store, [folders[0]]);
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result.trashedDaily).toEqual([dayId(31)]);
+    expect(result.keptUnreadable).toEqual([]);
+    expect(livePaths(v.store)).toContain(`daily/${dayId(0)}/manifest.json`);
+  });
+
+  it("keeps a monthly copy whose manifest cannot be read, however old, and reports it", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0));
+    for (let i = 0; i < 12; i += 1) await v.addRun("monthly", new Date(Date.UTC(2026, 10 - i, 1)).toISOString().slice(0, 7));
+    const unreadable = await v.addRun("monthly", "2020-01");
+    await forbidManifests(v.store, [unreadable]);
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toMatchObject({ trashedMonthly: [], skipped: null, keptUnreadable: ["2020-01"] });
+  });
+
+  it("lets a planted future-dated folder with such a manifest sit there: reported, not read, never a failure", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0), { refs: [] });
+    const planted = await v.addRun("daily", "2099-01-01");
+    await v.addPool("main", "unused.png__aaaa0000", 30);
+    await forbidManifests(v.store, [planted]);
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toMatchObject({ trashedPool: 1, skipped: null, keptUnreadable: [], futureRuns: ["2099-01-01"] });
+  });
+
+  it("holds the pool sweep back while a young run is unreadable, like any young run that is not finished", async () => {
+    const v = makeVault();
+    await v.addRun("daily", dayId(0));
+    const young = await v.addRun("daily", dayId(2));
+    await v.addPool("main", "unused.png__aaaa0000", 30);
+    await forbidManifests(v.store, [young]);
+
+    const result = await applyRetention(v.store, NOW);
+
+    expect(result).toMatchObject({ trashedPool: 0, skipped: null, trashedDaily: [] });
+  });
+
+  it("fails closed, trashing nothing, when a manifest read runs out of time", async () => {
+    const v = makeVault();
+    for (let i = 0; i < 33; i += 1) await v.addRun("daily", dayId(i));
+    await v.addRun("daily", dayId(40), { complete: false });
+    const slow = (await v.store.list((await v.store.list(v.store.rootId)).find((e) => e.name === "daily")!.id)).find((e) => e.name === dayId(5))!.id;
+    const timeout = Object.assign(new Error("Google Drive did not start answering in time."), { code: "TimeoutError" });
+    await forbidManifests(v.store, [slow], timeout);
+    const trash = vi.spyOn(v.store, "trash");
+
+    await expect(applyRetention(v.store, NOW)).rejects.toBe(timeout);
+
+    expect(trash).not.toHaveBeenCalled();
+  });
+
+  it("promoteMonthly: a daily source whose manifest cannot be read is not complete, and a monthly whose manifest cannot be read is rebuilt", async () => {
+    const store = new MemoryDriveStore();
+    const daily = await store.ensureFolder(store.rootId, DAILY_FOLDER);
+    const source = await store.ensureFolder(daily, "2026-02-01");
+    await store.upload(source, "db-index.json", Buffer.from("{}"));
+    await store.upload(source, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
+    await forbidManifests(store, [source]);
+    await expect(promoteMonthly(store, "2026-02-01")).rejects.toThrow(/not complete/);
+
+    const other = new MemoryDriveStore();
+    const otherDaily = await other.ensureFolder(other.rootId, DAILY_FOLDER);
+    const otherSource = await other.ensureFolder(otherDaily, "2026-02-01");
+    await other.upload(otherSource, "db-index.json", Buffer.from("{}"));
+    await other.upload(otherSource, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
+    const monthly = await other.ensureFolder(await other.ensureFolder(other.rootId, MONTHLY_FOLDER), "2026-02");
+    await other.upload(monthly, MANIFEST_FILE, Buffer.from(JSON.stringify(makeManifest({ runId: "2026-02-01" }))));
+    await forbidManifests(other, [monthly]);
+    expect(await promoteMonthly(other, "2026-02-01")).toBe(true);
+  });
+});

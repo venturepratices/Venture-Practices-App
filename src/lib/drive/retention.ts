@@ -3,14 +3,13 @@ import {
   DAILY_FOLDER,
   MANIFEST_FILE,
   MONTHLY_FOLDER,
-  ManifestError,
   POOL_REFS_FILE,
   isMonthId,
   isRunId,
   monthKey,
   runIdToDate,
 } from "./format";
-import { isFutureRunId, listRuns, manifestBelongsToRun, readManifest } from "./runs";
+import { isFutureRunId, listRuns, manifestBelongsToRun, readManifestOrNull } from "./runs";
 import type { DriveStore } from "./types";
 
 /**
@@ -312,15 +311,13 @@ async function copyContents(store: DriveStore, sourceId: string, targetId: strin
   }
 }
 
-/** True when the folder holds a valid manifest.json that names this very run (a foreign manifest does not count). */
+/**
+ * True when the folder holds a valid manifest.json that names this very run. A foreign manifest does not count, and
+ * neither does one Drive will not hand over (see readManifestOrNull). A failed listing and a time-out still throw.
+ */
 async function hasValidManifest(store: DriveStore, folderId: string, kind: "daily" | "monthly", name: string): Promise<boolean> {
-  try {
-    const manifest = await readManifest(store, folderId);
-    return manifest !== null && manifestBelongsToRun(kind, name, manifest.runId);
-  } catch (error) {
-    if (error instanceof ManifestError) return false;
-    throw error;
-  }
+  const manifest = await readManifestOrNull(store, folderId);
+  return manifest !== null && manifestBelongsToRun(kind, name, manifest.runId);
 }
 
 /**

@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ManifestError } from "@/lib/drive/format";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
-import { isFutureRunId, listRuns, manifestBelongsToRun, readManifest } from "@/lib/drive/runs";
+import { isFutureRunId, listRuns, manifestBelongsToRun, readManifest, readManifestOrNull } from "@/lib/drive/runs";
 import type { Manifest } from "@/lib/drive/types";
 
 import { makeManifest } from "./fixtures";
@@ -355,5 +355,130 @@ describe("manifestBelongsToRun", () => {
     expect(manifestBelongsToRun("monthly", "2026-12", "2026-11-30")).toBe(false);
     expect(manifestBelongsToRun("monthly", "2026-12", "2027-12-01")).toBe(false);
     expect(manifestBelongsToRun("monthly", "2026-12", "2026-12")).toBe(false);
+  });
+});
+
+describe("a manifest.json that Drive will not hand over (a Google-native file answers 403 on alt=media)", () => {
+  /** Makes `download` of the manifest.json inside each of `folders` fail with `error`; every other download works. */
+  async function forbidManifests(store: MemoryDriveStore, folders: string[], error: Error = forbidden()) {
+    const ids = new Set<string>();
+    for (const folder of folders) ids.add((await store.list(folder)).find((e) => !e.isFolder && e.name === "manifest.json")!.id);
+    const real = store.download.bind(store);
+    vi.spyOn(store, "download").mockImplementation(async (id) => {
+      if (ids.has(id)) throw error;
+      return real(id);
+    });
+  }
+  const forbidden = () => Object.assign(new Error("Forbidden"), { code: 403 });
+
+  it("lists the run as unreadable (not complete, no manifest) and goes on with the others, without throwing", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    const bad = await addRun(store, "daily", "2026-12-02", makeManifest({ runId: "2026-12-02" }));
+    await addRun(store, "daily", "2026-12-01", makeManifest({ runId: "2026-12-01" }));
+    await addRun(store, "monthly", "2026-11", makeManifest({ runId: "2026-11-01" }));
+    await forbidManifests(store, [bad]);
+
+    const runs = await listRuns(store, NOW);
+
+    expect(runs.map((r) => [r.kind, r.runId, r.complete])).toEqual([
+      ["daily", "2026-12-03", true],
+      ["daily", "2026-12-02", false],
+      ["daily", "2026-12-01", true],
+      ["monthly", "2026-11", true],
+    ]);
+    expect(runs[1]).toMatchObject({ folderId: bad, manifest: null });
+  });
+
+  it("does the same for a monthly copy and for a folder dated in the future", async () => {
+    const store = new MemoryDriveStore();
+    await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    const month = await addRun(store, "monthly", "2026-11", makeManifest({ runId: "2026-11-01" }));
+    const planted = await addRun(store, "daily", "2099-01-01", makeManifest({ runId: "2099-01-01" }));
+    await forbidManifests(store, [month, planted]);
+
+    const runs = await listRuns(store, NOW);
+
+    expect(runs.map((r) => [r.kind, r.runId, r.complete])).toEqual([
+      ["daily", "2099-01-01", false],
+      ["daily", "2026-12-03", true],
+      ["monthly", "2026-11", false],
+    ]);
+  });
+
+  it.each([
+    ["a plain Error", new Error("Forbidden")],
+    ["an error with a 403 code", Object.assign(new Error("fileNotDownloadable"), { code: 403 })],
+    ["a dropped connection", Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })],
+    ["a server error", Object.assign(new Error("Google Drive answered HTTP 500."), { status: 500 })],
+    ["something that is not an Error at all", "boom"],
+  ])("treats %s while reading the manifest as an unreadable manifest", async (_label, thrown) => {
+    const store = new MemoryDriveStore();
+    const bad = await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    await forbidManifests(store, [bad], thrown as Error);
+
+    const [run] = await listRuns(store, NOW);
+
+    expect(run).toMatchObject({ runId: "2026-12-03", complete: false, manifest: null });
+  });
+
+  it.each([
+    ["a TimeoutError code", Object.assign(new Error("Google Drive did not start answering in time."), { code: "TimeoutError" })],
+    ["an ETIMEDOUT code", Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })],
+    ["an AbortError", Object.assign(new Error("The operation was aborted"), { name: "AbortError" })],
+    ["a TimeoutError name", Object.assign(new Error("The operation timed out"), { name: "TimeoutError" })],
+    ["an error caused by an abort", Object.assign(new Error("request failed"), { cause: { name: "AbortError" } })],
+    ["an error of type aborted", Object.assign(new Error("request failed"), { type: "aborted" })],
+    ["an error caused by something of type aborted", Object.assign(new Error("request failed"), { cause: { type: "aborted" } })],
+  ])("lets %s through: running out of time is not an unreadable manifest", async (_label, thrown) => {
+    const store = new MemoryDriveStore();
+    const slow = await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    await forbidManifests(store, [slow], thrown);
+
+    await expect(listRuns(store, NOW)).rejects.toBe(thrown);
+  });
+
+  it("still lets a failing listing of a run folder through (the vault cannot be trusted then)", async () => {
+    const store = new MemoryDriveStore();
+    const folder = await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    const outage = new Error("Drive is down");
+    const real = store.list.bind(store);
+    vi.spyOn(store, "list").mockImplementation(async (id) => {
+      if (id === folder) throw outage;
+      return real(id);
+    });
+
+    await expect(listRuns(store, NOW)).rejects.toBe(outage);
+  });
+
+  it("readManifestOrNull answers null for none, invalid and unreadable, and throws for a time-out or a failed listing", async () => {
+    const store = new MemoryDriveStore();
+    const good = await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    const none = await addRun(store, "daily", "2026-12-02");
+    const invalid = await addRun(store, "daily", "2026-12-01", "not json");
+    const refused = await addRun(store, "daily", "2026-11-30", makeManifest({ runId: "2026-11-30" }));
+    const slow = await addRun(store, "daily", "2026-11-29", makeManifest({ runId: "2026-11-29" }));
+    const real = store.download.bind(store);
+    const manifestOf = async (folder: string) => (await store.list(folder)).find((e) => e.name === "manifest.json")!.id;
+    const [refusedId, slowId] = [await manifestOf(refused), await manifestOf(slow)];
+    const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+    vi.spyOn(store, "download").mockImplementation(async (id) => {
+      if (id === refusedId) throw forbidden();
+      if (id === slowId) throw timeout;
+      return real(id);
+    });
+
+    expect(await readManifestOrNull(store, good)).toMatchObject({ runId: "2026-12-03" });
+    expect(await readManifestOrNull(store, none)).toBeNull();
+    expect(await readManifestOrNull(store, invalid)).toBeNull();
+    expect(await readManifestOrNull(store, refused)).toBeNull();
+    await expect(readManifestOrNull(store, slow)).rejects.toBe(timeout);
+  });
+
+  it("readManifest itself still lets a download failure through (the function backup-run uses)", async () => {
+    const store = new MemoryDriveStore();
+    const folder = await addRun(store, "daily", "2026-12-03", makeManifest({ runId: "2026-12-03" }));
+    await forbidManifests(store, [folder]);
+    await expect(readManifest(store, folder)).rejects.toThrow("Forbidden");
   });
 });

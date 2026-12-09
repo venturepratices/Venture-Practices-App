@@ -585,3 +585,47 @@ describe("mirrorTick: odd run folders", () => {
     expect(secondary.files().map((f) => f.path)).toContain("daily/2026-12-03/manifest.json/inside.txt");
   });
 });
+
+describe("mirrorTick: a manifest.json the first vault will not hand over", () => {
+  async function refusing(primary: MemoryDriveStore, runId: string, error: Error): Promise<DriveStore> {
+    const daily = (await primary.list(primary.rootId)).find((e) => e.name === "daily")!;
+    const folder = (await primary.list(daily.id)).find((e) => e.name === runId)!;
+    const manifestId = (await primary.list(folder.id)).find((e) => e.name === "manifest.json")!.id;
+    const real = primary.download.bind(primary);
+    return wrap(primary, {
+      download: async (id: string) => {
+        if (id === manifestId) throw error;
+        return real(id);
+      },
+    });
+  }
+
+  it("does not mirror that run and mirrors the next newest complete one, without failing", async () => {
+    const primary = await buildPrimary(["2026-12-02", "2026-12-03"]);
+    const view = await refusing(primary, "2026-12-03", Object.assign(new Error("Forbidden"), { code: 403 }));
+    const secondary = new MemoryDriveStore();
+
+    const result = await mirrorTick({ primary: readOnly(view), secondary, now: () => NOW });
+
+    expect(result).toMatchObject({ runId: "2026-12-02", status: "complete" });
+    expect(secondary.files().some((f) => f.path.startsWith("daily/2026-12-03/"))).toBe(false);
+  });
+
+  it("has nothing to do when the only run has such a manifest", async () => {
+    const primary = await buildPrimary(["2026-12-03"]);
+    const view = await refusing(primary, "2026-12-03", new Error("Forbidden"));
+    const secondary = new MemoryDriveStore();
+    expect(await mirrorTick({ primary: readOnly(view), secondary, now: () => NOW })).toEqual({ runId: null, status: "nothing-to-do", copied: 0, remaining: 0 });
+  });
+
+  it("fails, copying nothing, when the read runs out of time", async () => {
+    const primary = await buildPrimary(["2026-12-03"]);
+    const timeout = Object.assign(new Error("Google Drive did not start answering in time."), { code: "TimeoutError" });
+    const view = await refusing(primary, "2026-12-03", timeout);
+    const secondary = new MemoryDriveStore();
+
+    await expect(mirrorTick({ primary: readOnly(view), secondary, now: () => NOW })).rejects.toBe(timeout);
+
+    expect(await secondary.list(secondary.rootId)).toEqual([]);
+  });
+});

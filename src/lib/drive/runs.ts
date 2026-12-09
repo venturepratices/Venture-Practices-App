@@ -47,8 +47,9 @@ export function manifestBelongsToRun(kind: "daily" | "monthly", folderName: stri
  * it has a valid manifest.json that names this very run (manifestBelongsToRun);
  * one with a missing, unreadable or foreign manifest is listed as incomplete,
  * never hidden. Folders dated in the future are listed like any other (see
- * isFutureRunId): the caller decides what to do with them. Store failures are
- * not caught.
+ * isFutureRunId): the caller decides what to do with them. A manifest that cannot
+ * be read at all counts as unreadable (see readManifestOrNull); a failed listing
+ * and a time-out or abort are not caught.
  */
 export async function listRuns(store: DriveStore, now: Date): Promise<RunSummary[]> {
   const root = await store.list(store.rootId);
@@ -88,14 +89,45 @@ export async function listRuns(store: DriveStore, now: Date): Promise<RunSummary
   return runs.sort(newestFirst);
 }
 
-/** The manifest, or null when there is none or it is invalid. Any other failure still throws. */
-async function readManifestOrNull(store: DriveStore, folderId: string): Promise<Manifest | null> {
+/**
+ * The manifest of the run in `folderId`, or null when there is none OR it cannot be read: the file is not a valid
+ * manifest, or Drive will not hand its bytes over (a Google-native file, which anyone who can add files can plant,
+ * answers 403 to a download). Such a run is "unreadable": listed, not complete, never trashed as unfinished (see
+ * applyRetention). The guardian script treats a manifest it cannot read the same way.
+ *
+ * Two kinds of failure are NOT turned into "unreadable" and still throw, so the caller fails closed: a failed listing
+ * of the folder (the vault cannot be trusted at all then), and a call that ran out of time or was aborted (the
+ * budget is over; it says nothing about the file).
+ */
+export async function readManifestOrNull(store: DriveStore, folderId: string): Promise<Manifest | null> {
+  const entry = (await store.list(folderId)).find((e) => !e.isFolder && e.name === MANIFEST_FILE);
+  if (!entry) return null;
+  let text: string;
   try {
-    return await readManifest(store, folderId);
+    text = (await store.download(entry.id)).toString("utf8");
+  } catch (error) {
+    if (ranOutOfTime(error)) throw error;
+    return null;
+  }
+  try {
+    return parseManifest(text);
   } catch (error) {
     if (error instanceof ManifestError) return null;
     throw error;
   }
+}
+
+/**
+ * Whether a failed Drive call ran out of time or was cancelled. The same shapes the Google store itself treats as a
+ * timeout (google-store.ts isTimeout): the codes "TimeoutError" and "ETIMEDOUT", and an "AbortError" or
+ * "TimeoutError" name, or an aborted request, on the error or on its cause.
+ */
+function ranOutOfTime(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const shape = error as { code?: unknown; name?: unknown; type?: unknown; cause?: { name?: unknown; type?: unknown } | null };
+  if (shape.code === "TimeoutError" || shape.code === "ETIMEDOUT") return true;
+  const named = (name: unknown): boolean => name === "AbortError" || name === "TimeoutError";
+  return named(shape.name) || named(shape.cause?.name) || shape.type === "aborted" || shape.cause?.type === "aborted";
 }
 
 /**
