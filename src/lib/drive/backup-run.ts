@@ -85,7 +85,7 @@ export class VaultKeyMissingError extends Error {
 export class DuplicateVaultKeyError extends Error {
   constructor() {
     super(
-      "The backup vault holds more than one vault-key.json, so it is not clear which key locks it, and nothing was backed up. " +
+      "The backup vault holds more than one vault-key.json and they are not the same, so it is not clear which key locks it, and nothing was backed up. " +
         "Keep the one that matches the encryption block of the newest manifest.json, move the other out of the vault by hand, and run the backup again."
     );
     this.name = "DuplicateVaultKeyError";
@@ -191,14 +191,15 @@ export async function runBackupTick(deps: BackupTickDeps, opts: BackupTickOption
 /** Reads (or, for the first keyed run, makes) the vault key. Writes nothing; a new key is uploaded by the caller. */
 async function resolveVault(store: DriveStore, root: DriveEntry[], masterKey: Buffer | null): Promise<Vault> {
   const files = root.filter((e) => !e.isFolder && e.name === VAULT_KEY_FILE);
-  if (files.length > 1) throw new DuplicateVaultKeyError();
-  const file = files[0];
-  if (!file) {
+  if (files.length === 0) {
     if (await hasLockedPoolFiles(store, root)) throw new VaultKeyMissingError();
     return masterKey ? { ...createVaultKey(masterKey), isNew: true } : null;
   }
+  // Copies with the same bytes (a create whose answer was lost, then made again) are one key; any difference fails closed.
+  const [first, ...others] = await Promise.all(files.map((file) => store.download(file.id)));
+  if (others.some((bytes) => !bytes.equals(first))) throw new DuplicateVaultKeyError();
   if (!masterKey) throw new EncryptionKeyMissingError();
-  const { encryption } = parseVaultKeyFile((await store.download(file.id)).toString("utf8"));
+  const { encryption } = parseVaultKeyFile(first.toString("utf8"));
   return { dataKey: openVaultKey(masterKey, encryption), encryption, isNew: false };
 }
 

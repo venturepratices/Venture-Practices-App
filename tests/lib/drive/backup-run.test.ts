@@ -2512,12 +2512,12 @@ describe("runBackupTick: a locked pool file's sealed sha256", () => {
 });
 
 describe("runBackupTick: a vault key file that is doubled or appears mid-tick (M2)", () => {
-  it("stops, writing nothing, when the root holds more than one vault-key.json", async () => {
+  it("stops, writing nothing, when the root holds two vault-key.json files that differ", async () => {
     const masterKey = randomBytes(32);
     const { store, deps, clock } = setup({ masterKey });
     await runBackupTick(deps);
-    const keyBytes = read(store, "vault-key.json");
-    addDuplicate(store, store.rootId, "vault-key.json", keyBytes);
+    const other = JSON.parse(read(store, "vault-key.json").toString("utf8")) as { formatVersion: number; encryption: EncryptionInfo };
+    addDuplicate(store, store.rootId, "vault-key.json", Buffer.from(JSON.stringify({ ...other, encryption: { ...other.encryption, keyId: "another-key" } })));
     const before = store.files().map((f) => `${f.path}:${f.md5}`);
 
     clock.now = DAY2;
@@ -2526,6 +2526,25 @@ describe("runBackupTick: a vault key file that is doubled or appears mid-tick (M
     expect(error).toBeInstanceOf(DuplicateVaultKeyError);
     expect((error as Error).message).toMatch(/more than one vault-key\.json/);
     expect(store.files().map((f) => `${f.path}:${f.md5}`)).toEqual(before);
+  });
+
+  it("uses a doubled vault-key.json whose copies are byte-identical as the one key, deleting neither", async () => {
+    const masterKey = randomBytes(32);
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "alpha");
+    const { store, deps, clock } = setup({ masterKey, blobs });
+    await runBackupTick(deps);
+    const keyBytes = read(store, "vault-key.json");
+    addDuplicate(store, store.rootId, "vault-key.json", keyBytes);
+
+    clock.now = DAY2;
+    const result = await runBackupTick(deps);
+
+    expect(result.status).toBe("complete");
+    expect(store.files().filter((f) => f.path === "vault-key.json").map((f) => f.bytes.equals(keyBytes))).toEqual([true, true]);
+    expect(manifestOf(store, RUN2).encryption).toEqual(manifestOf(store, RUN1).encryption);
+    expect(blobs.opened.get("sales-files/a.pdf")).toBe(1); // the pool file is reused under the same key
+    expect((await verifyRun(store, RUN2, { masterKey })).problems).toEqual([]);
   });
 
   it("does not write its new key when another vault-key.json appeared just before (another backup's key)", async () => {
