@@ -4,7 +4,7 @@ import { assessHealth, type HealthExtra } from "./health";
 import { mirrorTick, type MirrorResult } from "./mirror";
 import { verifyRun } from "./restore";
 import { applyRetention, promoteMonthly, type RetentionResult } from "./retention";
-import { listRuns } from "./runs";
+import { isFutureRunId, listRuns } from "./runs";
 import type { DriveStore, Manifest, RunSummary } from "./types";
 
 /**
@@ -68,6 +68,8 @@ const VERIFIED_LOOKBACK_RUNS = 8;
 const STALE_CHECK_MAX_MS = 2_500;
 /** The newest complete backup this many days old (whole UTC days) or more is worth an alert before the backup starts. */
 const STALE_CHECK_DAYS = 2;
+/** The health check calls the vault failing for a stale backup from this many days (STALE_AT_DAYS in health.ts, which is not exported: keep the two in step). */
+const HEALTH_FAILING_AFTER_DAYS = 3;
 
 /**
  * The app's own "the backups have stopped" alert. The health check after a finished run can never fire
@@ -75,22 +77,30 @@ const STALE_CHECK_DAYS = 2;
  * fresh start, BEFORE the slice, the vault is looked at once: when the newest complete backup is 2 or more
  * days old (or there is none although the vault has earlier run folders) the admins are told. Reuses the health
  * check's own reasons when it calls the vault failing; otherwise a fixed sentence with a count and a date.
+ * A run folder dated in the future (isFutureRunId) is never the newest backup: someone with write access to the vault
+ * could plant one to make a dead backup look fresh. It is reported here as well, with the health check's own sentence.
  * Never throws and never takes more than STALE_CHECK_MAX_MS: whatever goes wrong is ignored, the backup goes on.
  */
 export async function staleCheck(primary: DriveStore, runId: string, now: () => Date, alert: AlertFn): Promise<void> {
   const work = (async () => {
     try {
-      const runs = await listRuns(primary, now());
+      const at = now();
+      const runs = await listRuns(primary, at);
+      const future = runs.some((r) => isFutureRunId(r.runId, at));
       // Today's own run folder (the lease has just made it) is not history: with nothing else the vault was just set up.
-      if (runs.every((r) => r.runId === runId)) return;
-      const newest = runs.find((r) => r.kind === "daily" && r.complete);
-      if (newest && newest.ageDays < STALE_CHECK_DAYS) return;
-      const health = assessHealth(runs, now());
-      const lines =
-        health.status === "failing" && health.reasons.length > 0
-          ? health.reasons
-          : [`The newest complete backup is ${newest?.ageDays ?? "more than a few"} days old (from ${newest?.runId ?? "an unknown day"}), and today's has not finished yet. The backup is being tried again now.`];
-      await alert({ title: "The Google Drive backup is falling behind", lines });
+      if (!future && runs.every((r) => r.runId === runId)) return;
+      const newest = runs.find((r) => r.kind === "daily" && r.complete && !isFutureRunId(r.runId, at));
+      const stale = !newest || newest.ageDays >= STALE_CHECK_DAYS;
+      if (!future && !stale) return;
+      // The health check gets every run, the planted ones too: it is the one that names them.
+      const health = assessHealth(runs, at);
+      const failing = health.status === "failing" && health.reasons.length > 0;
+      const sentence = `The newest complete backup is ${newest?.ageDays ?? "more than a few"} days old (from ${newest?.runId ?? "an unknown day"}), and today's has not finished yet. The backup is being tried again now.`;
+      const lines = failing ? [...health.reasons] : [sentence];
+      // Between 2 and 3 days the health check does not call a stale backup failing, so a planted folder alone made it fail: say the age too.
+      if (future && failing && newest && newest.ageDays >= STALE_CHECK_DAYS && newest.ageDays < HEALTH_FAILING_AFTER_DAYS) lines.push(sentence);
+      if (!failing && !stale) return;
+      await alert({ title: future ? "The Google Drive backup is failing" : "The Google Drive backup is falling behind", lines });
     } catch {
       // Never fails the backup.
     }
@@ -127,6 +137,10 @@ export async function tidy(run: Run, store: DriveStore, which: "main" | "second"
   try {
     const result = await applyRetention(store, run.now());
     const lines = retentionLines(result, vault);
+    // The health check sees only the main vault's folders, so a planted folder in the second vault is reported here.
+    if (which === "second" && result.futureRuns.length > 0) {
+      lines.push(`A backup folder in the ${vault} is dated in the future. It was left alone and never counted as a backup. Someone may be tampering with the vault; look at it in Drive.`);
+    }
     if (lines.length > 0) await run.alert({ title: "Backup cleanup needs attention", lines });
     return {
       trashedDaily: result.trashedDaily.length,
@@ -178,7 +192,8 @@ export async function readRuns(run: Run): Promise<RunSummary[] | null> {
  * problem sentences of the report are never copied, because they can quote Drive's error text.
  */
 export async function readBack(run: Run, runs: RunSummary[]): Promise<void> {
-  const newest = runs.find((r) => r.kind === "daily" && r.complete && r.manifest !== null);
+  // A run dated in the future is never the newest backup (isFutureRunId): reading it back would vouch for a planted folder.
+  const newest = runs.find((r) => r.kind === "daily" && r.complete && r.manifest !== null && !isFutureRunId(r.runId, run.now()));
   if (!newest?.manifest) return;
   let report: Awaited<ReturnType<typeof verifyRun>>;
   try {
@@ -277,7 +292,7 @@ export async function mirrorStep(run: Run): Promise<{ summary: MirrorSummary | n
 /** The health check and its alert. `deferred` is true when the minute ran out before it. */
 export async function healthStep(run: Run, runs: RunSummary[], secondary: DriveStore | null): Promise<{ health: HealthSummary | null; deferred: boolean }> {
   if (isTimeShort(run)) return { health: null, deferred: true };
-  const extra: HealthExtra = { lastVerifiedAt: await newestVerifiedAt(run.primary, runs) };
+  const extra: HealthExtra = { lastVerifiedAt: await newestVerifiedAt(run.primary, runs, run.now()) };
   if (secondary) extra.mirror = { configured: true, latestCompleteRunId: await newestCompleteRunId(secondary, run.now()) };
 
   const health = assessHealth(runs, run.now(), extra);
@@ -295,8 +310,9 @@ export async function healthStep(run: Run, runs: RunSummary[], secondary: DriveS
  * runs' verified.json files, or null when there is none. The newest run alone would say "never
  * checked" at every 03:30 pass, because that day's check only happens at 09:30.
  */
-async function newestVerifiedAt(store: DriveStore, runs: RunSummary[]): Promise<string | null> {
-  const newest = runs.filter((r) => r.kind === "daily" && r.complete).slice(0, VERIFIED_LOOKBACK_RUNS);
+async function newestVerifiedAt(store: DriveStore, runs: RunSummary[], now: Date): Promise<string | null> {
+  // Never a run dated in the future: its verified.json could say any time, and it would push real runs out of the look-back.
+  const newest = runs.filter((r) => r.kind === "daily" && r.complete && !isFutureRunId(r.runId, now)).slice(0, VERIFIED_LOOKBACK_RUNS);
   const found = await Promise.all(
     newest.map(async (run): Promise<number | null> => {
       try {
@@ -316,7 +332,7 @@ async function newestVerifiedAt(store: DriveStore, runs: RunSummary[]): Promise<
 
 async function newestCompleteRunId(store: DriveStore, now: Date): Promise<string | null> {
   try {
-    return (await listRuns(store, now)).find((r) => r.kind === "daily" && r.complete)?.runId ?? null;
+    return (await listRuns(store, now)).find((r) => r.kind === "daily" && r.complete && !isFutureRunId(r.runId, now))?.runId ?? null;
   } catch {
     return null;
   }

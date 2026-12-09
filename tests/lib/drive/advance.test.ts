@@ -131,7 +131,7 @@ const tickResult = (over: Partial<TickResult> = {}): TickResult => ({
   ...over,
 });
 
-const quietRetention = { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [] };
+const quietRetention = { trashedDaily: [], trashedMonthly: [], trashedPool: 0, skipped: null, keptUnreadable: [], futureRuns: [] as string[] };
 const okHealth = { status: "ok", lastCompleteRunId: RUN, reasons: [] };
 const okReport = { ok: true, keyChecked: true, checked: 9, problems: [] };
 
@@ -649,7 +649,7 @@ describe("advanceBackup: tidy-up alerts", () => {
 
   it("summarises the cleanup with counts and no run ids", async () => {
     const { deps } = rig();
-    m.applyRetention.mockResolvedValue({ trashedDaily: ["2026-10-01"], trashedMonthly: [], trashedPool: 12, skipped: null, keptUnreadable: [] });
+    m.applyRetention.mockResolvedValue({ trashedDaily: ["2026-10-01"], trashedMonthly: [], trashedPool: 12, skipped: null, keptUnreadable: [], futureRuns: [] });
     const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
     expect(result.retention).toEqual({ trashedDaily: 1, trashedMonthly: 0, trashedPool: 12, skipped: null, keptUnreadable: 0 });
   });
@@ -1085,6 +1085,169 @@ describe("advanceBackup: what it tells the tick and the read-back (the wiring)",
     expect(text).toMatch(/needs a look/i);
     expect(text).not.toMatch(/unexpected problem/i);
     for (const leak of ["SECRET-SLOW-DETAIL", "tasks.part", "1AbCdEf", "tables/", error.message]) expect(JSON.stringify(alerts)).not.toContain(leak);
+  });
+});
+
+describe("advanceBackup: a planted future-dated run is never trusted as the newest backup", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const dayId = (n: number) => dateKey(new Date(NOW.getTime() - n * DAY_MS));
+  const FAKE = "2027-01-15"; // a plausible, complete-looking run dated well after today
+  const FUTURE_TEXT = /dated in the future/i;
+  /** A locked manifest, so the health check has nothing to say about locking. */
+  const locked = { alg: "aes-256-gcm" as const, keyId: "abcd1234", wrappedDataKey: "AAAA", wrapNonce: "BBBB", wrapTag: "CCCC" };
+
+  /** The real health check instead of the mock, so the future-dated rule of health.ts is part of what is tested. */
+  async function withRealHealth(): Promise<void> {
+    const actual = await vi.importActual<typeof import("@/lib/drive/health")>("@/lib/drive/health");
+    m.assessHealth.mockImplementation((...args: Parameters<typeof actual.assessHealth>) => {
+      m.calls.push("health");
+      return actual.assessHealth(...args);
+    });
+  }
+
+  function loggedAlertRig(opts: { mirror?: boolean } = {}) {
+    const r = rig(opts);
+    r.deps.alert = async (message) => {
+      m.calls.push(`alert:${message.title}`);
+      r.alerts.push(message);
+    };
+    return r;
+  }
+
+  it("the pre-backup check still alerts that the real newest backup is 2 days old, and also says a folder is dated in the future", async () => {
+    await withRealHealth();
+    const { deps, first, alerts } = loggedAlertRig();
+    await seedRun(first, dayId(2));
+    await seedRun(first, FAKE);
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    const text = alerts[0].lines.join(" ");
+    expect(text).toMatch(FUTURE_TEXT);
+    expect(text).toContain("2 days");
+    expect(text).toContain(dayId(2));
+    expect(m.calls.indexOf("alert:" + alerts[0].title)).toBeLessThan(m.calls.indexOf("tick"));
+  });
+
+  it("says the stale part once, not twice, when the health check's own reasons already cover it (3 or more days old)", async () => {
+    for (const age of [3, 4]) {
+      m.calls.length = 0;
+      await withRealHealth();
+      const { deps, first, alerts } = loggedAlertRig();
+      await seedRun(first, dayId(age), {}, { encryption: locked });
+      await seedRun(first, FAKE);
+      await advanceBackup({ chain: 0, verify: true }, deps);
+      expect(alerts[0].lines).toHaveLength(2);
+      expect(alerts[0].lines[0]).toMatch(FUTURE_TEXT);
+      expect(alerts[0].lines[1]).toContain(dayId(age));
+    }
+  });
+
+  it("the pre-backup check reports a planted folder even when the real newest backup is fresh (a fake newest run must not make the vault look healthy)", async () => {
+    await withRealHealth();
+    const { deps, first, alerts } = loggedAlertRig();
+    await seedRun(first, dayId(1));
+    await seedRun(first, FAKE);
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(alerts[0].title).toBe("The Google Drive backup is failing");
+    expect(alerts[0].lines.join(" ")).toMatch(FUTURE_TEXT);
+    expect(m.calls.indexOf("alert:" + alerts[0].title)).toBeLessThan(m.calls.indexOf("tick"));
+    expect(JSON.stringify(alerts)).not.toContain(FAKE);
+  });
+
+  it("a vault with only today's own folder and a planted one is not 'just set up'", async () => {
+    await withRealHealth();
+    const { deps, first, alerts } = loggedAlertRig();
+    await seedRun(first, FAKE);
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(alerts[0].lines.join(" ")).toMatch(FUTURE_TEXT);
+    expect(m.calls.indexOf("alert:" + alerts[0].title)).toBeLessThan(m.calls.indexOf("tick")); // before the backup, not only after it
+  });
+
+  it("the health check after a finished backup raises the future-dated alert too, and the planted run stays in the list it is given", async () => {
+    await withRealHealth();
+    const { deps, first, alerts } = rig();
+    await seedRun(first, dayId(1));
+    await seedRun(first, FAKE);
+    const result = asResult(await advanceBackup({ chain: 0, verify: false }, deps));
+    expect(result.health?.status).toBe("failing");
+    expect(result.health?.reasons.join(" ")).toMatch(FUTURE_TEXT);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].title).toBe("The Google Drive backup is failing");
+    expect(alerts[0].lines.join(" ")).toMatch(FUTURE_TEXT);
+    expect(JSON.stringify(alerts)).not.toContain(FAKE);
+    const runsGiven = m.assessHealth.mock.calls[0][0] as { runId: string }[];
+    expect(runsGiven.map((r) => r.runId)).toContain(FAKE);
+  });
+
+  it("stays silent about a clean vault, so these alerts mean something", async () => {
+    await withRealHealth();
+    const { deps, first, alerts } = rig();
+    await seedRun(first, dayId(1), {}, { encryption: locked });
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(alerts).toEqual([]);
+  });
+
+  it("reads back the newest REAL run and writes verified.json into the real run's folder, never the planted one's", async () => {
+    const { deps, first } = rig();
+    await seedRun(first, dayId(1));
+    await seedRun(first, FAKE);
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(m.verifyRun).toHaveBeenCalledTimes(1);
+    expect(m.verifyRun.mock.calls[0][1]).toBe(dayId(1));
+    expect(readFile(first, `daily/${dayId(1)}/verified.json`)).not.toBeNull();
+    expect(readFile(first, `daily/${FAKE}/verified.json`)).toBeNull();
+  });
+
+  it("reads nothing back, and writes nothing, when the only complete run is a planted one", async () => {
+    const { deps, first } = rig();
+    await seedRun(first, FAKE);
+    await advanceBackup({ chain: 0, verify: true }, deps);
+    expect(m.verifyRun).not.toHaveBeenCalled();
+    expect(readFile(first, `daily/${FAKE}/verified.json`)).toBeNull();
+  });
+
+  it("tells the health check the second vault's newest REAL complete run, not a planted one", async () => {
+    const { deps, second } = rig({ mirror: true });
+    await seedRun(second!, dayId(1));
+    await seedRun(second!, FAKE);
+    await advanceBackup({ chain: 0, verify: false }, deps);
+    expect(m.assessHealth.mock.calls[0][2]).toMatchObject({ mirror: { configured: true, latestCompleteRunId: dayId(1) } });
+  });
+
+  it("does not take a planted run's verified.json as proof that a check was done", async () => {
+    const { deps, first } = rig();
+    const realCheck = "2026-11-20T09:30:00.000Z";
+    await seedRun(first, dayId(3), { "verified.json": JSON.stringify({ verifiedAt: realCheck }) });
+    await seedRun(first, FAKE, { "verified.json": JSON.stringify({ verifiedAt: NOW.toISOString() }) });
+    await advanceBackup({ chain: 0, verify: false }, deps);
+    expect(m.assessHealth.mock.calls[0][2].lastVerifiedAt).toBe(realCheck);
+  });
+
+  it("alerts about a future-dated folder in the SECOND vault, which the health check never sees, without naming it", async () => {
+    const { deps, alerts } = rig({ mirror: true });
+    m.applyRetention.mockImplementation(async (store: DriveStore) => ({ ...quietRetention, futureRuns: nameOf.get(store) === "second" ? [FAKE, "2027-02"] : [] }));
+    await advanceBackup({ chain: 0, verify: false }, deps);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].title).toBe("Backup cleanup needs attention");
+    expect(alerts[0].lines.join(" ")).toMatch(/second vault/i);
+    expect(alerts[0].lines.join(" ")).toMatch(FUTURE_TEXT);
+    expect(JSON.stringify(alerts)).not.toContain("2027");
+  });
+
+  it("does not repeat the main vault's future-dated folder in a cleanup alert (the health check already says it)", async () => {
+    const { deps, alerts } = rig();
+    m.applyRetention.mockResolvedValue({ ...quietRetention, futureRuns: [FAKE] });
+    await advanceBackup({ chain: 0, verify: false }, deps);
+    expect(alerts).toEqual([]);
+  });
+
+  it("keeps the order of the destructive steps with a planted run in the vault: backup, promote, retention, mirror, health", async () => {
+    await withRealHealth();
+    const { deps, first } = rig({ mirror: true });
+    await seedRun(first, dayId(1));
+    await seedRun(first, FAKE);
+    await advanceBackup({ chain: 0, verify: false }, deps);
+    const steps = ["tick", "promote:first", "retention:first", "mirror", "promote:second", "retention:second", "health"];
+    expect(m.calls.filter((c) => steps.includes(c))).toEqual(steps);
   });
 });
 
