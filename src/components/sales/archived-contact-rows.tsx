@@ -135,7 +135,8 @@ function ArchivedRowView({ row, ownerName, archived }: { row: ContactRow; ownerN
       <td className={cn("hidden max-sm:block max-sm:col-start-1 max-sm:row-start-2 text-[12.5px] [overflow-wrap:anywhere]", MUTED_TEXT)}>
         {[detail, archived].filter(Boolean).join(" · ")}
       </td>
-      <td className="w-px px-3 py-[9px] text-right align-middle max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1 max-sm:p-0">
+      {/* w-px shrinks the table column to the button; as a grid item under 640px it would make the auto track 1px wide. */}
+      <td className="w-px px-3 py-[9px] text-right align-middle max-sm:w-auto max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1 max-sm:p-0">
         <Button
           variant="outline"
           size="sm"

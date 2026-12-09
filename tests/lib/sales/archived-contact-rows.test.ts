@@ -151,6 +151,36 @@ describe("ArchivedTable, People (server render)", () => {
   });
 });
 
+/**
+ * Under 640px the cells are items of the row's grid (`minmax(0,1fr) auto`). A
+ * fixed width on one (`w-px`, there to shrink a table column to its content)
+ * would make the auto track 1px wide and push the Restore button out of the
+ * card, so every such cell must either be hidden there or reset to `w-auto`.
+ */
+function expectNoFixedWidthInGrid(html: string) {
+  const fixed = (html.match(/<td[^>]*>/g) ?? []).filter((cell) => cell.includes("w-px"));
+  expect(fixed.length).toBeGreaterThan(0);
+  for (const cell of fixed) expect(cell).toMatch(/max-sm:w-auto|max-sm:hidden/);
+}
+
+/** The cell that holds the Restore button. */
+const restoreCell = (html: string) => /<td[^>]*>s*<button[^>]*aria-label="Restore /.exec(html)?.[0] ?? "";
+
+describe("ArchivedTable, Restore cell under 640px (server render)", () => {
+  it("resets the fixed column width to auto, so the grid track fits the button instead of 1px", () => {
+    for (const html of [table([BEN, PAT]), table([TEST_ORG], false)]) {
+      const cell = restoreCell(html);
+      expect(cell).toContain("w-px");
+      expect(cell).toContain("max-sm:w-auto");
+    }
+  });
+
+  it("leaves no other cell with a fixed width where it is a grid item", () => {
+    expectNoFixedWidthInGrid(table([BEN, PAT, JANE]));
+    expectNoFixedWidthInGrid(table([TEST_ORG, DEMO_ORG], false));
+  });
+});
+
 describe("ArchivedTable, Organizations (server render)", () => {
   const html = table([TEST_ORG, DEMO_ORG], false);
 
