@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { assertSafeTarget } from "@/lib/drive/restore";
 
-import { type Fixture, buildRun, changeFile, flipByte, rewriteManifest } from "./restore-fixtures";
+import { CURRENT_SNAPSHOT_VERSION } from "@/lib/restore-snapshot";
+
+import { type Fixture, buildRun, changeFile, flipByte, fullTables, rewriteManifest } from "./restore-fixtures";
 
 // The restore command picks its Prisma adapter by host name. These stand in for the real adapters
 // and client so the test can see which one was built, without a database.
@@ -457,6 +459,28 @@ describe("restore command: refusals before anything is touched", () => {
     expect(await h.run(["--blobs"], { ...ENV, RESTORE_BLOB_READ_WRITE_TOKEN: "x" })).toBe(1);
     expect(h.text()).toContain("RESTORE_ASSETS_READ_WRITE_TOKEN");
     expect(h.createClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("restore command: a manifest that empties a table", () => {
+  it("a table entry with no part files is a damaged backup in every mode, never 'all tables match'", async () => {
+    const f = await buildRun({ snapshotVersion: CURRENT_SNAPSHOT_VERSION, tables: fullTables() });
+    await rewriteManifest(f, (manifest) => {
+      manifest.tables.clientCredentials = { rows: 0, parts: [] };
+    });
+
+    const verify = harness(f);
+    expect(await verify.run(["--verify-only"])).toBe(1);
+    expect(verify.text()).toContain("BACKUP DAMAGED");
+    expect(verify.text()).toContain("Table clientCredentials has no part files in the manifest");
+    expect(verify.text()).not.toContain("BACKUP VERIFIED");
+
+    const restore = harness(f, stubDb({ after: MATCHING_COUNTS }));
+    expect(await restore.run(["--dry-run"], ENV)).toBe(1);
+    expect(restore.text()).toContain("has no part files in the manifest");
+    expect(restore.text()).not.toContain("Snapshot v");
+    expect(restore.text()).not.toContain("match the backup");
+    expect(restore.createClient).not.toHaveBeenCalled();
   });
 });
 

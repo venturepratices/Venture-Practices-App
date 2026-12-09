@@ -257,6 +257,11 @@ describe("a manifest must be whole: part names, row totals and the list of table
     const { snapshot } = await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey });
     expect(Object.keys(snapshot.tables)).toHaveLength(SNAPSHOT_TABLE_KEYS.length - OMITTED_TABLES.length);
     expect(snapshot.version).toBe(CURRENT_SNAPSHOT_VERSION);
+    // A genuine empty table is what the writer makes of it: one part that holds no rows. It restores as empty.
+    expect(f.manifest.tables.rocks.rows).toBe(0);
+    expect(f.manifest.tables.rocks.parts).toHaveLength(1);
+    expect(f.manifest.tables.rocks.parts[0].rows).toBe(0);
+    expect(snapshot.tables.rocks).toEqual([]);
   });
 
   it("names a table that was dropped from the manifest, even without the key, and loads nothing", async () => {
@@ -335,6 +340,66 @@ describe("a manifest must be whole: part names, row totals and the list of table
     const report = await verifyRun(f.store, f.runId, { masterKey: null });
     expect(report.ok).toBe(false);
     expect(report.problems).toContain("Table teamMembers: part 2 should be the file teamMembers.part-0002.json.gz, but the manifest names another file for it");
+  });
+
+  describe("a table with no part files, and a table name no file can have", () => {
+    const ESC = String.fromCharCode(27);
+    const NO_PARTS = (table: string) =>
+      `Table ${table} has no part files in the manifest, but every table of a backup has at least one (a table with no rows has one empty part)`;
+
+    it("refuses an entry with no parts at the current version, with a fixed message, with or without the key", async () => {
+      const f = await current();
+      await rewriteManifest(f, (manifest) => {
+        manifest.tables.clientCredentials = { rows: 0, parts: [] };
+      });
+
+      for (const masterKey of [null, f.masterKey]) {
+        const report = await verifyRun(f.store, f.runId, { masterKey });
+        expect(report.ok).toBe(false);
+        expect(report.problems).toEqual([NO_PARTS("clientCredentials")]);
+      }
+      const error = (await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e)) as BackupIntegrityError;
+      expect(error).toBeInstanceOf(BackupIntegrityError);
+      expect(error.problems).toEqual([NO_PARTS("clientCredentials")]);
+    });
+
+    it("refuses it at an older version too: the writer always wrote at least one part", async () => {
+      const f = await buildRun();
+      await rewriteManifest(f, (manifest) => {
+        manifest.tables.clients = { rows: 0, parts: [] };
+      });
+      const report = await verifyRun(f.store, f.runId, { masterKey: f.masterKey });
+      expect(report.problems).toEqual([NO_PARTS("clients")]);
+      await expect(loadSnapshot(f.store, await run(f), { masterKey: f.masterKey })).rejects.toBeInstanceOf(BackupIntegrityError);
+    });
+
+    it("never repeats a table name that no file can have (an escape sequence, say), with or without parts, at any version", async () => {
+      for (const version of [CURRENT_SNAPSHOT_VERSION, 2]) {
+        const f = await buildRun({ snapshotVersion: version, tables: version === CURRENT_SNAPSHOT_VERSION ? fullTables() : undefined });
+        const valid = version === CURRENT_SNAPSHOT_VERSION ? "rocks" : "clients";
+        await rewriteManifest(f, (manifest) => {
+          manifest.tables[`evil${ESC}[2Jname`] = { rows: 0, parts: [] };
+          manifest.tables[`pwned${ESC}]0;title`] = { rows: 0, parts: [{ file: "x.json.gz", rows: 0, bytes: 1, sha256: "0".repeat(64) }] };
+          // A valid table whose part is named with an escape sequence: the expected name is shown, the given one never read or echoed.
+          manifest.tables[valid].parts[0].file = `part${ESC}[31m.json.gz`;
+        });
+
+        for (const masterKey of [null, f.masterKey]) {
+          const report = await verifyRun(f.store, f.runId, { masterKey });
+          const text = report.problems.join(" | ");
+          expect(report.ok, String(version)).toBe(false);
+          expect(text).toContain("2 tables with a name that no backup file can have");
+          expect(text).toContain(`Table ${valid}: part 1 should be the file ${valid}.part-0001.json.gz`);
+          expect(text).not.toContain(ESC);
+          expect(text).not.toMatch(/evil|pwned/);
+          expect(text).not.toContain("[31m");
+        }
+        const error = (await loadSnapshot(f.store, await run(f), { masterKey: f.masterKey }).catch((e: unknown) => e)) as Error;
+        expect(error).toBeInstanceOf(BackupIntegrityError);
+        expect(error.message).not.toContain(ESC);
+        expect(error.message).not.toMatch(/evil|pwned/);
+      }
+    });
   });
 
   it("lists the first few missing tables and counts the rest", async () => {

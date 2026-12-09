@@ -626,54 +626,72 @@ function tablesText(count: number): string {
   return count === 1 ? "1 table" : `${count} tables`;
 }
 
+/** A table name a backup file can be named after (the same rule partFileName holds a name to). */
+const SAFE_TABLE_NAME = /^[A-Za-z0-9_]+$/;
+
 /**
  * Checks that the manifest is whole, using only the manifest (no key and no file reads):
+ *  - every table name is plain letters, digits and underscores (anything else is only counted);
+ *  - every table lists at least one part: the writer always writes one, an empty table as a single part with no
+ *    rows (splitParts), so an entry with no parts would empty the table without a trace;
  *  - every table's parts are named `partFileName(table, 1..n)` in order, with no gap and no swap;
- *  - the parts' row counts add up to the table's own row count (so a part cut from the end of the list shows);
+ *  - the parts' row counts add up to the table's own row count (so a part cut from the list shows even without the key);
  *  - a backup of the current snapshot version (or a newer one) holds exactly the tables of a current snapshot
  *    (SNAPSHOT_TABLE_KEYS minus OMITTED_TABLES): a table that was dropped, or one this tool does not know
  *    (a planted `sessions`, say), is a problem. An older version is accepted with any table list, because the
  *    tables it holds are the ones that existed then.
- * Only table names from SNAPSHOT_TABLE_KEYS and the expected file names are put in a message; names read
- * from the manifest are counted, never echoed.
+ * Only names from SNAPSHOT_TABLE_KEYS, names that passed the rule above (for an older version), and the expected file
+ * names are put in a message; every other name read from the manifest is counted, never echoed.
+ *
+ * Returns the problems and the set of tables that are sound (their parts may be read); the files of any other table
+ * are not read, because their names cannot be trusted or their part list cannot be.
  *
  * LIMIT: manifest.json is not signed. Someone who can rewrite it consistently (the totals, the part list and
  * every checksum) is not stopped by this; a MAC over the manifest is a planned follow-up. What this does catch is a
  * manifest that was edited only partly, or cut short by a bug.
  */
-function checkManifestShape(manifest: Manifest): string[] {
+function checkManifestShape(manifest: Manifest): { problems: string[]; sound: Set<string> } {
   const problems: string[] = [];
+  const sound = new Set<string>();
+  const current = manifest.snapshotVersion >= CURRENT_SNAPSHOT_VERSION;
+  const expectedTables = new Set(SNAPSHOT_TABLE_KEYS.filter((key) => !OMITTED_TABLES.includes(key)));
+  let badNames = 0;
 
   for (const [table, entry] of Object.entries(manifest.tables)) {
+    if (!SAFE_TABLE_NAME.test(table)) {
+      badNames += 1;
+      continue;
+    }
+    // At the current version a table that is not on the list is only counted below, never named.
+    if (current && !expectedTables.has(table)) continue;
+
+    if (entry.parts.length === 0) {
+      problems.push(`Table ${table} has no part files in the manifest, but every table of a backup has at least one (a table with no rows has one empty part)`);
+      continue;
+    }
+
+    let tableSound = true;
     let sum = 0;
-    let validName = true;
     entry.parts.forEach((part, index) => {
       sum += part.rows;
-      let expected: string;
-      try {
-        expected = partFileName(table, index + 1);
-      } catch {
-        validName = false;
-        return;
-      }
+      const expected = partFileName(table, index + 1);
       if (part.file !== expected) {
+        tableSound = false;
         problems.push(`Table ${table}: part ${index + 1} should be the file ${expected}, but the manifest names another file for it`);
       }
     });
-    if (!validName) {
-      problems.push("The manifest lists a table with a name that no backup file can have");
-      continue;
-    }
     if (sum !== entry.rows) {
+      tableSound = false;
       problems.push(`Table ${table}: its parts add up to ${rowsText(sum)} but the manifest says it has ${rowsText(entry.rows)}`);
     }
+    if (tableSound) sound.add(table);
   }
+  if (badNames > 0) problems.push(`The manifest lists ${tablesText(badNames)} with a name that no backup file can have`);
 
-  if (manifest.snapshotVersion >= CURRENT_SNAPSHOT_VERSION) {
-    const expected = SNAPSHOT_TABLE_KEYS.filter((key) => !OMITTED_TABLES.includes(key));
+  if (current) {
     const listed = new Set(Object.keys(manifest.tables));
-    const missing = expected.filter((key) => !listed.has(key));
-    const unknown = [...listed].filter((key) => !expected.includes(key)).length;
+    const missing = [...expectedTables].filter((key) => !listed.has(key));
+    const unknown = [...listed].filter((key) => !expectedTables.has(key)).length;
     if (missing.length > 0) {
       const named = missing.slice(0, MAX_NAMED_TABLES).join(", ");
       const rest = missing.length > MAX_NAMED_TABLES ? ` and ${missing.length - MAX_NAMED_TABLES} more` : "";
@@ -685,7 +703,7 @@ function checkManifestShape(manifest: Manifest): string[] {
       problems.push(`The manifest lists ${tablesText(unknown)} that this version of the restore tool does not know, so the backup is from a newer version or was changed`);
     }
   }
-  return problems;
+  return { problems, sound };
 }
 
 async function inspectRun(
@@ -695,7 +713,8 @@ async function inspectRun(
 ): Promise<Inspection> {
   const { manifest } = run;
   const deep = manifest.encryption === "none" || opts.dataKey !== null;
-  const problems: string[] = checkManifestShape(manifest);
+  const shape = checkManifestShape(manifest);
+  const problems: string[] = [...shape.problems];
   let checked = 0;
   const tables: Record<string, Row[]> = {};
 
@@ -707,11 +726,13 @@ async function inspectRun(
   }
 
   const ctx: PartContext = { store, manifest, dataKey: opts.dataKey, deep, keepRows: opts.keepRows, tableFiles };
-  const jobs = Object.entries(manifest.tables).flatMap(([table, entry]) => entry.parts.map((part) => ({ table, part })));
+  // Only tables whose names and part lists passed the manifest check are read; the others are already reported.
+  const soundTables = Object.entries(manifest.tables).filter(([table]) => shape.sound.has(table));
+  const jobs = soundTables.flatMap(([table, entry]) => entry.parts.map((part) => ({ table, part })));
   const results = await inBatches(jobs, READS_AT_ONCE, (job) => checkPart(ctx, job.part));
 
   let cursor = 0;
-  for (const [table, entry] of Object.entries(manifest.tables)) {
+  for (const [table, entry] of soundTables) {
     const mine = results.slice(cursor, cursor + entry.parts.length);
     cursor += entry.parts.length;
     checked += mine.length;
