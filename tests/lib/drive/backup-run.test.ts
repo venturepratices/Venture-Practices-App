@@ -2313,6 +2313,43 @@ describe("runBackupTick: the database half, fast and time-boxed", () => {
     expect(second.seen.partOpts.some((p) => p.knownNew)).toBe(false);
   });
 
+  it("on a resumed tick, lists the tables folder once and skips the name lookup only for parts not already there", async () => {
+    const memory = new MemoryDriveStore({ canTrash: true });
+    const blobs = new FakeBlobSource();
+    blobs.add("sales-files/a.pdf", "keeps the first tick in progress");
+    const { deps } = setup({ store: memory, blobs });
+    await runBackupTick(deps, { budgetMs: 0 });
+    const runFolder = await memory.ensureFolder(await memory.ensureFolder(memory.rootId, "daily"), RUN1);
+    const tablesFolder = await memory.ensureFolder(runFolder, "tables");
+    const clientsPart = (await memory.list(tablesFolder)).find((e) => e.name === "clients.part-0001.json.gz");
+    await memory.trash(clientsPart!.id); // one part gone; the db-index broken, so the half is written again
+    await memory.upload(runFolder, "db-index.json", Buffer.from("{ not json"));
+    deps.snapshot = async () => fakeSnapshot({ ...defaultTables(), tasks: rows(2, "task") }); // and one part never written
+    const { store, seen } = slowParts(memory, 0);
+    let tablesLists = 0;
+    deps.store = new Proxy(store, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === "list") {
+          return (folderId: string) => {
+            if (folderId === tablesFolder) tablesLists += 1;
+            return target.list(folderId);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as DriveStore;
+
+    await runBackupTick(deps);
+
+    expect(tablesLists).toBe(1);
+    expect(Object.fromEntries(seen.partOpts.map((p) => [p.name, p.knownNew]))).toEqual({
+      "teamMembers.part-0001.json.gz": false,
+      "clients.part-0001.json.gz": true,
+      "tasks.part-0001.json.gz": true,
+    });
+  });
+
   it("stops with DatabaseHalfTooSlowError, writing no marker and no manifest, when the parts cannot finish inside 35 s of function time", async () => {
     const memory = new MemoryDriveStore();
     const { deps } = setup({ store: memory, tables: manyTables() });

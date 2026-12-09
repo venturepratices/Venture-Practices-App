@@ -117,9 +117,11 @@ export async function writeDatabase(ctx: Ctx, deps: BackupTickDeps, deadline: nu
 
 async function writeDatabaseNow(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex> {
   const snapshot = await deps.snapshot();
-  // A tables folder this tick makes is empty: its parts can skip the name lookup on their first try.
+  // A part whose name is not in the tables folder can skip the name lookup on its first try (retries still look). A
+  // folder this tick makes is empty; on a resumed tick ONE listing tells which names are already there.
   const fresh = !(await ctx.store.list(ctx.runFolder)).some((e) => e.isFolder && e.name === TABLES_FOLDER);
   const tablesFolder = await ctx.store.ensureFolder(ctx.runFolder, TABLES_FOLDER);
+  const present = new Set(fresh ? [] : (await ctx.store.list(tablesFolder)).filter((e) => !e.isFolder).map((e) => e.name));
   const tables: Record<string, TableEntry> = {};
   /** File name to the md5 of what this tick wrote there, to check every other copy of that name. */
   const written = new Map<string, string>();
@@ -141,7 +143,7 @@ async function writeDatabaseNow(ctx: Ctx, deps: BackupTickDeps): Promise<DbIndex
       const gzipped = gzipJson(chunk);
       const sealed = ctx.dataKey ? encryptBuffer(ctx.dataKey, gzipped, aadPart(ctx.runId, file)) : { data: gzipped, crypt: undefined };
       // A locked part carries its nonce and tag, so any copy of it can later be proven to open under the current key.
-      await ctx.put(tablesFolder, file, sealed.data, sealed.crypt, fresh ? { knownNew: true } : undefined);
+      await ctx.put(tablesFolder, file, sealed.data, sealed.crypt, present.has(file) ? undefined : { knownNew: true });
       written.set(file, md5Hex(sealed.data));
       tables[table].parts[index] = { file, rows: chunk.length, bytes: sealed.data.length, sha256: sha256Hex(sealed.data), ...(sealed.crypt && { crypt: sealed.crypt }) };
     }
