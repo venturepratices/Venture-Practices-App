@@ -661,8 +661,9 @@ describe.skipIf(!ADMIN_URL)("encrypted Drive backup: real Postgres round trip", 
     const shared = makeBlobFixture("main", "rolling/shared.bin", randomBytes(2048));
     const dailyFile = (i: number) => makeBlobFixture("main", `rolling/day-${i}.bin`, randomBytes(512 + i));
     const dailyFixtures = new Map<number, BlobFixture>();
+    // One-table snapshots that claim an older snapshot version (2): the restore holds a backup of the current version to the full table list.
     const tiny = (i: number) => async () =>
-      ({ version: 3, createdAt: dayOf(i).toISOString(), counts: { teamMembers: 1 }, tables: { teamMembers: [{ id: `m-${i}`, name: `Member ${i}` }] } }) as unknown as DatabaseSnapshot;
+      ({ version: 2, createdAt: dayOf(i).toISOString(), counts: { teamMembers: 1 }, tables: { teamMembers: [{ id: `m-${i}`, name: `Member ${i}` }] } }) as unknown as DatabaseSnapshot;
     const addRun = async (store: MemoryDriveStore, i: number) => {
       const fixture = dailyFixtures.get(i) ?? dailyFile(i);
       dailyFixtures.set(i, fixture);
