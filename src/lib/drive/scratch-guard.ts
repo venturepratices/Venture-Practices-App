@@ -64,18 +64,33 @@ function isAddress(text: string): boolean {
  *   1. on the practice connection: make a tiny table and insert a fresh random nonce (fixed SQL,
  *      the nonce as a parameter);
  *   2. on the live app connection, READ ONLY: does that table exist, and does it hold the nonce?
- *      If it does, both connections reach the same database.
- *   3. delete the nonce row from the practice side, whatever the outcome.
+ *      If it does, both connections reach the same database;
+ *   3. if the live side did not see it, the practice side must still see its OWN nonce (see below);
+ *   4. whatever the outcome: delete the nonce row, then drop the table, from the practice side.
  *
  * Independent of every hostname form. Fail closed: anything that goes wrong is "unproven", never
- * "separate". In the aliased case step 1 has written the probe table and row into the live database
- * (the row is deleted again, the empty table stays: it holds nothing).
+ * "separate".
+ *
+ * Every statement names the schema, public."_backup_scratch_probe", because public is the schema the
+ * restore itself writes to (restoreSnapshot goes through Prisma to "public"."<Table>"). An unqualified
+ * name would follow each connection's own search_path (an address can set one), so the probe could
+ * test a different schema from the one the restore wipes.
+ *
+ * Step 3 closes a race. Another probe finishing at the same moment drops the same table, and from
+ * the live side a table that vanished looks exactly like a table that was never there. But if both
+ * connections reach one database the vanished table took our row with it, so a probe that can no longer
+ * show its own row has proved nothing and answers "unproven". A separate database keeps our row.
+ *
+ * In the aliased case step 1 has written the probe table and row into the live database; step 4 removes
+ * both (it drops only this fixed-name table of ours, and a failed drop leaves an empty table that holds
+ * nothing and is reused by the next probe).
  */
 
 /** The practice connection: only what the probe needs (a Prisma client fits). */
 export type ProbeClient = {
   $executeRawUnsafe(query: string): Promise<unknown>;
   $executeRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<unknown>;
+  $queryRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<unknown>;
 };
 /** The live connection: reads only (a Prisma client fits). */
 export type LiveReader = { $queryRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<unknown> };
@@ -85,29 +100,38 @@ export type SeparateVerdict = "separate" | "same" | "unproven";
 
 /** Never throws, and never returns an error's text. */
 export async function proveScratchSeparate(scratch: ProbeClient, live: LiveReader, nonce: string = randomUUID()): Promise<SeparateVerdict> {
-  let inserting = false;
+  let created = false;
   try {
-    await scratch.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS "_backup_scratch_probe" (nonce text)');
-    inserting = true;
-    await scratch.$executeRaw`INSERT INTO "_backup_scratch_probe" (nonce) VALUES (${nonce})`;
+    await scratch.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS public."_backup_scratch_probe" (nonce text)');
+    created = true;
+    await scratch.$executeRaw`INSERT INTO public."_backup_scratch_probe" (nonce) VALUES (${nonce})`;
 
     const table = await live.$queryRaw`SELECT to_regclass('public._backup_scratch_probe')::text AS name`;
     if (!Array.isArray(table) || table.length !== 1) return "unproven";
     const name = (table[0] as { name?: unknown } | null)?.name;
-    if (name === null) return "separate";
-    if (typeof name !== "string") return "unproven";
+    if (name !== null) {
+      if (typeof name !== "string") return "unproven";
+      const seen = await live.$queryRaw`SELECT 1 AS found FROM public."_backup_scratch_probe" WHERE nonce = ${nonce} LIMIT 1`;
+      if (!Array.isArray(seen)) return "unproven";
+      if (seen.length > 0) return "same";
+    }
 
-    const seen = await live.$queryRaw`SELECT 1 AS found FROM "_backup_scratch_probe" WHERE nonce = ${nonce} LIMIT 1`;
-    if (!Array.isArray(seen)) return "unproven";
-    return seen.length > 0 ? "same" : "separate";
+    // The live side did not see it. Before calling that "separate", the practice side must still hold its own row.
+    const own = await scratch.$queryRaw`SELECT 1 AS found FROM public."_backup_scratch_probe" WHERE nonce = ${nonce} LIMIT 1`;
+    return Array.isArray(own) && own.length === 1 ? "separate" : "unproven";
   } catch {
     return "unproven";
   } finally {
-    if (inserting) {
+    if (created) {
       try {
-        await scratch.$executeRaw`DELETE FROM "_backup_scratch_probe" WHERE nonce = ${nonce}`;
+        await scratch.$executeRaw`DELETE FROM public."_backup_scratch_probe" WHERE nonce = ${nonce}`;
       } catch {
         // A leftover probe row is harmless, and the verdict above stands.
+      }
+      try {
+        await scratch.$executeRawUnsafe('DROP TABLE IF EXISTS public."_backup_scratch_probe"');
+      } catch {
+        // A leftover empty table is harmless too (the next probe reuses it), and the verdict above stands.
       }
     }
   }
