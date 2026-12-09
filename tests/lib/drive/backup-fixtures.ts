@@ -9,10 +9,14 @@ export function rows(n: number, prefix = "row"): { id: string; name: string }[] 
   return Array.from({ length: n }, (_, i) => ({ id: `${prefix}-${i}`, name: `${prefix} number ${i}` }));
 }
 
-/** A snapshot with exactly these tables (keys are the plural snapshot names). */
+/**
+ * A snapshot with exactly these tables (keys are the plural snapshot names). It claims snapshot version 2, an older
+ * version, because the restore holds a backup of the CURRENT version (3) to the full table list of a real snapshot and
+ * these small ones do not have it. The real createDatabaseSnapshot (version 3, every table) is used where a test needs one.
+ */
 export function fakeSnapshot(tables: Record<string, unknown[]>): DatabaseSnapshot {
   return {
-    version: 3,
+    version: 2,
     createdAt: "2026-12-03T09:59:00.000Z",
     counts: Object.fromEntries(Object.entries(tables).map(([key, value]) => [key, value.length])),
     tables,

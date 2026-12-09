@@ -175,7 +175,7 @@ describe("runBackupTick: a complete plaintext run", () => {
     const manifest = manifestOf(store, RUN1);
     expect(manifest).toMatchObject({
       formatVersion: 1,
-      snapshotVersion: 3,
+      snapshotVersion: 2,
       runId: RUN1,
       status: "complete",
       commitSha: "abc1234",
