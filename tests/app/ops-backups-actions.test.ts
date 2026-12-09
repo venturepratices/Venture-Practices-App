@@ -98,6 +98,9 @@ const SCRATCH_URL = "postgresql://scratch_user:SCRATCHPASSWORD123@ep-scratch-abc
 const LIVE_URL = "postgresql://live_user:LIVEPASSWORD456@ep-live-xyz.us-east-2.aws.neon.tech/livedb";
 const SECRETS = [MASTER_B64, KEY_BODY, "PRIVATE KEY", "SCRATCHPASSWORD123", "LIVEPASSWORD456", SCRATCH_URL, LIVE_URL];
 const DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
+// The two sentences the page shows when the restore tool refuses a night it was not told to trust. Pinned here as plain text.
+const UNLOCKED_NIGHT = "This backup was written before the lock key was set, so it is not locked. Pick a newer night for the practice restore.";
+const FUTURE_NIGHT = "That backup folder is dated in the future. Pick another night.";
 
 const ENV_NAMES = [
   "GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON",
@@ -467,6 +470,27 @@ describe("verifyBackupAction", () => {
     expect(JSON.stringify(result)).not.toContain(bad);
   });
 
+  it("says a backup folder dated in the future is dated in the future, in a fixed sentence with no name in it", async () => {
+    fullEnv();
+    await buildRun({ store: fixture.store, runId: "2099-01-01", masterKey: MASTER });
+    await buildRun({ store: fixture.store, runId: "2099-02-01", folder: "monthly", masterKey: MASTER });
+    for (const ref of ["2099-01-01", "2099-02"]) {
+      const result = clean(await actions.verifyBackupAction(ref));
+      expect(result).toEqual({ ok: false, keyChecked: false, problems: [FUTURE_NIGHT] });
+      expect(JSON.stringify(result)).not.toContain("2099");
+      expect(JSON.stringify(result)).not.toContain("--allow");
+    }
+    expect(m.prismaTouched).not.toHaveBeenCalled();
+    expect(m.createScratchClient).not.toHaveBeenCalled();
+  });
+
+  it("still checks a night written before the key was set (the check is about damage; only the practice restore refuses it)", async () => {
+    fullEnv();
+    await buildRun({ store: fixture.store, runId: "2026-12-02", encrypt: false });
+    expect(clean(await actions.verifyBackupAction("2026-12-02"))).toEqual({ ok: true, keyChecked: true, problems: [] });
+    expect(m.prismaTouched).not.toHaveBeenCalled();
+  });
+
   it("says there is no such backup in a fixed sentence", async () => {
     fullEnv();
     const result = clean(await actions.verifyBackupAction("2020-01-01"));
@@ -661,6 +685,66 @@ describe("scratchRestoreAction restores", () => {
     prisma.$disconnect.mockRejectedValue(new Error(`bye ${SCRATCH_URL}`));
     const result = clean(await actions.scratchRestoreAction("2026-12-03"));
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("scratchRestoreAction does not accept a night it was not told to trust", () => {
+  // The page never asks the restore tool to take a plaintext night when a key is set, or a night dated in the
+  // future: someone who can write to the vault could plant either to pass as a real backup. So both are refused
+  // with a fixed sentence. These tests would fail if the page started to pass either allowance.
+  const refusedWith = (result: Awaited<ReturnType<typeof actions.scratchRestoreAction>>, sentence: string) => {
+    expect(clean(result)).toEqual({ ok: false, mismatches: [], message: sentence });
+    const text = JSON.stringify(result);
+    // No name, no command line flag, no text from the restore tool itself.
+    for (const leak of ["2099", "2026-12-02", "--allow", "NOT encrypted", "unexpected", "planted"]) expect(text).not.toContain(leak);
+    expect(m.createScratchClient).not.toHaveBeenCalled();
+    expect(m.restoreSnapshot).not.toHaveBeenCalled();
+    expect(m.prismaClientBuilt).not.toHaveBeenCalled();
+    expect(m.prismaTouched).not.toHaveBeenCalled();
+  };
+
+  it("refuses a night written before the lock key was set, with its own sentence", async () => {
+    fullEnv();
+    await buildRun({ store: fixture.store, runId: "2026-12-02", encrypt: false });
+    refusedWith(await actions.scratchRestoreAction("2026-12-02"), UNLOCKED_NIGHT);
+  });
+
+  it("refuses a monthly copy written before the lock key was set, with the same sentence", async () => {
+    fullEnv();
+    await buildRun({ store: fixture.store, runId: "2026-11-01", folder: "monthly", encrypt: false });
+    refusedWith(await actions.scratchRestoreAction("2026-11"), UNLOCKED_NIGHT);
+  });
+
+  it("refuses a night dated in the future, with its own sentence", async () => {
+    fullEnv();
+    await buildRun({ store: fixture.store, runId: "2099-01-01", masterKey: MASTER });
+    refusedWith(await actions.scratchRestoreAction("2099-01-01"), FUTURE_NIGHT);
+  });
+
+  it("refuses a monthly copy dated in the future, with the same sentence", async () => {
+    fullEnv();
+    await buildRun({ store: fixture.store, runId: "2099-02-01", folder: "monthly", masterKey: MASTER });
+    refusedWith(await actions.scratchRestoreAction("2099-02"), FUTURE_NIGHT);
+  });
+
+  it("refuses a plaintext night dated in the future with the future sentence (the date is looked at first)", async () => {
+    fullEnv();
+    await buildRun({ store: fixture.store, runId: "2099-01-01", encrypt: false });
+    refusedWith(await actions.scratchRestoreAction("2099-01-01"), FUTURE_NIGHT);
+  });
+
+  it("still restores a plaintext night when no key is set at all (a vault that never had one)", async () => {
+    fullEnv({ BACKUP_ENCRYPTION_KEY: undefined });
+    await buildRun({ store: fixture.store, runId: "2026-12-02", encrypt: false });
+    const result = clean(await actions.scratchRestoreAction("2026-12-02"));
+    expect(result).toEqual({ ok: true, mismatches: [], message: expect.any(String) });
+    expect(m.restoreSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("still restores an ordinary locked night from the past, so the two refusals are no wider than they should be", async () => {
+    fullEnv();
+    expect((await actions.scratchRestoreAction("2026-12-03")).ok).toBe(true);
+    expect(m.restoreSnapshot).toHaveBeenCalledTimes(1);
   });
 });
 

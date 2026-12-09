@@ -3,7 +3,7 @@ import { CryptoConfigError, WrongKeyError, parseMasterKey } from "./crypto";
 import { DriveAccessError } from "./errors";
 import { isMonthId, isRunId } from "./format";
 import { createGoogleDriveStore } from "./google-store";
-import { BackupIntegrityError, EncryptionKeyRequiredError, loadSnapshot, resolveRun, verifyRun } from "./restore";
+import { BackupIntegrityError, EncryptionKeyRequiredError, FutureRunError, UnencryptedBackupError, loadSnapshot, resolveRun, verifyRun } from "./restore";
 import { proveScratchSeparate, scratchRefusal, scratchUrl, type LiveReader, type ProbeClient, type SeparateVerdict } from "./scratch-guard";
 import type { DriveStore } from "./types";
 import { RestoreCountError, restoreSnapshot } from "../restore-snapshot";
@@ -17,6 +17,10 @@ import { RestoreCountError, restoreSnapshot } from "../restore-snapshot";
  * - The only text that leaves is a fixed sentence below, a list of table counts, or a problem
  *   sentence that went through redactProblems. A thrown error's own message is never passed on:
  *   it can quote a URL, an upload address, a token, a database address or a key.
+ * - A night the restore tool refuses to trust unasked is refused here too, with its own fixed sentence: a plaintext
+ *   night while a key is set (notLocked), and a night dated in the future (futureDated). This file never tells the
+ *   restore tool to accept either, so a forged unlocked night or a planted future folder cannot be restored from
+ *   the page. The check (verifyBackup) only reports a future-dated night; it still reads a plaintext one.
  * - The check path never touches the database. The practice restore refuses (before any Drive
  *   read and before any database client exists) unless scratch-guard.ts agrees, and then, before it
  *   wipes anything, proves by a write-then-look probe that the practice database is not the live one
@@ -44,6 +48,8 @@ export const MESSAGES = {
   wrongKey: "BACKUP_ENCRYPTION_KEY does not open this backup. Use the key that locked it, the one saved in the password manager.",
   keyNeeded: "This backup is locked and BACKUP_ENCRYPTION_KEY is not set, so it cannot be opened.",
   noSuchBackup: "That backup could not be found or was never finished, so it cannot be used.",
+  notLocked: "This backup was written before the lock key was set, so it is not locked. Pick a newer night for the practice restore.",
+  futureDated: "That backup folder is dated in the future. Pick another night.",
   driveRefused: "Google Drive refused the request. Check that the Drive is still shared with the backup account.",
   unexpected: "The backup could not be read because of an unexpected problem. Try again in a minute.",
   damaged: "The backup failed its check, so nothing was restored. Run the check on it to see what is wrong.",
@@ -230,6 +236,8 @@ function explain(error: unknown): string {
   if (error instanceof CryptoConfigError) return MESSAGES.badKey;
   if (error instanceof WrongKeyError) return MESSAGES.wrongKey;
   if (error instanceof EncryptionKeyRequiredError) return MESSAGES.keyNeeded;
+  if (error instanceof UnencryptedBackupError) return MESSAGES.notLocked;
+  if (error instanceof FutureRunError) return MESSAGES.futureDated;
   if (error instanceof BackupIntegrityError) return MESSAGES.damaged;
   if (error instanceof DriveAccessError) return MESSAGES.driveRefused;
   if (error instanceof Error && /^There is no (daily|monthly) backup |was never finished/.test(error.message)) return MESSAGES.noSuchBackup;
