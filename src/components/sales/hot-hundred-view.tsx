@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Flame } from "lucide-react";
+import { CircleHelp, Flame } from "lucide-react";
 import { toast } from "sonner";
 
 import { doItHot, dropHot, reorderHot } from "@/lib/sales/hot-100/client";
@@ -134,10 +135,19 @@ export function HotHundredView({
           <p className="mt-2.5 mb-0 max-w-[46ch] text-[13.5px] text-muted-foreground">
             Your hundred best chances, ranked. Work from the top.
           </p>
-          <span className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-[12px] font-semibold">
-            <Flame className="size-4 text-secondary-accent" aria-hidden />
-            <span className="tabular-nums">{streak}</span> {streak === 1 ? "day" : "days"}
-          </span>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-[12px] font-semibold">
+              <Flame className="size-4 text-secondary-accent" aria-hidden />
+              <span className="tabular-nums">{streak}</span> {streak === 1 ? "day" : "days"}
+            </span>
+            <Link
+              href="/sales/hot-100/guide"
+              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold text-slate-600 hover:border-primary hover:text-primary dark:text-muted-foreground"
+            >
+              <CircleHelp className="size-3.5" aria-hidden />
+              How it works
+            </Link>
+          </div>
           {viewer.isAdmin ? (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
               <span className="font-semibold uppercase tracking-wide">Admin test</span>
