@@ -96,7 +96,7 @@ const PROP_SOFT_SENT = 'SOFT_ALERT_LAST_SENT_MS';
 /** The daily trigger fires in this hour of the script's time zone (after the app's 03:30 and 09:30 UTC backups for most zones). */
 const TRIGGER_HOUR = 11;
 /** Bump this whenever the script changes. It is logged by dryRunGuardian and printed in the footer of every email. */
-const GUARDIAN_VERSION = '2026-12-03-3';
+const GUARDIAN_VERSION = '2026-12-03-4';
 /**
  * Apps Script stops a run after 6 minutes; stop cleanly after 5. The 5 minutes are shared by the
  * vaults in slices: with two, the first may use up to half, the second gets everything that remains.
@@ -607,10 +607,20 @@ function alertsForReport(report) {
   };
 
   if (report.error) {
+    // The error can come at any point, so say what was checked and what was tidied from the real state of the report.
+    const done = report.retention;
+    const trashed = [];
+    if (done.trashedDaily.length > 0) trashed.push('daily ' + names(done.trashedDaily));
+    if (done.trashedMonthly.length > 0) trashed.push('monthly ' + names(done.trashedMonthly));
+    if (done.trashedPool > 0) trashed.push(done.trashedPool + ' unused file(s) in blobs/');
+    const checked = report.watchdogAssessed
+      ? 'The check for a recent complete backup was done' + (report.watchdog ? ' and raised its own alert.' : ' and found no problem.')
+      : 'The backups were NOT checked this time.';
+    const tidied = trashed.length > 0 ? 'Before it stopped it moved to the Drive trash: ' + trashed.join('; ') + '.' : 'Nothing was tidied.';
     alerts.push({
       level: 'critical',
       title: 'could not finish (' + label + ')',
-      text: label + ': the guardian could not finish its check, so the backups were NOT checked this time and nothing was tidied. ' + report.error,
+      text: label + ': the guardian could not finish its check. ' + checked + ' ' + tidied + ' ' + report.error,
     });
   }
   if (report.watchdog) {

@@ -1059,7 +1059,7 @@ describe("applyRetention: a vault with forged future folders", () => {
     for (const id of ids.monthly ?? []) await v.addRun("monthly", id, { refs: [] });
   }
 
-  it("keeps every real run through many passes, and trashes nothing, while the fakes sit there", async () => {
+  it("keeps every real run through six passes in a row, and trashes nothing, while the fakes sit there", async () => {
     const v = makeVault();
     for (let i = 0; i < 30; i += 1) await v.addRun("daily", dayId(i), { refs: ["main/a.png__aaaa0000"] });
     for (let i = 0; i < 12; i += 1) await v.addRun("monthly", new Date(Date.UTC(2026, 11 - i, 1)).toISOString().slice(0, 7), { refs: ["main/a.png__aaaa0000"] });

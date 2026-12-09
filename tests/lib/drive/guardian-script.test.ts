@@ -547,8 +547,8 @@ describe("docs/backup-guardian.gs: the file", () => {
 
   it("has a version constant: a date and a counter", () => {
     expect(loadGuardian().constant<string>("GUARDIAN_VERSION")).toMatch(/^\d{4}-\d{2}-\d{2}-\d+$/);
-    // Bumped whenever the script changes: the final wave (future-dated folders, unreadable manifests, the pool sweep re-check) is -3.
-    expect(loadGuardian().constant<string>("GUARDIAN_VERSION")).toBe("2026-12-03-3");
+    // Bumped whenever the script changes: -3 was the final wave (future-dated folders, unreadable manifests, the pool sweep re-check), -4 words the could-not-finish email from the real state.
+    expect(loadGuardian().constant<string>("GUARDIAN_VERSION")).toBe("2026-12-03-4");
   });
 
   it("holds no email address and no folder or file id", () => {
@@ -3013,7 +3013,7 @@ describe("folders dated in the future (planted fakes)", () => {
   });
 
   describe("a real run of the guardian", () => {
-    it("keeps every real run through many days with the fakes sitting there, and trashes nothing", () => {
+    it("keeps every real run through six runs in a row with the fakes sitting there, and trashes nothing", () => {
       const drive = new FakeDrive();
       realVault(drive);
       plantFakes(drive);
@@ -3302,7 +3302,9 @@ describe("a manifest.json the script cannot read at all (a Google-native file an
 });
 
 describe("what the email says when the guardian could not finish", () => {
-  it("says plainly that the backups were NOT checked, and gives the reason", () => {
+  const couldNotFinish = (result: GuardianResult) => result.reports[0].alerts.find((a) => /could not finish/.test(a.title))!;
+
+  it("says the backups were NOT checked and nothing was tidied when it failed before the check was done, and gives the reason", () => {
     const drive = new FakeDrive();
     healthyVault(drive);
     drive.failNext("list", Number.POSITIVE_INFINITY, undefined, "Service error: Drive");
@@ -3310,12 +3312,103 @@ describe("what the email says when the guardian could not finish", () => {
 
     const result = runGuardian(g);
 
-    const alert = result.reports[0].alerts.find((a) => /could not finish/.test(a.title))!;
+    const alert = couldNotFinish(result);
     expect(alert.level).toBe("critical");
-    expect(alert.text).toMatch(/the backups were NOT checked this time/);
-    expect(alert.text).toContain("nothing was tidied");
+    expect(alert.text).toContain("The backups were NOT checked this time.");
+    expect(alert.text).toContain("Nothing was tidied.");
     expect(alert.text).toContain("Service error");
     expect(g.mails[0].body).toMatch(/NOT checked/);
+  });
+
+  it("says the check was done, and found no problem, when it failed later (a pool list that cannot be read)", () => {
+    const drive = new FakeDrive();
+    healthyVault(drive);
+    const refs = [...drive.nodes.values()].find((n) => n.name === POOL_REFS_FILE && n.parentId !== null)!.id;
+    drive.failNext("fetch", Number.POSITIVE_INFINITY, refs, "Service error: Drive");
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(result.reports[0].error).toMatch(/Service error/);
+    expect(result.reports[0].watchdogAssessed).toBe(true);
+    const alert = couldNotFinish(result);
+    expect(alert.text).toContain("The check for a recent complete backup was done and found no problem.");
+    expect(alert.text).toContain("Nothing was tidied.");
+    expect(alert.text).not.toMatch(/NOT checked/);
+    expect(g.mails[0].body).not.toMatch(/NOT checked/);
+  });
+
+  it("names what was moved to the trash before it stopped, and does not claim nothing was tidied", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 32; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    drive.failNext("update", Number.POSITIVE_INFINITY, folders[31]);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(drive.trashCalls).toEqual([folders[30]]);
+    const alert = couldNotFinish(result);
+    expect(alert.text).toContain("The check for a recent complete backup was done and found no problem.");
+    expect(alert.text).toContain(`Before it stopped it moved to the Drive trash: daily ${dayId(30)}.`);
+    expect(alert.text).not.toContain("Nothing was tidied");
+    expect(alert.text).not.toMatch(/NOT checked/);
+    expect(g.mails[0].body).toContain(`daily ${dayId(30)}`);
+  });
+
+  it("says the check raised its own alert when it did, and still lists what was trashed", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 5; i < 37; i += 1) folders.push(drive.addRun("daily", dayId(i)));
+    drive.failNext("update", Number.POSITIVE_INFINITY, folders[31]);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(result.reports[0].watchdog).toMatchObject({ kind: "stale" });
+    const alert = couldNotFinish(result);
+    expect(alert.text).toContain("The check for a recent complete backup was done and raised its own alert.");
+    expect(alert.text).toContain(`daily ${dayId(35)}`);
+    expect(alert.text).not.toMatch(/NOT checked/);
+  });
+
+  it("counts unused pool files moved to the trash before a later one failed", () => {
+    const drive = new FakeDrive();
+    for (let i = 0; i < 5; i += 1) drive.addRun("daily", dayId(i), { refs: [] });
+    const orphans = [1, 2, 3, 4].map((n) => drive.addPool("main", `unused-${n}.png__aaaa111${n}`, 30));
+    drive.failNext("update", Number.POSITIVE_INFINITY, orphans[2]);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(drive.trashCalls).toEqual([orphans[0], orphans[1]]);
+    const alert = couldNotFinish(result);
+    expect(alert.text).toContain("Before it stopped it moved to the Drive trash: 2 unused file(s) in blobs/.");
+    expect(alert.text).not.toContain("unused-1");
+  });
+
+  it("lists monthly folders too, and every kind together", () => {
+    const drive = new FakeDrive();
+    const folders: string[] = [];
+    for (let i = 0; i < 31; i += 1) folders.push(drive.addRun("daily", dayId(i), { refs: [] }));
+    const months: string[] = [];
+    for (let i = 0; i < 13; i += 1) months.push(drive.addRun("monthly", monthId(i), { refs: [] }));
+    const orphans = [1, 2].map((n) => drive.addPool("main", `unused-${n}.png__aaaa111${n}`, 30));
+    drive.failNext("update", Number.POSITIVE_INFINITY, orphans[1]);
+    const g = loadGuardian(drive);
+
+    const result = runGuardian(g);
+
+    expect(drive.trashCalls).toEqual([folders[30], months[12], orphans[0]]);
+    expect(couldNotFinish(result).text).toContain(`Before it stopped it moved to the Drive trash: daily ${dayId(30)}; monthly ${monthId(12)}; 1 unused file(s) in blobs/.`);
+  });
+
+  it("says the backups were NOT checked and nothing was tidied for a missing setting", () => {
+    const g = loadGuardian(new FakeDrive(), {});
+    const result = runGuardian(g);
+    const alert = couldNotFinish(result);
+    expect(alert.text).toContain("The backups were NOT checked this time. Nothing was tidied.");
+    expect(alert.text).toContain("VAULT_FOLDER_ID is not set");
   });
 });
 
