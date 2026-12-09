@@ -12,7 +12,7 @@ import type { DriveStore } from "./types";
  * compare-and-swap, so when two ticks both saw "free" the last writer's lease stands and the
  * other one backs off. One read-back is not enough: a tick B that read "free" before our write
  * landed can write after our read-back, and both would then read back their own name and run.
- * So after the first read-back we wait LEASE_SETTLE_MS (longer than one Drive write takes) and
+ * So after the first read-back we wait LEASE_SETTLE_MS (longer than the slowest write path of a rival) and
  * read by id again: whoever wrote last is the name left in the file, and everyone else sees it.
  *
  * Two ticks that CREATE the file at the same instant leave two files of that name, each tick
@@ -34,11 +34,13 @@ export const LOCK_FILE = "_tick-lock.json";
 /** A lease younger than this is held. A crashed tick frees its lease by simply getting old. */
 export const LEASE_MS = 90_000;
 /**
- * How long a new lease waits before it is trusted. Longer than one Drive write (200 to 500 ms,
- * with room for a slow one), because that is how late a rival that read "free" before us can
- * still write. It counts inside the function's minute (advance.ts measures from its start).
+ * How long a new lease waits before it is trusted. Longer than the slowest write path of a rival
+ * that read "free" before us, because that is how late it can still write: one write takes 200 to
+ * 500 ms, but a double start plus Drive rate-limit retries was measured at 2.7 to 3.2 s, so 4 s leaves
+ * room for that and a read. It costs 4 s per link and counts inside the function's minute
+ * (advance.ts measures from its start, so the tick's own budget already has it taken off).
  */
-export const LEASE_SETTLE_MS = 2_500;
+export const LEASE_SETTLE_MS = 4_000;
 
 type Lock = { startedAt: number | null; holder: string | null };
 

@@ -1572,7 +1572,7 @@ describe("advanceBackup: the lease settle delay", () => {
   });
 
   it("counts toward the minute: the tidy-up is put off when the settle plus the tick pass 20 seconds", async () => {
-    for (const [tickMs, deferred] of [[17_500, false], [17_501, true]] as const) {
+    for (const [tickMs, deferred] of [[20_000 - LEASE_SETTLE_MS, false], [20_000 - LEASE_SETTLE_MS + 1, true]] as const) {
       const { deps, clock } = rig();
       deps.sleep = async (ms) => {
         clock.t += ms; // the settle really passes

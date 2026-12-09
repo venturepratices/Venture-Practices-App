@@ -367,7 +367,8 @@ describe("takeLease: the settle delay", () => {
     const raw = new MemoryDriveStore();
     expect(await takeLease(raw, RUN, "me", now, { sleep: (ms) => clock.sleep(ms) })).not.toBeNull();
     expect(clock.sleeps).toEqual([LEASE_SETTLE_MS]);
-    expect(LEASE_SETTLE_MS).toBeGreaterThanOrEqual(2_000);
+    // The slowest write path measured (a double start plus Drive rate-limit retries) takes 2.7 to 3.2 s: the settle must outlast it plus a read.
+    expect(LEASE_SETTLE_MS).toBeGreaterThanOrEqual(4_000);
     expect(readLock(raw)).toEqual({ startedAt: T, holder: "me" });
   });
 
