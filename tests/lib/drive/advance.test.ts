@@ -1391,8 +1391,13 @@ describe("advanceBackup: failures", () => {
     expect(text).toMatch(/more than one different key file/i);
     expect(text).toMatch(/Nothing was backed up|nothing was backed up/);
     expect(text).toMatch(/extra files named vault-key\.json/);
-    expect(text).toMatch(/Keep the one you made first/);
+    // The rule is the one of the thrown error (backup-run.ts): the key file that matches the newest manifest, not the oldest.
     expect(text).toMatch(/Do not delete anything until you are sure/);
+    expect(text).toMatch(/Ask your tech helper to open the newest daily folder's manifest.json/);
+    expect(text).toMatch(/keep the vault-key.json whose key id matches its encryption block/);
+    expect(text).toMatch(/the one you made first may be the wrong one/);
+    expect(text).toMatch(/move the other out of the vault by hand and press Back up now/);
+    expect(text).not.toMatch(/Keep the one you made first/);
     expect(text).toMatch(/tech helper/i);
     expect(text).not.toMatch(/unexpected problem/i);
     for (const leak of LEAKS) expect(JSON.stringify(alerts)).not.toContain(leak);

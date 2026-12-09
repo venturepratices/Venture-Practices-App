@@ -308,7 +308,9 @@ function failureLines(error: unknown): string[] {
     // Only two DIFFERENT key files reach here (byte-identical copies are tolerated by the backup).
     return [
       "The vault holds more than one different key file, so it is not clear which key locks it. Nothing was backed up.",
-      "Open the vault folder in Google Drive and look for extra files named vault-key.json. Keep the one you made first. Do not delete anything until you are sure: ask your tech helper before removing the other.",
+      // Same rule as the thrown error (backup-run.ts): the right file is the one that matches the newest manifest, which is
+      // not always the first one that was made (a retry after a lost answer, or a recreated key, can leave the older one wrong).
+      "Open the vault folder in Google Drive and look for extra files named vault-key.json. Do not delete anything until you are sure. Ask your tech helper to open the newest daily folder's manifest.json and keep the vault-key.json whose key id matches its encryption block (the one you made first may be the wrong one). Then move the other out of the vault by hand and press Back up now.",
     ];
   }
   if (error instanceof VaultKeyFileError) {
