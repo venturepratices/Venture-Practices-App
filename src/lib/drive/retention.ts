@@ -273,6 +273,10 @@ async function hasManifestFile(store: DriveStore, folderId: string): Promise<boo
  * false is returned, no error: it is tried again at the next run. A month that
  * ends with only partial runs gets no monthly copy, which is accepted.
  * A run that is not finished at all (no readable manifest) is still an error.
+ *
+ * KNOWN LIMIT (manifests are not signed, so nothing can tell a real one from a planted one): someone who can
+ * add folders can plant `monthly/<this month>` with a valid looking manifest.json. This then returns false, and
+ * that month gets no real monthly copy. Retention keeps such a folder like any other monthly copy.
  */
 export async function promoteMonthly(store: DriveStore, runId: string): Promise<boolean> {
   if (!isRunId(runId)) throw new Error(`"${runId}" is not a run id (YYYY-MM-DD), so it cannot be copied into monthly/`);
