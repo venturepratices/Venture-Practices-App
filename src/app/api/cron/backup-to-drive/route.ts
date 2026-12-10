@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { reportCronFailure } from "@/lib/cron-failure";
 import { advanceBackup } from "@/lib/drive/advance";
 import { MAX_CHAIN, TIDY_LINK_CHAIN, isValidLink, scheduleNextLink, wantsNextLink } from "@/lib/drive/chain";
 import { isRunId } from "@/lib/drive/format";
@@ -76,9 +77,25 @@ export async function GET(request: Request) {
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
     // advanceBackup has already alerted the admins. Only the kind of error is logged, never its text.
-    console.warn(`Drive backup failed (${error instanceof Error ? error.name : "unknown error"})`);
+    const kind = failureKind(error);
+    console.warn(`Drive backup failed (${kind})`);
+    // Sentry hears of it too (every cron route must), but never the raw error: its message, stack or cause can
+    // hold a file name, an id, a URL or key material. A fresh error with the kind only goes instead.
+    await reportCronFailure("backup-to-drive", sanitizedFailure(kind));
     return NextResponse.json({ ok: false, error: "Backup failed" }, { status: 500 });
   }
+}
+
+/** The error's class name when that is a plain identifier, else "unknown error": a name is code-defined, but it is not trusted to be harmless. */
+function failureKind(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,59}$/.test(error.name) ? error.name : "unknown error";
+}
+
+/** What Sentry gets: no message, stack or cause of the original, only its kind. */
+function sanitizedFailure(kind: string): Error {
+  const safe = new Error(`Drive backup failed (${kind})`);
+  safe.name = "DriveBackupFailure";
+  return safe;
 }
 
 /** Absent means a fresh start (0). Otherwise a whole number from 0 to TIDY_LINK_CHAIN (21 only as a tidy link: isValidLink), or null. */

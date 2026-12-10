@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   createGoogleDriveStore: vi.fn(),
   createBlobSource: vi.fn(),
   createDatabaseSnapshot: vi.fn(),
+  report: vi.fn(),
 }));
 
 vi.mock("next/server", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/server")>()), after: m.after }));
@@ -35,6 +36,8 @@ vi.mock("@/lib/drive/tick-lease", async (importOriginal) => {
   return { ...real, takeLease: (...args: Parameters<typeof real.takeLease>) => real.takeLease(args[0], args[1], args[2], args[3], { ...args[4], settleMs: 0 }) };
 });
 vi.mock("@/lib/drive/alerts", () => ({ alertAdmins: m.alertAdmins }));
+// The Sentry report of a failed cron (src/lib/cron-failure.ts): replaced, so what the route hands it can be looked at.
+vi.mock("@/lib/cron-failure", () => ({ reportCronFailure: m.report }));
 vi.mock("@/lib/drive/google-store", () => ({ createGoogleDriveStore: m.createGoogleDriveStore }));
 vi.mock("@/lib/drive/blob-source", () => ({ createBlobSource: m.createBlobSource }));
 vi.mock("@/lib/backup", () => ({ createDatabaseSnapshot: m.createDatabaseSnapshot }));
@@ -77,6 +80,8 @@ beforeEach(() => {
   m.createGoogleDriveStore.mockReset();
   m.createBlobSource.mockReset();
   m.createDatabaseSnapshot.mockReset();
+  m.report.mockReset();
+  m.report.mockResolvedValue(undefined);
   advance.mockReset();
   advance.mockResolvedValue(result());
   m.advance = advance;
@@ -422,6 +427,97 @@ describe("GET /api/cron/backup-to-drive: failures", () => {
     expect(consoleText()).not.toContain("SECRET-RAW-TEXT");
     expect(consoleText()).not.toContain("user:pass");
     expect(consoleText()).not.toContain(SECRET);
+  });
+});
+
+describe("GET /api/cron/backup-to-drive: telling Sentry about a failure (and never what the error says)", () => {
+  const FILE_ID = "1AbCdEfGhIjKlMnOpQrStUvWx";
+  const LEAK = `Google Drive refused file ${FILE_ID} (tables/tasks.part-0001.json.gz) for Bearer ${SECRET} at https://www.googleapis.com/upload/drive/v3/files?upload_id=SECRET-SESSION`;
+  const LEAKS = [SECRET, FILE_ID, "tasks.part", "googleapis", "SECRET-SESSION", "Bearer"];
+
+  /** Everything Sentry could be handed from a reported error: its name, message, stack, cause and own fields. */
+  function everythingIn(reported: unknown): string {
+    const e = reported as Error & { cause?: unknown };
+    return JSON.stringify([e.name, e.message, e.stack, e.cause, Object.getOwnPropertyNames(e), Object.entries(e)]);
+  }
+
+  it("answers the fixed 500 and reports ONE sanitized failure, tagged by the job, when the backup throws", async () => {
+    class DriveHttpError extends Error {
+      constructor(message: string) {
+        super(message, { cause: new Error(`inner ${FILE_ID}`) });
+        this.name = "DriveHttpError";
+      }
+    }
+    advance.mockRejectedValue(new DriveHttpError(LEAK));
+
+    const res = await route.GET(request());
+
+    expect(res.status).toBe(500);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ ok: false, error: "Backup failed" });
+    expect(m.report).toHaveBeenCalledTimes(1);
+    const [job, reported] = m.report.mock.calls[0];
+    expect(job).toBe("backup-to-drive");
+    expect(reported).toBeInstanceOf(Error);
+    expect((reported as Error).name).toBe("DriveBackupFailure");
+    expect((reported as Error).message).toBe("Drive backup failed (DriveHttpError)");
+    expect((reported as Error & { cause?: unknown }).cause).toBeUndefined();
+    for (const leak of LEAKS) {
+      expect(everythingIn(reported)).not.toContain(leak);
+      expect(text).not.toContain(leak);
+      expect(consoleText()).not.toContain(leak);
+    }
+  });
+
+  it("reports the kind of failure as 'unknown error' when what was thrown is not an Error, never its text", async () => {
+    advance.mockRejectedValue(LEAK);
+    const res = await route.GET(request());
+    expect(res.status).toBe(500);
+    expect(m.report).toHaveBeenCalledTimes(1);
+    expect((m.report.mock.calls[0][1] as Error).message).toBe("Drive backup failed (unknown error)");
+    for (const leak of LEAKS) expect(everythingIn(m.report.mock.calls[0][1])).not.toContain(leak);
+  });
+
+  it("does not pass on an error name that is not a plain identifier (a name could be set to anything)", async () => {
+    for (const name of [`SECRET-NAME ${SECRET}`, "has spaces", "", "A".repeat(200), "tables/x.gz"]) {
+      m.report.mockClear();
+      const failure = new Error("x");
+      failure.name = name;
+      advance.mockRejectedValue(failure);
+      await route.GET(request());
+      expect((m.report.mock.calls[0][1] as Error).message, name).toBe("Drive backup failed (unknown error)");
+    }
+  });
+
+  it("waits for the report before it answers (a function can be frozen the moment it answers)", async () => {
+    let finished = false;
+    m.report.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      finished = true;
+    });
+    advance.mockRejectedValue(new Error("boom"));
+    const res = await route.GET(request());
+    expect(res.status).toBe(500);
+    expect(finished).toBe(true);
+  });
+
+  it("reports nothing when the backup does not throw: finished, unfinished (and chaining), put off, skipped, refused", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}")));
+    for (const [answer, query] of [
+      [result(), ""],
+      [result({ status: "in-progress", remaining: 9 }), "?chain=2&run=2026-12-03"],
+      [result({ tidyDeferred: true }), "?chain=2&run=2026-12-03"],
+      [{ skipped: "drive-not-configured" }, ""],
+      [{ skipped: "tick-in-progress" }, ""],
+    ] as const) {
+      advance.mockResolvedValue(answer);
+      const res = await route.GET(request(query));
+      expect(res.status).toBe(200);
+    }
+    for (const [query, authorization] of [["", null], ["", "Bearer wrong"], ["?chain=abc", `Bearer ${SECRET}`], ["?run=not-a-date", `Bearer ${SECRET}`], ["?chain=21", `Bearer ${SECRET}`]] as const) {
+      await route.GET(request(query, authorization));
+    }
+    expect(m.report).not.toHaveBeenCalled();
   });
 });
 
