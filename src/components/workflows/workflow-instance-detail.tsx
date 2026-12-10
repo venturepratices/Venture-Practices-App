@@ -8,6 +8,7 @@ import { WorkflowInstanceControls } from "@/components/workflows/workflow-instan
 import { WORKFLOW_STATUS_LABEL, WORKFLOW_STATUS_TONE } from "@/components/workflows/workflow-instance-card";
 import { WorkflowPipeline } from "@/components/workflows/workflow-pipeline";
 import { WorkflowSummaryCard } from "@/components/workflows/workflow-summary-card";
+import { StageNameEditor } from "@/components/workflows/stage-name-editor";
 import { NewTaskInput } from "@/components/tasks/new-task-input";
 import { TaskListHeader, TaskRow } from "@/components/tasks/task-row";
 import { StatusPillBase } from "@/components/ui/status-pill";
@@ -124,13 +125,21 @@ export function WorkflowInstanceDetail({
             No stages yet — add one below to start building this project&apos;s pipeline.
           </p>
         ) : (
-          snapshot.map((stage) => {
+          snapshot.map((stage, stageIndex) => {
             const stageTasks = tasksByStage[stage.sequenceNumber] ?? [];
             const unassignedCount = stageTasks.filter((t) => t.assignees.length === 0).length;
             return (
               <div key={stage.sequenceNumber}>
                 <div className="flex items-center gap-2">
-                  <p className="text-base font-bold text-foreground">{stage.name}</p>
+                  {canManage && instance.status === "ACTIVE" ? (
+                    <StageNameEditor
+                      instanceId={instance.id}
+                      stageIndex={stageIndex}
+                      existingStages={snapshot.map((s) => ({ name: s.name, description: s.description }))}
+                    />
+                  ) : (
+                    <p className="text-base font-bold text-foreground">{stage.name}</p>
+                  )}
                   {unassignedCount > 0 ? (
                     <span className="rounded-full bg-status-warning px-1.5 py-0.5 text-[10px] font-bold text-status-warning-foreground">
                       {unassignedCount} unassigned
