@@ -18,9 +18,11 @@ const PANEL_TONE: Record<PanelTone, string> = {
   info: "border-accent-foreground/20 bg-accent text-accent-foreground",
 };
 
-function Panel({ tone, icon: Icon, spin, role = "status", children }: { tone: PanelTone; icon: LucideIcon; spin?: boolean; role?: "status" | "alert" | null; children: React.ReactNode }) {
+// A panel is never a live region of its own: the dialog has one always-present region (see restore-dialog-body.tsx)
+// and a panel added to it is announced once. A second role="status" inside it would be read out twice.
+function Panel({ tone, icon: Icon, spin, children }: { tone: PanelTone; icon: LucideIcon; spin?: boolean; children: React.ReactNode }) {
   return (
-    <div role={role ?? undefined} className={cn("grid grid-cols-[20px_minmax(0,1fr)] gap-2.5 rounded-lg border p-3", PANEL_TONE[tone])}>
+    <div className={cn("grid grid-cols-[20px_minmax(0,1fr)] gap-2.5 rounded-lg border p-3", PANEL_TONE[tone])}>
       <Icon className={cn("mt-px size-5", spin && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
       <div className="min-w-0 text-sm leading-5 [&_b]:font-semibold">{children}</div>
     </div>
@@ -161,7 +163,7 @@ export function ReplacePanel({ run }: { run: BackupRunRow }) {
     <>Point a new copy of the app at the new database.</>,
   ];
   return (
-    <Panel tone="bad" icon={TriangleAlert} role={null}>
+    <Panel tone="bad" icon={TriangleAlert}>
       <p className={body}>
         <b>This can&apos;t be done from the browser on purpose.</b> It would erase everything in the live app. Here are the exact steps:
       </p>

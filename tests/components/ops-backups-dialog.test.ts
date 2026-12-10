@@ -52,6 +52,26 @@ const text = (html: string) =>
     .replace(/\s+/g, " ");
 const buttons = (html: string) => html.match(/<button\b/g)?.length ?? 0;
 
+/** The opening tag and the inner HTML of the dialog's results live region (the one element with aria-live), or null. */
+function liveRegion(html: string): { tag: string; inner: string } | null {
+  const open = html.match(/<div\b[^>]*aria-live="polite"[^>]*>/);
+  if (!open || open.index === undefined) return null;
+  let depth = 1;
+  let at = open.index + open[0].length;
+  while (depth > 0) {
+    const next = /<(\/?)div\b/g;
+    next.lastIndex = at;
+    const m = next.exec(html);
+    if (!m) return null;
+    depth += m[1] ? -1 : 1;
+    at = m.index + 1;
+    if (depth === 0) return { tag: open[0], inner: html.slice(open.index + open[0].length, m.index) };
+  }
+  return null;
+}
+/** Anything that takes an element out of what a screen reader can see. */
+const HIDING = /(^|[\s:"])(hidden|invisible|sr-only)([\s=">]|$)|display:\s*none|aria-hidden="true"/;
+
 beforeEach(() => vi.clearAllMocks());
 
 describe("the restore dialog header", () => {
@@ -198,7 +218,7 @@ describe("Check this backup", () => {
     expect(text(html)).toContain("128,402 records");
     expect(text(html)).toContain("opened with your key");
     expect(text(html)).toContain("Nothing was changed");
-    expect(html).toContain('role="status"');
+    expect(liveRegion(html)?.inner).toContain("Backup is intact");
   });
 
   it("does not call it fully checked when the key was not used", () => {
@@ -282,9 +302,59 @@ describe("Run practice restore", () => {
 });
 
 describe("what the dialog may show", () => {
-  it("announces results politely, in a region that is always there", () => {
-    expect(body()).toMatch(/aria-live="polite"/);
-    expect(body({ phase: "done", outcome: { kind: "check", ok: true, keyChecked: true, problems: [] } })).toMatch(/aria-live="polite"/);
+  it("has the results live region in the very first markup, before any result, and nothing hides it", () => {
+    const first = liveRegion(body());
+    expect(first, "the live region must be rendered while there is no result yet").not.toBeNull();
+    expect(first?.tag).toContain('aria-live="polite"');
+    expect(first?.tag).not.toMatch(HIDING);
+    // Nothing in it yet: a screen reader announces what is ADDED to a region it already knows.
+    expect(first?.inner.trim()).toBe("");
+  });
+
+  it("keeps the same region, still not hidden, and puts the result inside it", () => {
+    const before = liveRegion(body());
+    const intact = liveRegion(body({ phase: "done", outcome: { kind: "check", ok: true, keyChecked: true, problems: [] } }));
+    expect(intact?.tag).toBe(before?.tag);
+    expect(intact?.tag).not.toMatch(HIDING);
+    expect(text(intact?.inner ?? "")).toContain("Backup is intact");
+    const practice = liveRegion(body({ choice: "practice", scratchReady: true, phase: "done", outcome: { kind: "practice", ok: true, mismatches: [], message: "x" } }));
+    expect(text(practice?.inner ?? "")).toContain("Practice restore passed");
+    const failed = liveRegion(body({ phase: "done", outcome: { kind: "failed", what: "check" } }));
+    expect(text(failed?.inner ?? "")).toContain(FAILED.check);
+    const running = liveRegion(body({ phase: "running" }));
+    expect(text(running?.inner ?? "")).toContain("Checking every record and file");
+  });
+
+  it("holds the live region while nothing has happened without making it a hidden or collapsed box", () => {
+    // empty:hidden (display: none while empty) made the region and its first result appear in one go,
+    // which NVDA and JAWS with Chrome often do not announce.
+    for (const choice of ["check", "practice", "replace"] as const) {
+      const region = liveRegion(body({ choice, scratchReady: true }));
+      expect(region?.tag, choice).not.toMatch(HIDING);
+    }
+  });
+
+  it("announces through that one region only: no panel inside it is a second live region", () => {
+    const states: Partial<BodyProps>[] = [
+      { phase: "running" },
+      { phase: "done", outcome: { kind: "check", ok: true, keyChecked: true, problems: [] } },
+      { phase: "done", outcome: { kind: "check", ok: false, keyChecked: false, problems: ["A stored file failed its check."] } },
+      { phase: "done", outcome: { kind: "failed", what: "check" } },
+      { choice: "practice", scratchReady: true, phase: "done", outcome: { kind: "practice", ok: false, mismatches: [["a", 1, 2]], message: "x" } },
+      { choice: "replace" },
+      { busyElsewhere: true },
+    ];
+    for (const state of states) {
+      const region = liveRegion(body(state));
+      expect(region, JSON.stringify(state)).not.toBeNull();
+      expect(region?.inner, JSON.stringify(state)).not.toMatch(/aria-live=|role="(status|alert|log)"/);
+    }
+  });
+
+  it("keeps the Replace live data steps out of the live region, so choosing it does not read a page of steps aloud", () => {
+    const html = body({ choice: "replace" });
+    expect(liveRegion(html)?.inner.trim()).toBe("");
+    expect(html).toContain("This can&#x27;t be done from the browser on purpose.");
   });
 
   it("shows a calm fixed sentence, never raw text, when an action could not be run", () => {

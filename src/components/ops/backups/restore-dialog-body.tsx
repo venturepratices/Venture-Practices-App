@@ -198,8 +198,10 @@ export function RestoreDialogBody({ run, scratchReady, choice, phase, outcome, b
         />
       </fieldset>
 
-      <div aria-live="polite" className="grid gap-2 empty:hidden">
-        {replace ? <ReplacePanel run={run} /> : null}
+      {replace ? <ReplacePanel run={run} /> : null}
+      {/* The one live region for results. It is always rendered, so a screen reader already knows it when a result is
+          added to it; while empty it is taken out of the layout (absolute, zero size) but never display: none. */}
+      <div aria-live="polite" className="grid gap-2 empty:absolute">
         {!replace && phase === "running" ? <RunningPanel what={choice === "check" ? "check" : "practice"} /> : null}
         {!replace && phase === "done" && outcome ? <OutcomePanel run={run} outcome={outcome} /> : null}
         {!replace && phase === "idle" && busyElsewhere ? <BusyPanel /> : null}
