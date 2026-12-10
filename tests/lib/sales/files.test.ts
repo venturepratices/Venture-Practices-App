@@ -67,6 +67,11 @@ const db = {
       const where = args.where;
       if (!file || file.id !== where.id) return null;
       if ("archivedAt" in where && file.archivedAt !== where.archivedAt) return null;
+      if ("leadId" in where) {
+        // The lead-side lookup: a file with no deal, on a live lead this person may see.
+        if (where.dealId !== null || file.dealId !== null || file.leadId == null) return null;
+        return file.lead && dealMatches(file.lead as Row, where.lead as Row) ? file : null;
+      }
       if (file.dealId === null) return null;
       if (!dealMatches(file.deal as Row, where.deal as Row)) return null;
       return file;
@@ -619,6 +624,73 @@ describe("GET /api/sales/files/[fileId]", () => {
     expect(res.status).toBe(403);
     expect(db.salesFile.findFirst).not.toHaveBeenCalled();
     expect(blob.get).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/sales/files/[fileId] for a file on a lead", () => {
+  const ctx = { params: Promise.resolve({ fileId: "f1" }) };
+  const download = () => fileRoute.GET(new Request(`${BASE}/files/f1`, { headers: HEADERS }), ctx);
+  const stored = (bytes: Uint8Array) => ({
+    statusCode: 200,
+    stream: new Response(bytes as BlobPart).body,
+    headers: new Headers(),
+    blob: { contentType: "application/pdf", size: bytes.length, pathname: "sales-files/abc.pdf" },
+  });
+  const leadFile = (extra: Row = {}) =>
+    fileRow({ dealId: null, deal: null, leadId: "l1", lead: { id: "l1", ownerId: "r", archivedAt: null }, ...extra });
+
+  it("lets the lead's owner download it, through the app, as an attachment", async () => {
+    state.file = leadFile();
+    blob.get.mockResolvedValue(stored(pdf()));
+    const res = await download();
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toContain("attachment");
+    expect(res.headers.get("content-security-policy")).toBe("sandbox");
+    expect(blob.get).toHaveBeenCalledWith("sales-files/abc.pdf", { access: "private" });
+    // The who-can-see check is the lead's own, and no deal may be attached.
+    expect(db.salesFile.findFirst.mock.calls.map((call) => call[0].where)).toContainEqual({
+      id: "f1",
+      archivedAt: null,
+      dealId: null,
+      leadId: { not: null },
+      lead: { archivedAt: null, ownerId: "r" },
+    });
+  });
+
+  it("lets someone who sees everyone's leads, and an admin, download it", async () => {
+    for (const actor of [seesAll, admin]) {
+      requireSalesUserMock.mockResolvedValue(actor);
+      state.file = leadFile({ lead: { id: "l1", ownerId: "b", archivedAt: null } });
+      blob.get.mockResolvedValue(stored(pdf()));
+
+      expect((await download()).status).toBe(200);
+    }
+  });
+
+  it.each([
+    ["another rep's lead", () => (state.file = leadFile({ lead: { id: "l1", ownerId: "b", archivedAt: null } }))],
+    ["a deleted lead", () => (state.file = leadFile({ lead: { id: "l1", ownerId: "r", archivedAt: now } }))],
+    ["a removed file", () => (state.file = leadFile({ archivedAt: now }))],
+    ["a file that is also on a deal (the deal's rules decide that one)", () => (state.file = leadFile({ dealId: "d1", deal: { id: "d1", ownerId: "b", archivedAt: null } }))],
+  ])("answers 404 for a file on %s, without asking the store", async (_name, arrange) => {
+    arrange();
+    blob.get.mockResolvedValue(stored(pdf()));
+    const res = await download();
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "File not found." });
+    expect(blob.get).not.toHaveBeenCalled();
+  });
+
+  it("never fetches a stored path outside sales-files/, even for the lead's owner", async () => {
+    state.file = leadFile({ blobPathname: "backups/2026-11-05.json" });
+    blob.get.mockResolvedValue(stored(pdf()));
+    const res = await download();
+
+    expect(res.status).toBe(404);
+    expect(blob.get).not.toHaveBeenCalled();
+    expect(await findFileForDownload(rep, "f1", db as never)).toBeNull();
   });
 });
 

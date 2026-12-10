@@ -49,7 +49,12 @@ const full: LeadIntake = {
 };
 
 const zipField: Row = { id: "f1", key: "practice-zip", label: "Practice ZIP", fieldType: "TEXT", options: [] };
-const existingPerson: Row = { id: "p-existing", name: "Jane Doe", organizationId: "org-old", organization: { id: "org-old", name: "Old Practice" } };
+const existingPerson: Row = {
+  id: "p-existing",
+  name: "Jane Doe",
+  organizationId: "org-old",
+  organization: { id: "org-old", name: "Old Practice", archivedAt: null },
+};
 
 type Fake = {
   activeLead?: Row | null;
@@ -84,7 +89,7 @@ function makeTx(fake: Fake = {}) {
       }),
     },
     salesPerson: {
-      findFirst: vi.fn(async ({ where }: { where: Row }) => {
+      findFirst: vi.fn(async ({ where }: { where: Row; select?: Row }) => {
         calls.push("person.find");
         if ("emailKey" in where) return fake.personByEmail ?? null;
         if ("phoneKey" in where) return fake.personByPhone ?? null;
@@ -310,6 +315,23 @@ describe("createLeadFromIntake: people and practices that are already there", ()
     expect(result).toMatchObject({ title: "Old Practice" });
     expect(tx.salesOrganization.findFirst).not.toHaveBeenCalled();
     expect(tx.salesLead.create.mock.calls[0][0].data).toMatchObject({ organizationId: "org-old", personId: "p-existing" });
+  });
+
+  it("does not put a new lead on a found person's archived practice: it goes on the person alone", async () => {
+    const archivedPractice = { ...existingPerson, organization: { id: "org-old", name: "Old Practice", archivedAt: new Date("2026-11-30T10:00:00Z") } };
+    const { result, tx } = await run(
+      { ...full, practiceName: null, practiceZip: null },
+      makeTx({ personByEmail: archivedPractice }),
+    );
+    expect(result).toMatchObject({ title: "Jane Doe" });
+    expect(tx.salesOrganization.findFirst).not.toHaveBeenCalled();
+    expect(tx.salesOrganization.create).not.toHaveBeenCalled();
+    expect(tx.salesLead.create.mock.calls[0][0].data).toMatchObject({ organizationId: null, personId: "p-existing" });
+  });
+
+  it("asks for the found person's practice with its archive date, so an archived one can be told apart", async () => {
+    const { tx } = await run({ ...full, practiceName: null, practiceZip: null }, makeTx({ personByEmail: existingPerson }));
+    expect(tx.salesPerson.findFirst.mock.calls[0][0].select?.organization).toEqual({ select: { id: true, name: true, archivedAt: true } });
   });
 });
 

@@ -64,8 +64,8 @@ function lead(extra: Partial<LeadPanelData> = {}, leadExtra: Partial<LeadPanelDa
       source: "Check Availability form",
       createdAt: "2026-11-02T15:00:00.000Z",
       owner: { id: "b", name: "Ben S." },
-      organization: { id: "o1", name: "Crestview Dental" },
-      person: { id: "p1", name: "Laura B.", email: null },
+      organization: { id: "o1", name: "Crestview Dental", phone: null },
+      person: { id: "p1", name: "Laura B.", email: null, phone: null, canEdit: true },
       ...leadExtra,
     },
     convertedDeal: null,
@@ -77,6 +77,8 @@ function lead(extra: Partial<LeadPanelData> = {}, leadExtra: Partial<LeadPanelDa
     ],
     canEdit: true,
     canRestore: false,
+    notes: [],
+    files: [],
     ...extra,
   };
 }
@@ -129,6 +131,57 @@ describe("the lead panel (server render)", () => {
     expect(bare).toContain('aria-label="Add organization"');
     expect(words(bare)).toContain("No person yet");
     expect(words(bare)).toContain("No organization yet");
+  });
+
+  describe("the Contact card", () => {
+    const withContact = (person: Partial<NonNullable<LeadPanelData["lead"]["person"]>> = {}) =>
+      lead(
+        {},
+        {
+          person: { id: "p1", name: "Laura B.", email: "laura@crestview.example", phone: "(512) 555-0142", canEdit: true, ...person },
+          organization: { id: "o1", name: "Crestview Dental", phone: "(512) 555-0100" },
+        },
+      );
+
+    it("opens the body with the person's email and phone as real links, above the warning and the note box", () => {
+      const html = render(withContact());
+
+      expect(html).toContain('href="mailto:laura@crestview.example"');
+      expect(html).toContain('href="tel:5125550142"');
+      expect(html).toContain('href="tel:5125550100"');
+      const card = html.indexOf('aria-label="Contact"');
+      expect(card).toBeGreaterThan(-1);
+      expect(card).toBeLessThan(html.indexOf("No next step."));
+      expect(card).toBeLessThan(html.indexOf('aria-label="Add to this lead"'));
+      // The Gmail section is untouched.
+      expect(words(html)).toContain("Gmail");
+    });
+
+    it("puts an Add phone tap target where a missing phone would be, and no pencil beside a value already there", () => {
+      const html = render(withContact({ phone: null }));
+
+      expect(html).toContain('aria-label="Add phone"');
+      expect(html).not.toContain('aria-label="Edit email"');
+      expect(html).not.toContain('aria-label="Edit phone"');
+    });
+
+    it("offers no Add to someone who may not change the contact", () => {
+      const html = render(withContact({ phone: null, canEdit: false }));
+
+      expect(html).not.toContain('aria-label="Add phone"');
+      expect(words(html)).toContain("Not on file");
+    });
+
+    it("says so when the lead has no person, and the Person row carries the mark Add person looks for", () => {
+      const bare = render(lead({}, { person: null }));
+
+      expect(words(bare)).toContain("No person on this lead yet");
+      expect(bare).toContain('data-contact-action="person"');
+      // A lead that can no longer be changed offers no way to add one.
+      const archived = render(lead({ canEdit: false, canRestore: false }, { person: null, status: "ARCHIVED" }));
+      expect(words(archived)).toContain("No person on this lead yet");
+      expect(archived).not.toContain('aria-label="Add person"');
+    });
   });
 
   it("a lead with a next step shows no warning", () => {
@@ -260,5 +313,95 @@ describe("the lead panel's wiring", () => {
     expect(panel).not.toContain("DEAL_PANEL_ATTRIBUTE");
     expect(panel).toMatch(/\[data-lead-id=/);
     expect(source("src/components/sales/deal-panel.tsx")).toContain("activePanel(searchParams)");
+  });
+});
+
+describe("the lead panel's Notes and Files", () => {
+  const file = (extra: Partial<LeadPanelData["files"][number]> = {}): LeadPanelData["files"][number] => ({
+    id: "f1",
+    name: "Menu.pdf",
+    sizeBytes: 204800,
+    contentType: "application/pdf",
+    stageName: null,
+    uploadedBy: "Rachel P.",
+    createdAt: "2026-11-03T15:00:00.000Z",
+    canRemove: false,
+    ...extra,
+  });
+  const note = (extra: Partial<LeadPanelData["notes"][number]> = {}): LeadPanelData["notes"][number] => ({
+    id: "n1",
+    body: "Called, left a message.",
+    authorName: "Ben S.",
+    createdAt: "2026-11-04T15:00:00.000Z",
+    source: "lead",
+    ...extra,
+  });
+
+  it("lists the notes on the lead, its person and its practice, each tagged with where it lives", () => {
+    const html = render(
+      lead({
+        notes: [
+          note({ id: "n3", body: "Loves the demo.", source: "person" }),
+          note({ id: "n2", body: "Closed on Fridays.", source: "organization" }),
+          note(),
+        ],
+      }),
+    );
+    const text = words(html);
+
+    expect(text).toContain("Notes");
+    for (const body of ["Loves the demo.", "Closed on Fridays.", "Called, left a message."]) expect(text, body).toContain(body);
+    for (const label of ["Note on person", "Note on practice", "Note on lead"]) expect(text, label).toContain(label);
+  });
+
+  it("shows three notes and a button for the rest", () => {
+    const notes = [1, 2, 3, 4, 5].map((n) => note({ id: "n" + n, body: "note number " + n }));
+    const html = render(lead({ notes }));
+
+    expect(words(html)).toContain("note number 3");
+    expect(words(html)).not.toContain("note number 4");
+    expect(words(html)).toContain("Show all 5 notes");
+  });
+
+  it("has no Notes section when there are no notes", () => {
+    expect(render(lead())).not.toMatch(/<h3[^>]*>Notes<\/h3>/);
+  });
+
+  it("lists the lead's files with a Download link and nothing to remove or add", () => {
+    const html = render(lead({ files: [file(), file({ id: "f2", name: "Photos.png", contentType: "image/png" })] }));
+    const text = words(html);
+
+    expect(text).toContain("Menu.pdf");
+    expect(text).toContain("Photos.png");
+    expect(html).toContain('href="/api/sales/files/f1"');
+    expect(html).toContain('href="/api/sales/files/f2"');
+    expect(html).toContain('aria-label="Download Menu.pdf"');
+    // Read-only: a lead's files are not added or removed from here.
+    expect(html).not.toMatch(/aria-label="Remove /);
+    expect(text).not.toContain("Add a file");
+    expect(text).not.toContain("No files yet");
+  });
+
+  it("has no Files section at all when the lead has no files", () => {
+    const html = render(lead());
+
+    expect(words(html)).not.toContain("No files yet");
+    expect(html).not.toMatch(/<h3[^>]*>Files/);
+  });
+
+  it("puts Files before Details and Notes after it, as on a deal", () => {
+    const html = render(lead({ files: [file()], notes: [note()] }));
+    const at = (marker: string) => html.indexOf(marker);
+
+    expect(at(">Files")).toBeGreaterThan(-1);
+    expect(at(">Files")).toBeLessThan(at(">Details<"));
+    expect(at(">Details<")).toBeLessThan(at(">Notes<"));
+  });
+
+  it("still shows them on a converted lead, read-only like the rest of it", () => {
+    const html = render(lead({ files: [file()], notes: [note()], canEdit: false }, { status: "CONVERTED" }));
+
+    expect(html).toContain('href="/api/sales/files/f1"');
+    expect(words(html)).toContain("Called, left a message.");
   });
 });

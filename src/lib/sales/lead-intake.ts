@@ -40,13 +40,13 @@ export type IntakeResult =
   | { created: false; leadId: string };
 
 type Contact = { id: string; name: string };
-type FoundPerson = Contact & { organizationId: string | null; organization: Contact | null };
+type FoundPerson = Contact & { organizationId: string | null; organization: (Contact & { archivedAt: Date | null }) | null };
 
 const PERSON_SELECT = {
   id: true,
   name: true,
   organizationId: true,
-  organization: { select: { id: true, name: true } },
+  organization: { select: { id: true, name: true, archivedAt: true } },
 } satisfies Prisma.SalesPersonSelect;
 
 /** One lock name per identity sent, sorted so two requests always take them in the same order. */
@@ -201,7 +201,8 @@ export async function findOrMakeLead(tx: Prisma.TransactionClient, intake: LeadI
 
   const organization = intake.practiceName
     ? await findOrMakeOrganization(tx, { ...intake, practiceName: intake.practiceName }, ownerId, meta)
-    : (found?.organization ?? null);
+    : // The found person's own practice, unless it was archived: that is hidden everywhere, so no new lead goes on it.
+      (found?.organization?.archivedAt === null ? found.organization : null);
   const person = found ?? (intake.personName ? await makePerson(tx, { ...intake, personName: intake.personName }, organization?.id ?? null, ownerId, meta) : null);
 
   const fields = {

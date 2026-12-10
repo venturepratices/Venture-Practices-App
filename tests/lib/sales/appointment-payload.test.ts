@@ -149,6 +149,23 @@ describe("parseLeadIntake: a booking", () => {
     });
   });
 
+  it.each(["soon", "{{appointment.start_time}}", "Invalid Date"])(
+    "takes the calendar block's start when Custom Data's start (%j) cannot be read",
+    (unreadable) => {
+      const a = appointment({
+        ...BOOKED,
+        customData: { ...BOOKED.customData, appointment_start: unreadable },
+        calendar: { startTime: "2026-12-01 10:00:00" },
+      });
+      expect(a.start).toEqual(new Date("2026-12-01T15:00:00Z"));
+    },
+  );
+
+  it("takes the calendar block's end when Custom Data's end cannot be read", () => {
+    const a = appointment({ ...BOOKED, customData: { ...BOOKED.customData, appointment_end: "later" }, calendar: { endTime: "2026-11-30 15:00:00" } });
+    expect(a.end).toEqual(new Date("2026-11-30T20:00:00Z"));
+  });
+
   it("prefers Custom Data over the calendar block", () => {
     const a = appointment({ ...BOOKED, calendar: { appointmentId: "other", startTime: "2026-01-01 10:00:00", title: "Other" } });
     expect(a).toMatchObject({ appointmentId: "appt-1", title: "New Mover Mail Demo", start: new Date("2026-11-30T19:00:00Z") });
@@ -218,6 +235,14 @@ describe("parseLeadIntake: appointment events that cannot work are refused", () 
   ])("a booking with %s as the start", (_label, start) => {
     const customData = { ...BOOKED.customData, appointment_start: start };
     expect(rejected({ ...BOOKED, customData })).toMatch(/appointment_start/);
+  });
+
+  it("a booking whose start cannot be read says what it was sent, so a workflow's log shows what HighLevel wrote", () => {
+    const sent = (start: unknown) => rejected({ ...BOOKED, customData: { ...BOOKED.customData, appointment_start: start } });
+    expect(sent("Thursday the 3rd, ish")).toContain('Received "Thursday the 3rd, ish".');
+    expect(sent("")).toContain("Received nothing.");
+    expect(sent(`${"x".repeat(150)}`)).toContain(`Received "${"x".repeat(100)}".`);
+    expect(sent('a"\nb')).toContain('Received "a\\"\\nb".');
   });
 
   it("a booking with nobody to name", () => {

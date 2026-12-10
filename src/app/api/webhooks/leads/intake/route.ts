@@ -37,7 +37,9 @@ const reply = (body: Record<string, unknown>, status = 200) => NextResponse.json
  * a second secret that is also accepted, so the secret can be changed without a
  * gap. With neither set the route is off (503). A wrong header secret is
  * refused before the body is read. Nothing in the request is stored or logged
- * beyond the lead's own fields.
+ * beyond the lead's own fields, except that a booking refused for an unreadable
+ * start time answers (and logs) the start text it was sent, so the real text
+ * shows in HighLevel's workflow history.
  *
  * Answers: 401 wrong or missing secret; 413 and 400 for a body that is too
  * large or not JSON; 429 when the link has made too many leads (or, for an

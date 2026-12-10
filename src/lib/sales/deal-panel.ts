@@ -2,6 +2,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { SalesActivityType, SalesDealStatus } from "@/generated/prisma/enums";
 import { prisma } from "@/lib/prisma";
 import { canEditDeal, type SalesActor } from "@/lib/sales/access";
+import { canEditContact } from "@/lib/sales/contact-access";
 import {
   BOARD_PIPELINE_SELECT,
   isBoardPipeline,
@@ -104,8 +105,10 @@ export type DealPanelData = {
     lostComment: string | null;
     source: string | null;
     owner: SalesMemberOption;
-    organization: { id: string; name: string } | null;
-    person: { id: string; name: string; email: string | null } | null;
+    /** The practice, with its phone for the Contact card. */
+    organization: { id: string; name: string; phone: string | null } | null;
+    /** The person, with the email and phone the Contact card shows. `canEdit`: the contact's owner or an admin may fill them in from the card. */
+    person: { id: string; name: string; email: string | null; phone: string | null; canEdit: boolean } | null;
     /** The app-time day the deal should close, "YYYY-MM-DD", or null when none is set (the forecast counts it under "No close date"). */
     expectedCloseDate: string | null;
   };
@@ -139,8 +142,9 @@ const PANEL_DEAL_SELECT = {
   personId: true,
   organizationId: true,
   owner: { select: { id: true, name: true } },
-  organization: { select: { id: true, name: true } },
-  person: { select: { id: true, name: true, email: true } },
+  organization: { select: { id: true, name: true, phone: true } },
+  // ownerId only decides `canEdit`; it is never sent on.
+  person: { select: { id: true, name: true, email: true, phone: true, ownerId: true } },
   expectedCloseDate: true,
   pipeline: { select: BOARD_PIPELINE_SELECT },
 } satisfies Prisma.SalesDealSelect;
@@ -221,7 +225,15 @@ export async function loadDealPanel(
       source: deal.source,
       owner: deal.owner,
       organization: deal.organization,
-      person: deal.person,
+      person: deal.person
+        ? {
+            id: deal.person.id,
+            name: deal.person.name,
+            email: deal.person.email,
+            phone: deal.person.phone,
+            canEdit: canEditContact(actor, deal.person),
+          }
+        : null,
       expectedCloseDate: deal.expectedCloseDate ? dateInputValue(deal.expectedCloseDate) : null,
     },
     pipeline: { id: pipeline.id, key: pipeline.key, name: pipeline.name, kind: pipeline.kind },

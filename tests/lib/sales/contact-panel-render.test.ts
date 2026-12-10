@@ -55,7 +55,7 @@ function personPanel(overrides: Partial<PersonPanelData["person"]> = {}, panel: 
       email: "sarah@oak.example",
       phone: "(512) 555-0142",
       role: "Office manager",
-      organization: { id: "o1", name: "Oak Creek Dental", visible: true },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: null, visible: true },
       owner: OWNER,
       createdAt: "2026-11-02T15:00:00.000Z",
       ...overrides,
@@ -214,7 +214,7 @@ describe("ContactPanelBody keeps a hidden organization out of the link", () => {
     const html = clean(
       renderToString(
         createElement(ContactPanelBody, {
-          data: personPanel({ organization: { id: "o-hidden", name: "Bright Smile Dental", visible: false } }),
+          data: personPanel({ organization: { id: "o-hidden", name: "Bright Smile Dental", phone: null, visible: false } }),
           now: NOW,
           onChanged: vi.fn(),
           onClose: vi.fn(),
@@ -285,5 +285,111 @@ describe("ContactPanelBody's Notes section", () => {
     const html = render(personPanel({}, { notes: [note("n1", "x")], noteCount: 1 }));
     expect(html.indexOf(">Leads<")).toBeLessThan(html.indexOf(">Notes<"));
     expect(html.indexOf(">Notes<")).toBeLessThan(html.indexOf(">History<"));
+  });
+});
+
+describe("ContactPanelBody's three-dots menu", () => {
+  const render = (data: PersonPanelData | OrganizationPanelData) =>
+    clean(renderToString(createElement(ContactPanelBody, { data, now: NOW, onChanged: vi.fn(), onClose: vi.fn() })));
+  /** The opening tag of the button with this accessible name, or undefined. */
+  const buttonNamed = (html: string, label: string) =>
+    (html.match(/<button[^>]*>/g) ?? []).find((tag) => tag.includes(`aria-label="${label}"`));
+
+  it("puts an 'Actions for <name>' trigger in a person's header, sized like the Close button on touch", () => {
+    const trigger = buttonNamed(render(personPanel()), "Actions for Sarah K.");
+    expect(trigger).toBeDefined();
+    expect(trigger).toContain("pointer-coarse:size-10");
+    expect(trigger).toContain("size-[30px]");
+  });
+
+  it("puts the same trigger in an organization's header", () => {
+    expect(buttonNamed(render(organizationPanel()), "Actions for Oak Creek Dental")).toBeDefined();
+  });
+
+  it("shows no trigger and no Archive to a viewer who cannot edit the contact", () => {
+    for (const data of [personPanel({}, { canEdit: false }), organizationPanel({}, { canEdit: false })]) {
+      const html = render(data);
+      expect(html).not.toContain("Actions for");
+      expect(html).not.toContain("Archive");
+    }
+  });
+
+  it("sits to the left of the Close button", () => {
+    const html = render(personPanel());
+    expect(html.indexOf('aria-label="Actions for Sarah K."')).toBeGreaterThan(-1);
+    expect(html.indexOf('aria-label="Actions for Sarah K."')).toBeLessThan(html.indexOf('aria-label="Close (Esc)"'));
+  });
+
+  it("keeps the header row from overflowing at 375px: the crumb shrinks, the buttons do not, no fixed width past the screen", () => {
+    const html = render(personPanel());
+    const header = /<header[\s\S]*?<\/header>/.exec(html)![0];
+    // The row the crumb and the buttons share lets the crumb truncate; both buttons and their group hold their size.
+    expect(/<div class="[^"]*\bmin-w-0\b[^"]*"><p class="[^"]*\btruncate\b[^"]*">Contacts<\/p>/.test(header)).toBe(true);
+    expect(buttonNamed(header, "Actions for Sarah K.")).toMatch(/class="[^"]*\bshrink-0\b/);
+    expect(buttonNamed(header, "Close (Esc)")).toMatch(/class="[^"]*\bshrink-0\b/);
+    const group = /<div class="([^"]*)"><button[^>]*aria-label="Actions for Sarah K\."/.exec(header)?.[1] ?? "";
+    expect(group).toMatch(/\bml-auto\b/);
+    expect(group).toMatch(/\bshrink-0\b/);
+    // Fixed pixel widths in the header (the two 30px buttons): there are some, and none is wider than the screen.
+    const widths = [...header.matchAll(/\b(?:min-|max-)?(?:w|size)-\[(\d+)px\]/g)].map((match) => Number(match[1]));
+    expect(widths.length).toBeGreaterThan(0);
+    expect(Math.max(...widths)).toBeLessThanOrEqual(375);
+  });
+});
+
+describe("ContactPanelBody Contact card", () => {
+  const render = (data: PersonPanelData | OrganizationPanelData) =>
+    clean(renderToString(createElement(ContactPanelBody, { data, now: NOW, onChanged: vi.fn(), onClose: vi.fn() })));
+  const wordsOf = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  it("puts a person's email and phone in a card above Details, with a pencil, and takes them out of Details", () => {
+    const html = render(personPanel());
+
+    expect(html).toContain('aria-label="Contact details"');
+    expect(html).toContain('aria-label="Edit email"');
+    expect(html).toContain('aria-label="Edit phone"');
+    expect(html.indexOf('aria-label="Contact details"')).toBeLessThan(html.indexOf(">Details<"));
+    expect(html).not.toMatch(/<dt[^>]*>Email<\/dt>/);
+    expect(html).not.toMatch(/<dt[^>]*>Phone<\/dt>/);
+    // What stays in Details.
+    for (const label of ["Name", "Role in practice", "Organization"]) {
+      expect(html, label).toMatch(new RegExp(`<dt[^>]*>${label}</dt>`));
+    }
+  });
+
+  it("shows Add phone for a person with an email and no phone (an imported contact)", () => {
+    const html = render(personPanel({ phone: null }));
+
+    expect(html).toContain('href="mailto:sarah@oak.example"');
+    expect(html).toContain('aria-label="Add phone"');
+    expect(wordsOf(html)).toContain("No phone on file");
+  });
+
+  it("adds the practice's phone under the person's, only when the viewer may open the practice", () => {
+    const shown = render(personPanel({ organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", visible: true } }));
+    expect(shown).toContain("Practice phone");
+    expect(shown).toContain('href="tel:5125550100"');
+
+    const hidden = render(personPanel({ organization: { id: "o1", name: "Oak Creek Dental", phone: null, visible: false } }));
+    expect(hidden).not.toContain("Practice phone");
+  });
+
+  it("puts a practice's phone, website and address in the card, and keeps Name and ZIP in Details", () => {
+    const html = render(organizationPanel());
+
+    expect(html).toContain('aria-label="Contact details"');
+    for (const label of ["Edit phone", "Edit website", "Edit address"]) expect(html, label).toContain(`aria-label="${label}"`);
+    expect(html).not.toMatch(/<dt[^>]*>Website<\/dt>/);
+    expect(html).not.toMatch(/<dt[^>]*>Address<\/dt>/);
+    expect(html).toMatch(/<dt[^>]*>ZIP<\/dt>/);
+    expect(html).toMatch(/<dt[^>]*>Name<\/dt>/);
+  });
+
+  it("gives a read-only viewer no pencil and no Add, only Not on file", () => {
+    const html = render(personPanel({ phone: null }, { canEdit: false, canMerge: false }));
+
+    expect(html).not.toContain('aria-label="Add phone"');
+    expect(html).not.toMatch(/aria-label="Edit [a-z ]+"/i);
+    expect(wordsOf(html)).toContain("Not on file");
   });
 });

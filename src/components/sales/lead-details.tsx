@@ -289,6 +289,8 @@ export function ContactCell({
             <button
               ref={changeRef}
               type="button"
+              // The Contact card's "Add person" finds this button by the mark and opens the same picker.
+              data-contact-action={kind}
               aria-label={contact ? `Change ${noun}` : `Add ${noun}`}
               onClick={start}
               className={CELL_LINK}

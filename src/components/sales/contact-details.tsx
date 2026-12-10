@@ -1,15 +1,12 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Pencil } from "lucide-react";
 import { toast } from "sonner";
 
 import { updateContactRequest, type ApiResult } from "@/lib/sales/api-client";
 import type { OrganizationPanelData, PersonPanelData } from "@/lib/sales/contact-panel";
-import { mailtoHref, safeWebHref, telHref } from "@/lib/sales/contact-links";
 import type { UpdateOrganizationInput, UpdatePersonInput } from "@/lib/sales/contacts-edit";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   contactBody,
@@ -21,7 +18,9 @@ import { CELL_CONTROL, LABEL_CELL } from "@/components/sales/deal-details";
 import { SECTION_HEADING } from "@/components/sales/next-steps";
 
 // The contact panel's "Details" (Mockup v2 `personPanel`, `orgPanel`): the
-// same label-and-value grid the deal panel uses, with one row per field. The
+// same label-and-value grid the deal panel uses, with one row per field. Email
+// and phone (a practice's phone, website and address) moved up into the
+// Contact card (contact-card.tsx), which edits them with its own pencil. The
 // owner or an admin edits in place: click (or Enter) opens the inline input;
 // blur or Enter saves through updateContactRequest with only that field; Esc
 // reverts. A refusal shows under the field; the typed text stays so the
@@ -34,23 +33,18 @@ import { SECTION_HEADING } from "@/components/sales/next-steps";
 type ContactUpdate = UpdatePersonInput | UpdateOrganizationInput;
 
 /** A person's editable detail fields (text or picker). */
-type PersonFieldKey = "name" | "email" | "phone" | "role" | "organization";
+type PersonFieldKey = "name" | "role" | "organization";
 /** An organization's editable detail fields. */
-type OrganizationFieldKey = "name" | "phone" | "website" | "address" | "zip";
+type OrganizationFieldKey = "name" | "zip";
 
 const PERSON_LABELS: Record<PersonFieldKey, string> = {
   name: "Name",
-  email: "Email",
-  phone: "Phone",
   role: "Role in practice",
   organization: "Organization",
 };
 
 const ORGANIZATION_LABELS: Record<OrganizationFieldKey, string> = {
   name: "Name",
-  phone: "Phone",
-  website: "Website",
-  address: "Address",
   zip: "ZIP",
 };
 
@@ -72,26 +66,6 @@ export function PersonDetails({ data, onChanged }: { data: PersonPanelData; onCh
       </h3>
       <dl className="m-0 grid grid-cols-[120px_minmax(0,1fr)] overflow-hidden rounded-[9px] border text-[13px] sm:grid-cols-[150px_minmax(0,1fr)] [&>:nth-last-child(-n+2)]:border-b-0 max-[400px]:grid-cols-[minmax(0,1fr)]">
         <TextRow label={PERSON_LABELS.name} value={person.name} field="name" canEdit={canEdit} save={save} onChanged={onChanged} />
-        <LinkRow
-          label={PERSON_LABELS.email}
-          value={person.email}
-          type="email"
-          href={mailtoHref(person.email)}
-          field="email"
-          canEdit={canEdit}
-          save={save}
-          onChanged={onChanged}
-        />
-        <LinkRow
-          label={PERSON_LABELS.phone}
-          value={person.phone}
-          type="tel"
-          href={telHref(person.phone)}
-          field="phone"
-          canEdit={canEdit}
-          save={save}
-          onChanged={onChanged}
-        />
         <TextRow label={PERSON_LABELS.role} value={person.role} field="role" canEdit={canEdit} save={save} onChanged={onChanged} />
         <OrganizationRow data={data} save={save} onChanged={onChanged} />
       </dl>
@@ -117,28 +91,6 @@ export function OrganizationDetails({
       </h3>
       <dl className="m-0 grid grid-cols-[120px_minmax(0,1fr)] overflow-hidden rounded-[9px] border text-[13px] sm:grid-cols-[150px_minmax(0,1fr)] [&>:nth-last-child(-n+2)]:border-b-0 max-[400px]:grid-cols-[minmax(0,1fr)]">
         <TextRow label={ORGANIZATION_LABELS.name} value={organization.name} field="name" canEdit={canEdit} save={save} onChanged={onChanged} />
-        <LinkRow
-          label={ORGANIZATION_LABELS.phone}
-          value={organization.phone}
-          type="tel"
-          href={telHref(organization.phone)}
-          field="phone"
-          canEdit={canEdit}
-          save={save}
-          onChanged={onChanged}
-        />
-        <LinkRow
-          label={ORGANIZATION_LABELS.website}
-          value={organization.website}
-          type="url"
-          href={safeWebHref(organization.website)}
-          field="website"
-          canEdit={canEdit}
-          save={save}
-          onChanged={onChanged}
-          isWebsite
-        />
-        <TextRow label={ORGANIZATION_LABELS.address} value={organization.address} field="address" canEdit={canEdit} save={save} onChanged={onChanged} />
         <TextRow label={ORGANIZATION_LABELS.zip} value={organization.zip} field="zip" canEdit={canEdit} save={save} onChanged={onChanged} mode="numeric" />
       </dl>
     </section>
@@ -155,88 +107,6 @@ type InlineRowProps<K extends string> = {
   save: SaveField;
   onChanged: () => void;
 };
-
-function LinkRow({
-  label,
-  value,
-  type,
-  href,
-  field,
-  canEdit,
-  save,
-  onChanged,
-  isWebsite = false,
-}: InlineRowProps<string> & { type: "email" | "tel" | "url"; href: string | null; isWebsite?: boolean }) {
-  const [editing, setEditing] = useState(false);
-  const labelLower = label.toLowerCase();
-
-  if (editing) {
-    return (
-      <>
-        <dt className={LABEL_CELL}>{label}</dt>
-        <InlineInput
-          value={value}
-          placeholder={label}
-          label={label}
-          type={type}
-          field={field}
-          save={save}
-          onChanged={onChanged}
-          onDone={() => setEditing(false)}
-        />
-      </>
-    );
-  }
-
-  const hasValue = value !== null && value !== "";
-  return (
-    <>
-      <dt className={LABEL_CELL}>{label}</dt>
-      <dd className="m-0 flex min-w-0 flex-wrap items-center gap-x-2 border-b px-2.5 py-[7px]">
-        {hasValue ? (
-          <>
-            {href ? (
-              <a
-                href={href}
-                className="min-w-0 rounded-sm font-medium text-cyan-700 underline underline-offset-2 hover:decoration-current focus-visible:ring-3 focus-visible:ring-ring/50 outline-none dark:text-sky-300 [overflow-wrap:anywhere]"
-                target={isWebsite ? "_blank" : undefined}
-                rel={isWebsite ? "noopener noreferrer" : undefined}
-              >
-                {value}
-              </a>
-            ) : (
-              <span className="min-w-0 [overflow-wrap:anywhere]">{value}</span>
-            )}
-          </>
-        ) : canEdit ? (
-          <button
-            type="button"
-            aria-label={`Add ${labelLower}`}
-            onClick={() => setEditing(true)}
-            className="min-w-0 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-10 pointer-coarse:inline-flex pointer-coarse:items-center"
-          >
-            Add
-          </button>
-        ) : (
-          <span className="text-muted-foreground">Not set</span>
-        )}
-        {canEdit && hasValue ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={`Edit ${labelLower}`}
-            title="Edit"
-            onClick={() => setEditing(true)}
-            className="ml-auto size-7 shrink-0 pointer-coarse:size-10"
-          >
-            <Pencil aria-hidden="true" className="size-3.5" />
-          </Button>
-        ) : null}
-      </dd>
-    </>
-  );
-}
 
 function TextRow({
   label,

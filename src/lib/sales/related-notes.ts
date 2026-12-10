@@ -2,14 +2,15 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { prisma } from "@/lib/prisma";
 import { shortName } from "@/lib/sales/format";
 
-// The deal panel's Notes section: every live note on the deal itself, on its
-// person and on its organization (practice), merged newest first so nobody has
-// to open three panels. Read-only here; a note is edited where it lives. A deal
-// with no person or no organization simply skips that source.
+// The deal and lead panels' Notes section: every live note on the deal (or
+// lead) itself, on its person and on its organization (practice), merged newest
+// first so nobody has to open three panels. Read-only here; a note is edited
+// where it lives. A deal or lead with no person or no organization simply
+// skips that source.
 
 type NotesDb = Pick<typeof prisma, "salesNote">;
 
-export type RelatedNoteSource = "deal" | "organization" | "person";
+export type RelatedNoteSource = "deal" | "lead" | "organization" | "person";
 
 export type RelatedNote = {
   id: string;
@@ -25,15 +26,19 @@ export const RELATED_NOTES_TAKE = 50;
 
 export const RELATED_NOTE_LABELS: Record<RelatedNoteSource, string> = {
   deal: "Note on deal",
+  lead: "Note on lead",
   organization: "Note on practice",
   person: "Note on person",
 };
 
 export async function loadRelatedNotes(
   db: NotesDb,
-  links: { dealId: string; personId: string | null; organizationId: string | null },
+  /** The deal or the lead the panel is for (one of the two), and the contacts linked to it. */
+  links: { dealId?: string; leadId?: string; personId: string | null; organizationId: string | null },
 ): Promise<RelatedNote[]> {
-  const or: Prisma.SalesNoteWhereInput[] = [{ dealId: links.dealId }];
+  const or: Prisma.SalesNoteWhereInput[] = [];
+  if (links.dealId) or.push({ dealId: links.dealId });
+  if (links.leadId) or.push({ leadId: links.leadId });
   if (links.personId) or.push({ personId: links.personId });
   if (links.organizationId) or.push({ organizationId: links.organizationId });
 
@@ -46,6 +51,7 @@ export async function loadRelatedNotes(
       body: true,
       createdAt: true,
       dealId: true,
+      leadId: true,
       personId: true,
       author: { select: { name: true } },
     },
@@ -55,6 +61,13 @@ export async function loadRelatedNotes(
     body: row.body,
     authorName: shortName(row.author.name),
     createdAt: row.createdAt.toISOString(),
-    source: row.dealId === links.dealId ? "deal" : row.personId && row.personId === links.personId ? "person" : "organization",
+    source:
+      links.dealId && row.dealId === links.dealId
+        ? "deal"
+        : links.leadId && row.leadId === links.leadId
+          ? "lead"
+          : row.personId && row.personId === links.personId
+            ? "person"
+            : "organization",
   }));
 }

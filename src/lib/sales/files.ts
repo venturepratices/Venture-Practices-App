@@ -188,19 +188,30 @@ function visibleFileWhere(actor: SalesActor, fileId: string): Prisma.SalesFileWh
 }
 
 /**
- * A live file on a deal this person may see, as the download needs it, or null.
- * A stored pathname outside `sales-files/` (a row pointing at a backup, say) is
- * null too, so the store is never asked for it.
+ * `where` for a file on a live lead this person may see (the lead's own
+ * who-can-see rule), with no deal attached: a file that is also on a deal
+ * follows the deal's rule instead, so a lead's file never opens a way around a
+ * deal's.
+ */
+function visibleLeadFileWhere(actor: SalesActor, fileId: string): Prisma.SalesFileWhereInput {
+  return { id: fileId, dealId: null, leadId: { not: null }, lead: { archivedAt: null, ...dealOwnerWhere(actor, "everyone") } };
+}
+
+/**
+ * A live file on a deal, or on a lead, this person may see, as the download
+ * needs it, or null. A stored pathname outside `sales-files/` (a row pointing
+ * at a backup, say) is null too, so the store is never asked for it.
  */
 export async function findFileForDownload(
   actor: SalesActor,
   fileId: string,
   db: Pick<typeof prisma, "salesFile"> = prisma,
 ): Promise<{ blobPathname: string; name: string; contentType: string; sizeBytes: number } | null> {
-  const file = await db.salesFile.findFirst({
-    where: { ...visibleFileWhere(actor, fileId), archivedAt: null },
-    select: { blobPathname: true, name: true, contentType: true, sizeBytes: true },
-  });
+  const select = { blobPathname: true, name: true, contentType: true, sizeBytes: true } as const;
+  const file =
+    (await db.salesFile.findFirst({ where: { ...visibleFileWhere(actor, fileId), archivedAt: null }, select })) ??
+    // A file on a lead (the lead panel's Files list): whoever may open the lead may download it.
+    (await db.salesFile.findFirst({ where: { ...visibleLeadFileWhere(actor, fileId), archivedAt: null }, select }));
   if (!file && actor.isAdmin) {
     // A file pulled from Pipedrive onto a person or organization has no deal to check: admins only.
     const pulled = await db.salesFile.findFirst({

@@ -151,8 +151,8 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
       lostComment: null,
       source: null,
       owner: MEMBERS_T24[0],
-      organization: { id: "o1", name: "Oak Creek Dental" },
-      person: { id: "pe1", name: "Sarah K.", email: null },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: null },
+      person: { id: "pe1", name: "Sarah K.", email: null, phone: null, canEdit: true },
       expectedCloseDate: null,
     },
     pipeline: PIPELINE_T24,
@@ -279,5 +279,53 @@ describe("FileUploadTab layout (Task 24)", () => {
     // That id names a block that holds the "PDF, Word, Excel, PNG or JPG. Up to 4 MB." line.
     const hintId = described![1];
     expect(html).toMatch(new RegExp(`id="${hintId}"[^>]*>[\\s\\S]*?PDF, Word, Excel, PNG or JPG\\. Up to 4 MB\\.`));
+  });
+});
+
+describe("Deal panel Contact card", () => {
+  const contact = (person: Partial<NonNullable<DealPanelData["deal"]["person"]>> = {}) => {
+    const base = makePanel();
+    return makePanel({
+      deal: {
+        ...base.deal,
+        person: { id: "pe1", name: "Sarah K.", email: "sarah@oak.example", phone: "(512) 555-0142", canEdit: true, ...person },
+        organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+      },
+    });
+  };
+
+  it("opens the body with the person's email, phone and the practice's phone as real links, above Next steps", () => {
+    const html = renderContent(contact());
+
+    expect(html).toContain('href="mailto:sarah@oak.example"');
+    expect(html).toContain('href="tel:5125550142"');
+    expect(html).toContain('href="tel:5125550100"');
+    expect(html.indexOf('aria-label="Contact"')).toBeGreaterThan(-1);
+    expect(html.indexOf('aria-label="Contact"')).toBeLessThan(html.indexOf("Next steps"));
+  });
+
+  it("stays above a lost deal's red bar", () => {
+    const base = contact();
+    const lost = makePanel({ deal: { ...base.deal, status: "LOST", lostReason: "No budget", lostComment: null } });
+    const html = renderContent(lost);
+
+    expect(html.indexOf('aria-label="Contact"')).toBeGreaterThan(-1);
+    // The bar's own sentence ends in a period; the header chip's tooltip, which also says "Lost: No budget", does not.
+    expect(html.indexOf("Lost: No budget.")).toBeGreaterThan(-1);
+    expect(html.indexOf('aria-label="Contact"')).toBeLessThan(html.indexOf("Lost: No budget."));
+  });
+
+  it("shows Add phone for a missing phone, and no pencil on a value already there", () => {
+    const html = renderContent(contact({ phone: null }));
+
+    expect(html).toContain('aria-label="Add phone"');
+    expect(html).not.toContain('aria-label="Edit email"');
+  });
+
+  it("says so when the deal has no person", () => {
+    const base = makePanel();
+    const html = renderContent(makePanel({ deal: { ...base.deal, person: null } }));
+
+    expect(html).toContain("No person on this deal yet");
   });
 });

@@ -9,7 +9,10 @@ import { APP_TIME_ZONE, cn, formatDate, formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SECTION_HEADING } from "@/components/sales/next-steps";
+
+type MeIdentity = { connected: boolean; googleEmail: string | null; name: string | null };
 
 /**
  * Gmail block inside a lead or deal panel. Fetches threads matching the
@@ -272,7 +275,7 @@ function ThreadRow({ summary, onOpen }: { summary: ThreadSummary; onOpen: () => 
   );
 }
 
-function ThreadPane({
+export function ThreadPane({
   threadId,
   replyTo,
   personName,
@@ -287,6 +290,8 @@ function ThreadPane({
   const [showOlder, setShowOlder] = useState(false);
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
+  const [me, setMe] = useState<MeIdentity | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -314,6 +319,21 @@ function ThreadPane({
     return () => controller.abort();
   }, [threadId]);
 
+  // Fetch the signed-in user's Gmail identity ONCE so both the sheet header
+  // and the reply dock can say "Sending from <Your Name> <you@domain>".
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/gmail/me", { cache: "no-store", signal: controller.signal })
+      .then((res) => (res.ok ? (res.json() as Promise<MeIdentity>) : null))
+      .then((identity) => {
+        if (identity && !controller.signal.aborted) setMe(identity);
+      })
+      .catch(() => {
+        /* identity line is a nice-to-have; silence is fine */
+      });
+    return () => controller.abort();
+  }, []);
+
   // "r" focuses the reply box when nothing editable is focused.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -333,6 +353,12 @@ function ThreadPane({
   const older = messages.slice(0, -1);
   const firstFrom = messages[0]?.from ?? "";
   const replyName = personName || (firstFrom ? formatAddress(firstFrom) : replyTo);
+
+  function openConfirm() {
+    const trimmed = body.trim();
+    if (!trimmed || sending || !detail || !lastMessage) return;
+    setConfirming(true);
+  }
 
   async function handleSend() {
     const trimmed = body.trim();
@@ -355,8 +381,9 @@ function ThreadPane({
         toast.error(data?.error ?? "Couldn't send that reply.");
         return;
       }
-      toast.success("Reply sent from your Gmail.");
+      toast.success(me?.googleEmail ? `Reply sent from ${me.googleEmail}.` : "Reply sent from your Gmail.");
       setBody("");
+      setConfirming(false);
     } finally {
       setSending(false);
     }
@@ -397,6 +424,15 @@ function ThreadPane({
             {personName || formatAddress(firstFrom)}
           </p>
         ) : null}
+        {me?.googleEmail ? (
+          <p className="m-0 mt-2 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
+            <Mail aria-hidden="true" className="size-3 shrink-0" />
+            <span className="truncate">
+              Viewing with <span className="font-semibold text-foreground">{me.name || "You"}</span>{" "}
+              <span className="text-muted-foreground">({me.googleEmail})</span>
+            </span>
+          </p>
+        ) : null}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -431,17 +467,32 @@ function ThreadPane({
       </div>
 
       <div className="shrink-0 border-t bg-muted/30 p-4">
-        <div className="mb-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="min-w-0 truncate">
-            Reply to <b className="font-semibold text-foreground">{replyName}</b>
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5">
-            <span aria-hidden="true" className="relative inline-flex size-2">
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-green-500 opacity-60 motion-reduce:animate-none" />
-              <span className="relative inline-flex size-2 rounded-full bg-green-500" />
+        <div className="mb-2 grid gap-1 text-xs">
+          <div className="flex items-start justify-between gap-2 text-muted-foreground">
+            <span className="min-w-0 truncate">
+              <span className="font-semibold text-foreground">From:</span>{" "}
+              {me?.googleEmail ? (
+                <>
+                  <span className="font-semibold text-foreground">{me.name || "You"}</span>{" "}
+                  <span>&lt;{me.googleEmail}&gt;</span>
+                </>
+              ) : (
+                <span className="italic">your connected Gmail</span>
+              )}
             </span>
-            sends from your Gmail
-          </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              <span aria-hidden="true" className="relative inline-flex size-2">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-green-500 opacity-60 motion-reduce:animate-none" />
+                <span className="relative inline-flex size-2 rounded-full bg-green-500" />
+              </span>
+              sends from your Gmail
+            </span>
+          </div>
+          <div className="min-w-0 truncate text-muted-foreground">
+            <span className="font-semibold text-foreground">To:</span>{" "}
+            <span className="font-semibold text-foreground">{replyName}</span>{" "}
+            {replyTo ? <span>&lt;{replyTo}&gt;</span> : null}
+          </div>
         </div>
         <textarea
           ref={textareaRef}
@@ -450,7 +501,7 @@ function ThreadPane({
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
               event.preventDefault();
-              void handleSend();
+              openConfirm();
             }
           }}
           aria-label={`Reply to ${replyName}`}
@@ -462,7 +513,7 @@ function ThreadPane({
         />
         <div className="mt-2 flex items-center justify-between gap-2">
           <kbd className="hidden rounded border bg-background px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground sm:block">
-            ⌘ + Enter to send
+            ⌘ + Enter to review
           </kbd>
           <div className="ml-auto flex gap-1.5">
             <Button
@@ -479,8 +530,64 @@ function ThreadPane({
             </Button>
             <Button
               type="button"
-              onClick={() => void handleSend()}
+              onClick={openConfirm}
               disabled={sending || body.trim().length === 0 || !detail}
+              className="pointer-coarse:min-h-10"
+            >
+              <Send aria-hidden="true" className="size-4" />
+              Review & send
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <Dialog open={confirming} onOpenChange={(next) => (sending ? null : setConfirming(next))}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Send this reply?</DialogTitle>
+            <DialogDescription>
+              Double-check the From, To and body. This will send the email from your Gmail account.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2.5 rounded-lg border bg-muted/30 p-3 text-sm">
+            <ConfirmRow label="From">
+              {me?.googleEmail ? (
+                <>
+                  <span className="font-semibold">{me.name || "You"}</span>{" "}
+                  <span className="text-muted-foreground">&lt;{me.googleEmail}&gt;</span>
+                </>
+              ) : (
+                <span className="italic text-muted-foreground">your connected Gmail</span>
+              )}
+            </ConfirmRow>
+            <ConfirmRow label="To">
+              <span className="font-semibold">{replyName}</span>{" "}
+              {replyTo ? <span className="text-muted-foreground">&lt;{replyTo}&gt;</span> : null}
+            </ConfirmRow>
+            <ConfirmRow label="Subject">
+              <span className="font-semibold">{detail ? buildReplySubject(detail.subject) : ""}</span>
+            </ConfirmRow>
+            <div className="mt-1 border-t pt-2">
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Message</p>
+              <p className="m-0 max-h-[9rem] overflow-y-auto whitespace-pre-wrap text-[13px] leading-relaxed text-foreground">
+                {body.trim()}
+              </p>
+            </div>
+          </div>
+          <DialogFooter className="flex-row gap-2 sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirming(false)}
+              disabled={sending}
+              className="pointer-coarse:min-h-10"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleSend()}
+              disabled={sending}
               className="pointer-coarse:min-h-10"
             >
               {sending ? (
@@ -488,12 +595,21 @@ function ThreadPane({
               ) : (
                 <Send aria-hidden="true" className="size-4" />
               )}
-              Send
+              Confirm & send
             </Button>
-          </div>
-        </div>
-      </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
+  );
+}
+
+function ConfirmRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[48px_1fr] items-baseline gap-2 text-[13px]">
+      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words text-foreground">{children}</span>
+    </div>
   );
 }
 
@@ -528,7 +644,7 @@ function initials(name: string): string {
 }
 
 // Today shows the time, anything older a short date (Gmail style).
-function formatWhen(iso: string): string {
+export function formatWhen(iso: string): string {
   const d = new Date(iso);
   if (formatDate(d) === formatDate(new Date())) {
     return d.toLocaleTimeString("en-US", { timeZone: APP_TIME_ZONE, hour: "numeric", minute: "2-digit" });
