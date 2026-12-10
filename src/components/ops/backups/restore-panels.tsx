@@ -165,7 +165,7 @@ export function ReplacePanel({ run }: { run: BackupRunRow }) {
   return (
     <Panel tone="bad" icon={TriangleAlert}>
       <p className={body}>
-        <b>This can&apos;t be done from the browser on purpose.</b> It would erase everything in the live app. Here are the exact steps:
+        <b>This can&apos;t be done from the browser on purpose.</b> It would erase everything in the live app. Here are the main steps:
       </p>
       <ol className="mt-2.5 grid gap-2 text-[0.84rem] leading-5 text-foreground">
         {steps.map((step, i) => (

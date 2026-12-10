@@ -351,6 +351,15 @@ describe("what the dialog may show", () => {
     }
   });
 
+  it("calls the Replace live data steps the main steps, not the exact ones, and points to section B of the runbook for the rest", () => {
+    // The steps leave out the two Blob store tokens the --blobs flag needs, prisma migrate deploy and the Google
+    // settings, so "exact" was not true. The runbook has all of it.
+    const t = text(body({ choice: "replace" }));
+    expect(t).toContain("Here are the main steps:");
+    expect(t).not.toMatch(/exact steps/i);
+    expect(t).toContain("The full steps, with the exact lines to paste, are in the backup runbook (docs/backup-restore-runbook.md, section B).");
+  });
+
   it("keeps the Replace live data steps out of the live region, so choosing it does not read a page of steps aloud", () => {
     const html = body({ choice: "replace" });
     expect(liveRegion(html)?.inner.trim()).toBe("");
