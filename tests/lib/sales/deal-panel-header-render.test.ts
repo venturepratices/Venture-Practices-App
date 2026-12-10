@@ -7,6 +7,12 @@ import type { DealPanelData } from "@/lib/sales/deal-panel";
 
 import { contrast, shown, utilityColour } from "./theme-colours";
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/sales/contacts",
+  useSearchParams: () => new URLSearchParams(""),
+}));
+
 // A server render of the deal panel's header (deal-panel-header.tsx) with
 // canned data. Node has no browser, so this cannot tap a stage; it proves the
 // caption under the stage bar and the stage bar's markup on every screen size.
@@ -121,31 +127,39 @@ describe("deal panel header: the stage bar on phones (C4)", () => {
     }
   });
 
-  // The readable bar (whole names, scrolling sideways inside itself) is for every
-  // screen under the md breakpoint and for every touch screen, tablets included:
-  // a touch can never show the `title` that holds a cut-off name (M11).
-  const READABLE_WHEN = ["max-md", "pointer-coarse"];
-
-  it.each(READABLE_WHEN)("scrolls sideways inside itself (%s)", (when) => {
+  // The readable bar (whole names, scrolling sideways inside itself) is the only
+  // bar, at every screen width, for a mouse as for a touch. The panel is narrower
+  // than the screen (full width on a phone, 560px at most beyond it), so a
+  // screen-width media query cut the names off inside a narrow panel on a wide
+  // screen; the commit that made the bar unconditional says so (#39). A touch
+  // can never show the `title` that holds a cut-off name (M11).
+  it("scrolls sideways inside itself, at every screen width", () => {
     const { classes } = stageBar(render(panel()));
     // Its own scroller: the page itself never scrolls sideways.
-    expect(classes).toEqual(expect.arrayContaining(["relative", `${when}:overflow-x-auto`, `${when}:overscroll-x-contain`]));
+    expect(classes).toEqual(expect.arrayContaining(["relative", "flex", "overflow-x-auto", "overscroll-x-contain"]));
   });
 
-  it.each(READABLE_WHEN)("gives each chevron its whole name at 12px (%s)", (when) => {
+  it("gives each chevron its whole name at 12px, at every screen width", () => {
     for (const { button, name } of stageBar(render(panel())).chevrons) {
       // A chevron that grows but never shrinks keeps its whole name, and a short pipeline still fills the bar.
-      expect(button, name).toEqual(
-        expect.arrayContaining([`${when}:flex-[1_0_auto]`, `${when}:min-w-20`, `${when}:px-3.5`, `${when}:text-xs`]),
-      );
+      expect(button, name).toEqual(expect.arrayContaining(["flex-[1_0_auto]", "min-w-20", "px-3.5", "text-xs"]));
+      // Never allowed to shrink to nothing, and the name is never cut off with an ellipsis.
+      expect(button, name).not.toContain("min-w-0");
     }
   });
 
-  it("shares the width out as the mockup does for a mouse on a wider screen", () => {
+  it("gives each chevron a 40px touch target on a touch screen", () => {
+    for (const { button, name } of stageBar(render(panel())).chevrons) {
+      expect(button, name).toEqual(expect.arrayContaining(["h-6", "pointer-coarse:h-10"]));
+    }
+  });
+
+  it("does not change the bar with the screen's width (the panel is narrower than the screen)", () => {
     const { classes, chevrons } = stageBar(render(panel()));
-    expect(classes.filter((className) => className.startsWith("overflow-"))).toEqual([]);
-    for (const { button, name } of chevrons) {
-      expect(button, name).toEqual(expect.arrayContaining(["flex-1", "min-w-0", "px-2.5", "text-[10.5px]"]));
+    const byScreenWidth = /^(max-)?(sm|md|lg|xl|2xl):/;
+    expect(classes.filter((className) => byScreenWidth.test(className))).toEqual([]);
+    for (const { button, label, name } of chevrons) {
+      expect([...button, ...label].filter((className) => byScreenWidth.test(className)), name).toEqual([]);
     }
   });
 });
@@ -154,7 +168,7 @@ describe("deal panel header: the stage bar on phones (C4)", () => {
 //
 // Each chevron's text and background are resolved from its rendered classes
 // (theme-colours.ts: the app's tokens, `dark:` classes winning in dark).
-// 10.5px and 12px semibold are not large text, so 4.5:1 applies.
+// 12px semibold is not large text, so 4.5:1 applies.
 
 describe("deal panel header: stage names pass AA in light and dark (spec 7.11)", () => {
   // The deal sits in Demo Complete: New Opt-In and Appointment Scheduled are passed, Proposal Sent not reached yet.
