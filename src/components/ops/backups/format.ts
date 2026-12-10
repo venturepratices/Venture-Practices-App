@@ -76,7 +76,11 @@ export function daysBetween(runId: string, nowIso: string): number {
 
 /** "just now", "30 minutes ago", "4 hours ago", "2 days ago", counted from `nowIso` (when the page was read). */
 export function agoText(iso: string, nowIso: string): string {
-  const seconds = Math.max(0, Math.floor((Date.parse(nowIso) - Date.parse(iso)) / 1000));
+  const elapsed = Date.parse(nowIso) - Date.parse(iso);
+  // A time that cannot be read is never shown as "NaN days ago". A time in the future (a clock a little ahead, or a
+  // stamp from tomorrow) counts as zero, so it reads "just now".
+  if (Number.isNaN(elapsed)) return "a while ago";
+  const seconds = Math.max(0, Math.floor(elapsed / 1000));
   if (seconds < 60) return "just now";
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${plural(minutes, "minute")} ago`;

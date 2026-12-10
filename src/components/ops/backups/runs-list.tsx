@@ -101,7 +101,18 @@ function RunCard({ run }: { run: BackupRunRow }) {
   );
 }
 
-export function RunsList({ rows, keptUnreadable, setupPending = false }: { rows: BackupRunRow[]; keptUnreadable: string[]; setupPending?: boolean }) {
+export function RunsList({
+  rows,
+  keptUnreadable,
+  folderUrl = null,
+  setupPending = false,
+}: {
+  rows: BackupRunRow[];
+  keptUnreadable: string[];
+  /** The main backup folder in Google Drive (where.driveUrl). Null: there is no link, so nothing says "open" it. */
+  folderUrl?: string | null;
+  setupPending?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const shown = expanded ? rows : rows.slice(0, FIRST);
   const empty = rows.length === 0;
@@ -176,7 +187,13 @@ export function RunsList({ rows, keptUnreadable, setupPending = false }: { rows:
         <p className="mt-3 flex gap-2 text-[0.8125rem] leading-5 text-muted-foreground">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
           <span>
-            {plural(keptUnreadable.length, "backup folder")} could not be read: {keptUnreadable.join(", ")}. They are kept and never cleaned up. Open the folder in Drive to look at it.
+            {plural(keptUnreadable.length, "backup folder")} could not be read: {keptUnreadable.join(", ")}. They are kept and never cleaned up.
+            {folderUrl ? (
+              <>
+                {" "}
+                <DriveLink url={folderUrl} name="backup folder" variant="text" label="Open the backup folder in Drive" className="text-[0.8125rem]" />
+              </>
+            ) : null}
           </span>
         </p>
       ) : null}

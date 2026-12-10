@@ -11,10 +11,11 @@ import { DRIVE, FAKE_EMAIL, LAYERS, makeData, makeMonth, makeRow, makeRows } fro
 // The Backups page (src/app/(app)/ops/backups/page.tsx) and the view it draws (src/components/ops/backups). The
 // loader, the permission check and the three actions are replaced; the view is drawn with fake BackupDashboard data.
 
-const m = vi.hoisted(() => ({ isAdmin: vi.fn(), load: vi.fn(), notFound: vi.fn() }));
+const m = vi.hoisted(() => ({ isAdmin: vi.fn(), load: vi.fn(), notFound: vi.fn(), pathname: vi.fn(() => "/dashboard") }));
 vi.mock("next/navigation", () => ({
   notFound: (...args: unknown[]) => m.notFound(...args),
   useRouter: () => ({ refresh: vi.fn() }),
+  usePathname: () => m.pathname(),
 }));
 vi.mock("@/lib/permissions", () => ({ isAdmin: (...args: unknown[]) => m.isAdmin(...args) }));
 vi.mock("@/lib/drive/dashboard", () => ({ loadBackupDashboard: (...args: unknown[]) => m.load(...args) }));
@@ -23,6 +24,8 @@ vi.mock("@/app/(app)/ops/backups/actions", () => ({ runBackupNowAction: vi.fn(),
 const pageModule = await import("@/app/(app)/ops/backups/page");
 const { BackupsView } = await import("@/components/ops/backups/backups-view");
 const format = await import("@/components/ops/backups/format");
+const { Sidebar } = await import("@/components/layout/sidebar");
+const { MobileSidebarProvider } = await import("@/components/layout/mobile-sidebar-context");
 
 const DASHES = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
 const text = (html: string) =>
@@ -265,9 +268,38 @@ describe("run statuses", () => {
     expect(t).toContain("2026-09");
     expect(t).toContain("kept and never cleaned up");
   });
+
+  it("offers a way to look at them in Drive only when there is a folder link to give", () => {
+    // 2026-09 is a monthly copy that is not in the list at all, so it has no folder of its own to link to: the
+    // link goes to the main backup folder that holds it. With no such link the page must not say "open the folder".
+    const withLink = view(makeData({ rows, keptUnreadable: ["2026-12-02", "2026-09"] }));
+    const unreadable = text(withLink).match(/2 backup folders could not be read.*?(?=Backups are dated)/)?.[0] ?? "";
+    expect(unreadable).toContain("Open the backup folder in Drive");
+    const anchors = driveAnchors(withLink).filter((a) => a.includes("Open the backup folder in Google Drive"));
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]).toContain(`href="${DRIVE}folder-main-123"`);
+
+    const base = makeData({ rows, keptUnreadable: ["2026-12-02", "2026-09"] });
+    const without = view({ ...base, where: { ...base.where, driveUrl: null } });
+    const plain = text(without).match(/2 backup folders could not be read.*?(?=Backups are dated)/)?.[0] ?? "";
+    expect(plain).toContain("They are kept and never cleaned up.");
+    expect(plain).not.toMatch(/Open the|look at|in Drive|in Google Drive/i);
+    expect(driveAnchors(without).filter((a) => a.includes("Open the backup folder in Google Drive"))).toHaveLength(0);
+  });
+
+  it("says nothing about unreadable folders when there are none", () => {
+    const none = text(view(makeData({ keptUnreadable: [] })));
+    expect(none).not.toMatch(/could not be read|never cleaned up/);
+  });
 });
 
 describe("the health banner", () => {
+  it("says the last backup was a while ago, never NaN days ago, when the time on it cannot be read", () => {
+    const t = text(view(makeData({ lastCompleteAt: "garbage" })));
+    expect(t).toContain("Last backup a while ago");
+    expect(t).not.toMatch(/NaN/);
+  });
+
   it("says Needs a look for a partial latest backup, with the count of left out files and the reasons", () => {
     const reasons = ["3 files in the newest backup (2026-12-03) could not be copied, so it is only partly complete. The Backups page shows how many were skipped, not which ones."];
     const rows = [makeRow({ status: "partial", skippedFiles: 3, checkOk: null }), ...makeRows(4).slice(1)];
@@ -412,13 +444,48 @@ describe("what the page never shows", () => {
 });
 
 describe("the sidebar link", () => {
-  it("adds one Backups link for admins and names nothing else new", async () => {
-    const source = readFileSync("src/components/layout/sidebar.tsx", "utf8");
-    expect(source).toContain('href="/ops/backups"');
-    expect(source.match(/\/ops\/backups/g)).toHaveLength(2); // the link and its active check
-    const afterAdmin = source.slice(source.indexOf("{isAdmin ? ("));
-    expect(afterAdmin.indexOf("/ops/backups")).toBeGreaterThan(-1);
-    expect(afterAdmin.indexOf("/ops/backups")).toBeLessThan(afterAdmin.indexOf("navGroups.map"));
+  const sidebar = (props: Record<string, unknown>) =>
+    renderToStaticMarkup(createElement(MobileSidebarProvider, null, createElement(Sidebar, { clients: [], userName: "Dummy Person", userEmail: "dummy@example.test", ...props })));
+  const backupLinks = (html: string) => html.match(/<a\b[^>]*href="\/ops\/backups"[^>]*>[\s\S]*?<\/a>/g) ?? [];
+
+  it("shows one Backups link, to /ops/backups, to an admin", () => {
+    const links = backupLinks(sidebar({ isAdmin: true }));
+    expect(links).toHaveLength(1);
+    expect(text(links[0] ?? "")).toContain("Backups");
+  });
+
+  it("shows nobody else a Backups link, whatever else they may do", () => {
+    // Every other permission on, a leadership role and extra nav groups: still no link and no word "Backups".
+    const everythingButAdmin = {
+      isAdmin: false,
+      canViewActivity: true,
+      canViewArchive: true,
+      canViewConversations: true,
+      canManageDirectMail: true,
+      canViewWorkflows: true,
+      canManageWorkflows: true,
+      canManageOrders: true,
+      canUseLeadership: true,
+      navGroups: [{ title: "Marketing", badge: null, links: [{ href: "/marketing", label: "Follow-up System", icon: "mail", count: 0, countLabel: "" }] }],
+    };
+    for (const html of [sidebar({}), sidebar({ isAdmin: false }), sidebar(everythingButAdmin)]) {
+      expect(backupLinks(html)).toHaveLength(0);
+      expect(html).not.toContain("/ops/backups");
+      expect(text(html)).not.toContain("Backups");
+    }
+  });
+
+  it("keeps the Settings link beside it for an admin and marks Backups as the current page on its own page", () => {
+    m.pathname.mockReturnValue("/ops/backups");
+    try {
+      const html = sidebar({ isAdmin: true });
+      const [link] = backupLinks(html);
+      expect(link).toContain("bg-sidebar-primary");
+      expect(html).toContain('href="/settings"');
+    } finally {
+      m.pathname.mockReturnValue("/dashboard");
+    }
+    expect(backupLinks(sidebar({ isAdmin: true }))[0]).not.toContain("bg-sidebar-primary");
   });
 });
 
@@ -454,6 +521,20 @@ describe("formatting", () => {
     expect(format.agoText("2026-12-02T10:00:00.000Z", now)).toBe("1 day ago");
   });
 
+  it("never writes NaN: an unreadable time is a while ago, and a time in the future is just now", () => {
+    const now = "2026-12-03T12:00:00.000Z";
+    expect(format.agoText("not a date", now)).toBe("a while ago");
+    expect(format.agoText("", now)).toBe("a while ago");
+    expect(format.agoText("2026-12-03T11:59:40.000Z", "also not a date")).toBe("a while ago");
+    expect(format.agoText("2026-12-03T11:59:40.000Z", "")).toBe("a while ago");
+    // A clock a little ahead of ours, or a stamp from tomorrow: never a negative count, never NaN.
+    expect(format.agoText("2026-12-03T12:00:20.000Z", now)).toBe("just now");
+    expect(format.agoText("2026-12-05T12:00:00.000Z", now)).toBe("just now");
+    for (const bad of ["not a date", "", "2026-13-45T99:99:99Z", "NaN"]) {
+      expect(format.agoText(bad, now)).not.toMatch(/NaN|undefined|Infinity/);
+    }
+  });
+
   it("counts whole days between a run date and the day the page was read", () => {
     expect(format.daysBetween("2026-11-30", "2026-12-03T12:00:00.000Z")).toBe(3);
     expect(format.daysBetween("2026-12-03", "2026-12-03T23:59:00.000Z")).toBe(0);
@@ -476,6 +557,104 @@ describe("what the page's code may import", () => {
     const serverOnly = new Set(["backups-view.tsx", "where-card.tsx"]);
     const offenders = files.filter((f) => !serverOnly.has(f.name) && imports(f.source).some((i) => !i.typeOnly && i.from.startsWith("@/lib/drive/")));
     expect(offenders.map((f) => f.name)).toEqual([]);
+  });
+
+  describe("what the browser is sent", () => {
+    // Every file with a "use client" line, and everything it pulls in (by value), however far down: none of it may
+    // reach a Drive helper. The two server components are allowed to, so they must also be out of that set.
+    const SRC = "src";
+    const refsOf = (source: string) => [
+      ...imports(source),
+      ...[...source.matchAll(/^export\s+(type\s+)?(?:\*|\{[^}]*\})\s*(?:as\s+\w+\s*)?from\s+["']([^"']+)["']/gm)].map((m) => ({ typeOnly: Boolean(m[1]), from: m[2] })),
+      ...[...source.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)].map((m) => ({ typeOnly: false, from: m[1] })),
+    ];
+    const directive = (name: string, source: string) => new RegExp(`^\\s*(?:\\/\\/[^\\n]*\\n|\\/\\*[\\s\\S]*?\\*\\/\\s*)*["']use ${name}["']`).test(source);
+    const isClient = (source: string) => directive("client", source);
+    /** A "use server" file is a server action module: the browser gets a stub that calls it, never its imports. */
+    const isServerActions = (source: string) => directive("server", source);
+    const resolve = (from: string): string | null => {
+      if (!from.startsWith("@/")) return null;
+      const base = `${SRC}/${from.slice(2)}`;
+      for (const candidate of [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`]) {
+        try {
+          readFileSync(candidate, "utf8");
+          return candidate;
+        } catch {
+          // try the next spelling
+        }
+      }
+      return null;
+    };
+    /** Files reached from `start` by value imports, with the path taken to each (for the failure message). */
+    function reach(start: string): Map<string, string[]> {
+      const seen = new Map<string, string[]>([[start, [start]]]);
+      const queue = [start];
+      while (queue.length) {
+        const file = queue.shift() as string;
+        const source = readFileSync(file, "utf8");
+        if (file !== start && isServerActions(source)) continue; // a server boundary: what it imports stays on the server
+        for (const ref of refsOf(source)) {
+          if (ref.typeOnly) continue;
+          const next = resolve(ref.from);
+          if (next && !seen.has(next)) {
+            seen.set(next, [...(seen.get(file) as string[]), next]);
+            queue.push(next);
+          }
+        }
+      }
+      return seen;
+    }
+    const clientFiles = files.filter((f) => isClient(f.source)).map((f) => `${dir}/${f.name}`);
+
+    it("finds the client files it is meant to check", () => {
+      // A guard that checks nothing would pass; these are the files the page sends to the browser.
+      for (const name of ["backup-now.tsx", "copy-button.tsx", "restore-dialog.tsx", "restore-provider.tsx", "runs-list.tsx", "refresh-button.tsx"]) {
+        expect(clientFiles, name).toContain(`${dir}/${name}`);
+      }
+      expect(clientFiles).not.toContain(`${dir}/backups-view.tsx`);
+      expect(clientFiles).not.toContain(`${dir}/where-card.tsx`);
+    });
+
+    it("never lets a client file, or anything it imports, import a Drive helper (type-only imports are fine)", () => {
+      const leaks: string[] = [];
+      for (const client of clientFiles) {
+        for (const [file, path] of reach(client)) {
+          const source = readFileSync(file, "utf8");
+          if (file !== client && isServerActions(source)) continue; // reached, but only as a stub: its imports stay on the server
+          const direct = refsOf(source).filter((r) => !r.typeOnly && r.from.startsWith("@/lib/drive/"));
+          if (direct.length > 0) leaks.push(`${path.join(" -> ")} -> ${direct.map((r) => r.from).join(", ")}`);
+        }
+      }
+      expect(leaks).toEqual([]);
+    });
+
+    it("only treats the one actions file as a server boundary, and it really is one", () => {
+      const boundaries = files.filter((f) => isServerActions(f.source)).map((f) => f.name);
+      expect(boundaries).toEqual([]);
+      const actions = readFileSync("src/app/(app)/ops/backups/actions.ts", "utf8");
+      expect(isServerActions(actions)).toBe(true);
+      // Everything that is not that file is walked, so a Drive helper imported anywhere else is found.
+      expect(readdirSync("src/app/(app)/ops/backups").filter((n) => /\.tsx?$/.test(n) && isServerActions(readFileSync(`src/app/(app)/ops/backups/${n}`, "utf8")))).toEqual(["actions.ts"]);
+    });
+
+    it("keeps the two server components that use Drive helpers out of the browser", () => {
+      for (const name of ["backups-view.tsx", "where-card.tsx"]) {
+        expect(isClient(readFileSync(`${dir}/${name}`, "utf8")), `${name} must not say "use client"`).toBe(false);
+        const importedByClient = clientFiles.filter((client) => reach(client).has(`${dir}/${name}`));
+        expect(importedByClient, `${name} is imported by a client file`).toEqual([]);
+      }
+    });
+
+    it("sees a leak when there is one (the check itself works)", () => {
+      expect(isClient('"use client";\nimport x from "y";')).toBe(true);
+      expect(isClient("// note\n'use client'\n")).toBe(true);
+      expect(isServerActions('"use server";\nexport async function a() {}')).toBe(true);
+      expect(isServerActions('"use client";')).toBe(false);
+      expect(isClient('import x from "y";\n"use client";')).toBe(false);
+      expect(refsOf('import { a } from "@/lib/drive/retention";')).toEqual([{ typeOnly: false, from: "@/lib/drive/retention" }]);
+      expect(refsOf('import type { A } from "@/lib/drive/dashboard-types";')).toEqual([{ typeOnly: true, from: "@/lib/drive/dashboard-types" }]);
+      expect(refsOf('export * from "@/lib/drive/x";\nexport type { T } from "@/lib/drive/y";\nconst z = await import("@/lib/drive/z");').map((r) => `${r.typeOnly ? "type " : ""}${r.from}`)).toEqual(["@/lib/drive/x", "type @/lib/drive/y", "@/lib/drive/z"]);
+    });
   });
 
   it("holds no em dash or en dash anywhere, in code, comments or copy", () => {

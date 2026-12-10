@@ -52,7 +52,7 @@ export function BackupsView({ dashboard }: { dashboard: BackupDashboard }) {
           ) : null}
           <Tiles data={dashboard} />
           <LayersCard layers={dashboard.layers} notSetUp={false} />
-          <RunsList rows={dashboard.rows} keptUnreadable={dashboard.keptUnreadable} />
+          <RunsList rows={dashboard.rows} keptUnreadable={dashboard.keptUnreadable} folderUrl={dashboard.where.driveUrl} />
           <div className="grid items-start gap-4 @min-[760px]/page:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
             <WhereCard where={dashboard.where} />
             <MonthsCard months={dashboard.monthly} />
