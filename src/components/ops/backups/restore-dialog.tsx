@@ -19,6 +19,8 @@ const PHONE_SHEET = [
   "max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:max-h-[92dvh] max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none",
   "max-sm:data-open:slide-in-from-bottom-10 max-sm:data-open:zoom-in-100 max-sm:data-closed:slide-out-to-bottom-10 max-sm:data-closed:zoom-out-100",
   "max-sm:pb-[max(1rem,env(safe-area-inset-bottom))]",
+  // Reduced motion: keep the fade, drop the movement and the scaling.
+  "motion-reduce:data-open:zoom-in-100! motion-reduce:data-closed:zoom-out-100! motion-reduce:data-open:slide-in-from-bottom-0! motion-reduce:data-closed:slide-out-to-bottom-0!",
 ].join(" ");
 
 export function RestoreDialog({

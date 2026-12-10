@@ -40,7 +40,7 @@ export function BackupNowHeader({ disabled, children }: { disabled: boolean; chi
       setPhase("cooling");
       timer.current = setTimeout(() => setPhase("idle"), COOLDOWN_MS);
     } else {
-      setNotice({ tone: "warn", title: "The backup did not start.", body: result.message });
+      setNotice({ tone: "warn", title: "", body: result.message });
       setPhase("idle");
     }
   }
@@ -85,7 +85,7 @@ function StartedNotice({ notice, working, onDismiss }: { notice: Notice; working
     >
       <Icon className={cn("mt-px size-5", working && !warn && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
       <p className="text-sm leading-5">
-        <b className="font-semibold">{notice.title}</b> {notice.body}
+        {notice.title ? <b className="font-semibold">{notice.title} </b> : null}{notice.body}
       </p>
       <Button type="button" variant="ghost" size="icon-sm" className="-my-1 max-md:size-11 pointer-coarse:size-11" aria-label="Dismiss" onClick={onDismiss}>
         <X aria-hidden="true" />

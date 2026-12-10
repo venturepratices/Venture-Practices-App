@@ -49,7 +49,7 @@ const DRIVE_LINK_CLASS: Record<NonNullable<DriveLinkProps["variant"]>, string> =
   row: cn("inline-flex h-7 items-center gap-1 rounded-md px-2 text-[0.8rem] font-medium whitespace-nowrap hover:bg-accent", TOUCH_TALL, "max-md:px-3 pointer-coarse:px-3", LINK_COLOR),
   block: cn("flex h-11 w-full items-center justify-center gap-1.5 rounded-lg border bg-background text-sm font-medium shadow-sm hover:bg-accent", LINK_COLOR),
   icon: cn("inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent max-md:size-11 pointer-coarse:size-11", LINK_COLOR),
-  text: cn("inline-flex items-center gap-1 text-sm font-medium underline decoration-current/40 underline-offset-3 hover:decoration-current", LINK_COLOR),
+  text: cn("inline-flex items-center gap-1 text-sm font-medium max-md:min-h-11 pointer-coarse:min-h-11 underline decoration-current/40 underline-offset-3 hover:decoration-current", LINK_COLOR),
 };
 
 /** "Open in Drive": the folder in Google Drive, in a new tab. The address is never built here, only passed on. */

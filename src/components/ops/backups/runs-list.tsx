@@ -17,8 +17,6 @@ import { cn } from "@/lib/utils";
  */
 
 const FIRST = 8;
-const TABLE_AT = "@min-[820px]/runs";
-const CARDS_ONLY = "@max-[819px]/runs";
 
 const TH = "bg-muted/45 px-3 py-2 text-left text-xs leading-4 font-medium whitespace-nowrap text-muted-foreground first:pl-4 last:pr-4";
 const TD = "border-b px-3 py-2.5 align-middle first:pl-4 last:pr-4";
@@ -62,7 +60,7 @@ function TableRow({ run }: { run: BackupRunRow }) {
 function RunCard({ run }: { run: BackupRunRow }) {
   const restorable = canRestore(run);
   return (
-    <li className={cn("border-b px-4 py-3 last:border-b-0", `${CARDS_ONLY}:rounded-xl ${CARDS_ONLY}:border ${CARDS_ONLY}:bg-card ${CARDS_ONLY}:shadow-sm`)}>
+    <li className={cn("border-b px-4 py-3 last:border-b-0", "@max-[819px]/runs:rounded-xl @max-[819px]/runs:border @max-[819px]/runs:bg-card @max-[819px]/runs:shadow-sm")}>
       <div className="flex items-center justify-between gap-2">
         <RunDate run={run} stacked />
         <StatusPill run={run} />
@@ -110,8 +108,8 @@ export function RunsList({ rows, keptUnreadable, setupPending = false }: { rows:
 
   return (
     <section aria-labelledby="runs-title" className="@container/runs">
-      <div className={cn("overflow-hidden rounded-xl bg-card shadow-sm ring-1 ring-foreground/10", !empty && `${CARDS_ONLY}:overflow-visible ${CARDS_ONLY}:bg-transparent ${CARDS_ONLY}:shadow-none ${CARDS_ONLY}:ring-0`)}>
-        <div className={cn("flex items-baseline justify-between gap-3 border-b p-4", !empty && `${CARDS_ONLY}:border-b-0 ${CARDS_ONLY}:px-0.5 ${CARDS_ONLY}:pt-0 ${CARDS_ONLY}:pb-2.5`)}>
+      <div className={cn("overflow-hidden rounded-xl bg-card shadow-sm ring-1 ring-foreground/10", !empty && "@max-[819px]/runs:overflow-visible @max-[819px]/runs:bg-transparent @max-[819px]/runs:shadow-none @max-[819px]/runs:ring-0")}>
+        <div className={cn("flex items-baseline justify-between gap-3 border-b p-4", !empty && "@max-[819px]/runs:border-b-0 @max-[819px]/runs:px-0.5 @max-[819px]/runs:pt-0 @max-[819px]/runs:pb-2.5")}>
           <h2 id="runs-title" className="text-sm leading-5 font-semibold">
             Last 30 backups
           </h2>
@@ -126,7 +124,7 @@ export function RunsList({ rows, keptUnreadable, setupPending = false }: { rows:
           </div>
         ) : (
           <div id="runs-body">
-            <table className={cn("hidden w-full border-collapse text-sm", `${TABLE_AT}:table`)}>
+            <table className={cn("hidden w-full border-collapse text-sm", "@min-[820px]/runs:table")}>
               <thead>
                 <tr className="border-b">
                   <th scope="col" className={TH}>Date</th>
@@ -148,7 +146,7 @@ export function RunsList({ rows, keptUnreadable, setupPending = false }: { rows:
                 ))}
               </tbody>
             </table>
-            <ul className={cn("grid", `${TABLE_AT}:hidden`, `${CARDS_ONLY}:gap-2`)}>
+            <ul className={cn("grid", "@min-[820px]/runs:hidden", "@max-[819px]/runs:gap-2")}>
               {shown.map((run) => (
                 <RunCard key={run.runId} run={run} />
               ))}
@@ -165,7 +163,7 @@ export function RunsList({ rows, keptUnreadable, setupPending = false }: { rows:
             className={cn(
               "flex min-h-11 w-full items-center justify-center gap-1.5 border-t bg-muted/30 text-[0.8125rem] font-semibold transition-colors duration-100 ease-out outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 pointer-fine:hover:bg-accent",
               LINK_COLOR,
-              `${CARDS_ONLY}:mt-2 ${CARDS_ONLY}:rounded-xl ${CARDS_ONLY}:border ${CARDS_ONLY}:bg-card ${CARDS_ONLY}:shadow-sm`
+              "@max-[819px]/runs:mt-2 @max-[819px]/runs:rounded-xl @max-[819px]/runs:border @max-[819px]/runs:bg-card @max-[819px]/runs:shadow-sm"
             )}
           >
             {expanded ? "Show fewer" : `Show all ${rows.length}`}

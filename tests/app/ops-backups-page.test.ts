@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -411,7 +413,6 @@ describe("what the page never shows", () => {
 
 describe("the sidebar link", () => {
   it("adds one Backups link for admins and names nothing else new", async () => {
-    const { readFileSync } = await import("node:fs");
     const source = readFileSync("src/components/layout/sidebar.tsx", "utf8");
     expect(source).toContain('href="/ops/backups"');
     expect(source.match(/\/ops\/backups/g)).toHaveLength(2); // the link and its active check
@@ -456,5 +457,36 @@ describe("formatting", () => {
   it("counts whole days between a run date and the day the page was read", () => {
     expect(format.daysBetween("2026-11-30", "2026-12-03T12:00:00.000Z")).toBe(3);
     expect(format.daysBetween("2026-12-03", "2026-12-03T23:59:00.000Z")).toBe(0);
+  });
+});
+
+describe("what the page's code may import", () => {
+  const dir = "src/components/ops/backups";
+  const files = readdirSync(dir).map((name) => ({ name, source: readFileSync(`${dir}/${name}`, "utf8") }));
+  const imports = (source: string) => [...source.matchAll(/^import\s+(type\s+)?[^;]*?from\s+["']([^"']+)["']/gm)].map((m) => ({ typeOnly: Boolean(m[1]), from: m[2] }));
+
+  it("calls the three server actions only through safe-actions, which catches whatever they throw", () => {
+    const direct = files.filter((f) => f.name !== "safe-actions.ts" && imports(f.source).some((i) => i.from === "@/app/(app)/ops/backups/actions"));
+    expect(direct.map((f) => f.name)).toEqual([]);
+    expect(files.find((f) => f.name === "safe-actions.ts")?.source).toContain("try {");
+  });
+
+  it("keeps server-only Drive code out of everything that can reach the browser", () => {
+    // The Drive helpers pull in node:crypto, node:zlib and the Google client: only the two server components may use them.
+    const serverOnly = new Set(["backups-view.tsx", "where-card.tsx"]);
+    const offenders = files.filter((f) => !serverOnly.has(f.name) && imports(f.source).some((i) => !i.typeOnly && i.from.startsWith("@/lib/drive/")));
+    expect(offenders.map((f) => f.name)).toEqual([]);
+  });
+
+  it("holds no em dash or en dash anywhere, in code, comments or copy", () => {
+    const withDash = files.filter((f) => DASHES.test(f.source)).map((f) => f.name);
+    expect(withDash).toEqual([]);
+  });
+
+  it("never reads an environment variable or builds a Drive address itself", () => {
+    for (const f of files) {
+      expect(f.source, f.name).not.toMatch(/process\.env/);
+      expect(f.source, f.name).not.toContain("drive.google.com");
+    }
   });
 });

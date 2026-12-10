@@ -1,4 +1,5 @@
 import { Info, LoaderCircle, Lock, Play, ShieldCheck, X } from "lucide-react";
+import { useEffect, useRef } from "react";
 
 import { formatBytes, formatMonthLong, formatRunDate, formatTimeUtc, plural } from "@/components/ops/backups/format";
 import { BusyPanel, OutcomePanel, ReplacePanel, RunningPanel } from "@/components/ops/backups/restore-panels";
@@ -83,7 +84,7 @@ function Choice({ id, value, checked, disabled, onChoice, title, desc, tag, tagT
     <label
       htmlFor={id}
       className={cn(
-        "relative grid cursor-pointer grid-cols-[20px_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border bg-background p-3 transition-[border-color,background-color,box-shadow] duration-100 ease-out dark:bg-white/3",
+        "relative grid cursor-pointer grid-cols-[20px_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg border bg-background p-3 transition-[border-color,background-color,box-shadow] duration-100 ease-out motion-reduce:transition-none dark:bg-white/3",
         "has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring",
         !disabled && !checked && "pointer-fine:hover:border-primary/45",
         checked && "border-primary bg-accent shadow-[inset_0_0_0_1px_var(--primary)]",
@@ -102,7 +103,7 @@ function Choice({ id, value, checked, disabled, onChoice, title, desc, tag, tagT
         className="absolute inset-0 size-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
       />
       <span aria-hidden="true" className={cn("row-span-2 mt-px flex size-5 items-center justify-center self-start rounded-full border-2 border-input transition-colors duration-100 dark:border-white/30", checked && "border-primary", disabled && "opacity-50")}>
-        <span className={cn("size-2.5 rounded-full bg-primary transition-transform duration-150 ease-out", checked ? "scale-100" : "scale-0")} />
+        <span className={cn("size-2.5 rounded-full bg-primary transition-transform duration-150 ease-out motion-reduce:transition-none", checked ? "scale-100" : "scale-0")} />
       </span>
       <span className={cn("min-w-0", disabled && "opacity-60")}>
         <b className="block text-sm leading-5 font-semibold">{title}</b>
@@ -128,6 +129,11 @@ export function RestoreDialogBody({ run, scratchReady, choice, phase, outcome, b
   const label =
     choice === "check" ? (running ? "Checking..." : "Check this backup") : running ? "Restoring..." : "Run practice restore";
   const ConfirmIcon = running ? LoaderCircle : choice === "check" ? ShieldCheck : Play;
+  // The button that was pressed is gone (or disabled) once a result is in: move focus to Done so a keyboard user is not left on the page behind.
+  const done = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (phase === "done") done.current?.focus();
+  }, [phase]);
 
   return (
     <>
@@ -205,7 +211,7 @@ export function RestoreDialogBody({ run, scratchReady, choice, phase, outcome, b
             Close
           </Button>
         ) : phase === "done" ? (
-          <Button type="button" className={TOUCH_TALL} onClick={onClose} autoFocus>
+          <Button ref={done} type="button" className={TOUCH_TALL} onClick={onClose}>
             Done
           </Button>
         ) : (

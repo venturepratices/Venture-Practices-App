@@ -52,7 +52,7 @@ export function LayersCard({ layers, notSetUp }: { layers: BackupLayer[]; notSet
               <span className={cn("col-start-2 min-w-0 text-[0.84rem] leading-5 text-muted-foreground @min-[680px]/prot:col-start-3", needsLook && "text-foreground/80")}>
                 <span className="sr-only">{look.word}: </span>
                 {outside ? (
-                  <Pill tone="mute" className="mr-1.5 align-middle">
+                  <Pill tone="mute" className="mb-1 align-middle @max-[679px]/prot:flex @min-[680px]/prot:mr-1.5 @min-[680px]/prot:mb-0">
                     Cannot be seen from the app
                   </Pill>
                 ) : null}
