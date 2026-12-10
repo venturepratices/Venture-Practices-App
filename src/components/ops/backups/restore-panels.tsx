@@ -178,7 +178,7 @@ export function ReplacePanel({ run }: { run: BackupRunRow }) {
         ))}
       </ol>
       <div className="mt-2.5 overflow-hidden rounded-md border bg-background dark:bg-[#0f1318]">
-        <div className="flex items-center justify-between gap-2 border-b bg-muted/55 py-1 pr-1 pl-2.5 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b bg-muted/55 py-1 pr-1 pl-2.5 text-xs text-muted-foreground">
           <span>Command</span>
           <CopyButton text={command} what="the restore command" />
         </div>
