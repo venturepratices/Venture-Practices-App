@@ -140,11 +140,12 @@ describe("deal panel header: the stage bar on phones (C4)", () => {
   });
 
   it("gives each chevron its whole name at 12px, at every screen width", () => {
-    for (const { button, name } of stageBar(render(panel())).chevrons) {
+    for (const { button, label, name } of stageBar(render(panel())).chevrons) {
       // A chevron that grows but never shrinks keeps its whole name, and a short pipeline still fills the bar.
       expect(button, name).toEqual(expect.arrayContaining(["flex-[1_0_auto]", "min-w-20", "px-3.5", "text-xs"]));
       // Never allowed to shrink to nothing, and the name is never cut off with an ellipsis.
       expect(button, name).not.toContain("min-w-0");
+      expect(label, name).not.toContain("truncate");
     }
   });
 
