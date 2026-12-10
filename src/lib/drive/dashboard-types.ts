@@ -4,7 +4,9 @@ import type { BackupHealth } from "./health";
  * What the Backups page (src/app/(app)/ops/backups) shows. Every value here is plain data that
  * survives JSON: no Date, no class, no function. Nothing in it is a secret: only the service
  * account's e-mail address (never its key), the folder ids, counts, dates and fixed sentences.
- * No Drive or Blob file name, error text, URL or key ever reaches it.
+ * No Drive or Blob file name, error text or key ever reaches it. The only URLs in it are Google Drive
+ * folder links (`https://drive.google.com/drive/folders/<id>`), built for admins by `driveFolderUrl` in
+ * dashboard.ts, and only from an id that looks like a Drive id (an odd id gives `null`, never a link).
  */
 
 /** The six protection layers, in the order the page lists them. */
@@ -56,6 +58,8 @@ export type BackupRunRow = {
   checkOk: boolean | null;
   /** A complete copy of this run is in the second vault. */
   onSecondCopy: boolean;
+  /** Link to this backup's own folder in Google Drive, or null when its id does not look like a Drive id. Every status has one. */
+  driveUrl: string | null;
 };
 
 export type BackupDashboardData = {
@@ -76,8 +80,12 @@ export type BackupDashboardData = {
   where: {
     /** The vault folder id, as set in GOOGLE_DRIVE_BACKUP_FOLDER_ID. Not a secret. */
     folderId: string;
+    /** Link to the vault folder in Google Drive, or null when the id does not look like a Drive id. */
+    driveUrl: string | null;
     /** The second vault's folder id, as set in GOOGLE_DRIVE_MIRROR_FOLDER_ID, or null. */
     mirrorFolderId: string | null;
+    /** Link to the second vault folder in Google Drive, or null when there is none or its id does not look like a Drive id. */
+    mirrorDriveUrl: string | null;
     /** The `client_email` of the service account key. Never any other part of the key. */
     serviceAccountEmail: string | null;
   };

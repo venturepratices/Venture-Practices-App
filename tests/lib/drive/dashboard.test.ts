@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { loadBackupDashboard, type BackupDashboard } from "@/lib/drive/dashboard";
+import { driveFolderUrl, loadBackupDashboard, type BackupDashboard } from "@/lib/drive/dashboard";
 import { probeMirror } from "@/lib/drive/dashboard-reads";
 import { MemoryDriveStore } from "@/lib/drive/memory-store";
 import type { DriveStore } from "@/lib/drive/types";
@@ -203,7 +203,13 @@ describe("loadBackupDashboard on a healthy vault", () => {
   it("gives the vault, second vault and service account as set, and the key and practice database states", async () => {
     const { store, mirror, masterKey } = await healthyVault();
     const data = await loadData(store, { mirror, env: keyEnv(masterKey) });
-    expect(data.where).toEqual({ folderId: "folder-main-123", mirrorFolderId: "folder-mirror-456", serviceAccountEmail: FAKE_EMAIL });
+    expect(data.where).toEqual({
+      folderId: "folder-main-123",
+      driveUrl: "https://drive.google.com/drive/folders/folder-main-123",
+      mirrorFolderId: "folder-mirror-456",
+      mirrorDriveUrl: "https://drive.google.com/drive/folders/folder-mirror-456",
+      serviceAccountEmail: FAKE_EMAIL,
+    });
     expect(data.encryptionKeyMissing).toBe(false);
     expect(data.scratchRestoreReady).toBe(false);
     expect(data.generatedAt).toBe(NOW.toISOString());
@@ -793,5 +799,131 @@ describe("loadBackupDashboard with a manifest.json Drive will not hand over", ()
 
     expect(result).toEqual({ configured: true, loadError: expect.any(String) });
     expect(JSON.stringify(result)).not.toContain("did not start answering");
+  });
+});
+
+describe("driveFolderUrl", () => {
+  const BASE = "https://drive.google.com/drive/folders/";
+
+  it.each(["1AbCdEfGhIjKlMnOpQrStUvWxYz0123456", "0AAbc_-defGHIjk", "folder-main-123", "a".repeat(10), "a".repeat(128)])(
+    "builds the folder link for the real-looking id %s",
+    (id) => {
+      expect(driveFolderUrl(id)).toBe(`${BASE}${id}`);
+    }
+  );
+
+  it.each([
+    ["nothing", undefined],
+    ["null", null],
+    ["an empty string", ""],
+    ["a short id", "abc123"],
+    ["nine characters", "a".repeat(9)],
+    ["129 characters", "a".repeat(129)],
+    ["a path going up", "../../etc/passwd"],
+    ["a path with a slash", "abcdefghij/klmno"],
+    ["spaces", "abcdef ghijk"],
+    ["a trailing space", "abcdefghijk "],
+    ["a trailing newline", "abcdefghijk\n"],
+    ["a double quote", 'abcdefghij"onmouseover='],
+    ["a single quote", "abcdefghij'klmno"],
+    ["an angle bracket", "abcdefghij<script>"],
+    ["a javascript: address", "javascript:alert(1)"],
+    ["a full link", "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUv"],
+    ["a dot", "abcdefghij.klmno"],
+    ["a question mark", "abcdefghij?x=1"],
+    ["a hash", "abcdefghij#frag"],
+    ["a percent sign", "abcdefghij%2e%2e"],
+  ] as [string, string | null | undefined][])("gives no link for %s", (_label, id) => {
+    expect(driveFolderUrl(id)).toBeNull();
+  });
+});
+
+describe("loadBackupDashboard links to Google Drive", () => {
+  const BASE = "https://drive.google.com/drive/folders/";
+
+  /** MemoryDriveStore ids are "mem-1": too short to be a Drive id. A counter that starts high gives "mem-10000001" and up. */
+  function withDriveSizedIds(store: MemoryDriveStore): MemoryDriveStore {
+    (store as unknown as { nextId: number }).nextId = 10_000_001;
+    return store;
+  }
+
+  /** The Drive id of the run folder `folder/runId`, read straight from the store. */
+  async function folderIdOf(store: MemoryDriveStore, folder: "daily" | "monthly", runId: string): Promise<string> {
+    const parent = (await store.list(store.rootId)).find((e) => e.name === folder)!;
+    return (await store.list(parent.id)).find((e) => e.name === runId)!.id;
+  }
+
+  async function vault() {
+    const store = withDriveSizedIds(new MemoryDriveStore({ canTrash: false }));
+    const mirror = new MemoryDriveStore();
+    await addDailies(store, 3, { encrypt: false });
+    await buildRun({ store, runId: "2026-11-01", folder: "monthly", encrypt: false });
+    await buildRun({ store, runId: "2026-10-01", folder: "monthly", encrypt: false });
+    return { store, mirror };
+  }
+
+  it("gives every daily row and monthly copy a link to that backup's own folder", async () => {
+    const { store, mirror } = await vault();
+    const data = await loadData(store, { mirror });
+
+    expect(data.rows).toHaveLength(3);
+    for (const row of data.rows) expect(row.driveUrl).toBe(`${BASE}${await folderIdOf(store, "daily", row.runId)}`);
+    expect(data.monthly.map((m) => m.runId)).toEqual(["2026-11", "2026-10"]);
+    for (const row of data.monthly) expect(row.driveUrl).toBe(`${BASE}${await folderIdOf(store, "monthly", row.runId)}`);
+    // Every link is different: each backup has its own folder.
+    const urls = [...data.rows, ...data.monthly].map((r) => r.driveUrl);
+    expect(new Set(urls).size).toBe(urls.length);
+  });
+
+  it("links unfinished and unreadable backups too, and partial ones", async () => {
+    const store = withDriveSizedIds(new MemoryDriveStore({ canTrash: false }));
+    await addDailies(store, 1);
+    await buildRun({ store, runId: dayId(1), encrypt: false, status: "partial" });
+    await buildRun({ store, runId: dayId(2), encrypt: false, skipManifest: true });
+    await buildRun({ store, runId: dayId(3), encrypt: false, skipManifest: true });
+    await putFile(store, `daily/${dayId(3)}/manifest.json`, Buffer.from("this is not a manifest"));
+
+    const data = await loadData(store);
+
+    expect(data.rows.map((r) => r.status)).toEqual(["complete", "partial", "unfinished", "unreadable"]);
+    for (const row of data.rows) expect(row.driveUrl).toBe(`${BASE}${await folderIdOf(store, "daily", row.runId)}`);
+  });
+
+  it("gives the main vault link, and the second vault link only when a second vault is set", async () => {
+    const { store, mirror } = await vault();
+    const withMirror = await loadData(store, { mirror, env: { GOOGLE_DRIVE_MIRROR_FOLDER_ID: "folder-mirror-456" } });
+    expect(withMirror.where.driveUrl).toBe(`${BASE}folder-main-123`);
+    expect(withMirror.where.mirrorDriveUrl).toBe(`${BASE}folder-mirror-456`);
+
+    const without = await loadData(store);
+    expect(without.where.driveUrl).toBe(`${BASE}folder-main-123`);
+    expect(without.where.mirrorFolderId).toBeNull();
+    expect(without.where.mirrorDriveUrl).toBeNull();
+  });
+
+  it("gives no link, not a broken one, for a folder id that does not look like a Drive id", async () => {
+    // The memory store's own ids ("mem-1") are too short: the control for "an odd id yields no link".
+    const store = new MemoryDriveStore({ canTrash: false });
+    await addDailies(store, 2);
+    await buildRun({ store, runId: "2026-11-01", folder: "monthly", encrypt: false });
+    const data = await loadData(store, { env: { [FOLDER_VAR]: "short", GOOGLE_DRIVE_MIRROR_FOLDER_ID: "abc" } });
+
+    for (const row of [...data.rows, ...data.monthly]) expect(row.driveUrl).toBeNull();
+    expect(data.where).toMatchObject({ folderId: "short", driveUrl: null, mirrorFolderId: "abc", mirrorDriveUrl: null });
+  });
+
+  it("puts nothing in the data but Drive folder links as URLs, and no key or key field", async () => {
+    const { store, mirror } = await vault();
+    const data = await loadData(store, { mirror, env: { GOOGLE_DRIVE_MIRROR_FOLDER_ID: "folder-mirror-456" } });
+    const text = JSON.stringify(data);
+
+    const urls = text.match(/https?:\/\/[^"\s\\]+/g) ?? [];
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) expect(url).toMatch(/^https:\/\/drive\.google\.com\/drive\/folders\/[A-Za-z0-9_-]{10,128}$/);
+    // Only the existing service account e-mail, as before: never the key or its other fields.
+    expect(text).toContain(FAKE_EMAIL);
+    for (const secret of ["client_email", "private_key", "PRIVATE KEY", "FAKEKEYMATERIAL", "fake-project-id-9f3a"]) {
+      expect(text).not.toContain(secret);
+    }
   });
 });

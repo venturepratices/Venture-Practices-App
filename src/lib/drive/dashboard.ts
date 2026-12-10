@@ -22,6 +22,17 @@ export type {
 export { NOT_SET_UP_LAYERS } from "./dashboard-layers";
 
 /**
+ * The link to a folder in Google Drive, or null. The one place a Drive link is built: the id must look like a
+ * Drive id (letters, digits, "_" and "-", 10 to 128 of them) and nothing else is ever put into the address, so
+ * an odd id (a path, a quote, a script address, a whole link) gives no link rather than a broken or injected one.
+ * Nothing is trimmed or cleaned up: an id with a space or a newline in it is refused.
+ */
+const DRIVE_ID = /^[A-Za-z0-9_-]{10,128}$/;
+export function driveFolderUrl(id: string | null | undefined): string | null {
+  return typeof id === "string" && DRIVE_ID.test(id) ? `https://drive.google.com/drive/folders/${id}` : null;
+}
+
+/**
  * Everything the Backups page shows, in one plain object (see dashboard-types.ts). It never
  * throws: a missing setting, a wrong setting and a Drive failure each come back as data, and
  * the only text that reaches the result is fixed sentences, counts, dates and folder ids.
@@ -153,7 +164,13 @@ async function load(primary: DriveStore, mirrorStore: DriveStore | null | "bad",
     monthly,
     copiesKept: { daily: completeDailies.length, monthly: monthlies.filter((r) => r.complete).length },
     layers: buildLayers(facts),
-    where: { folderId: clean(env[FOLDER_VAR]) ?? "", mirrorFolderId: clean(env[MIRROR_FOLDER_VAR]) ?? null, serviceAccountEmail: email },
+    where: {
+      folderId: clean(env[FOLDER_VAR]) ?? "",
+      driveUrl: driveFolderUrl(clean(env[FOLDER_VAR])),
+      mirrorFolderId: clean(env[MIRROR_FOLDER_VAR]) ?? null,
+      mirrorDriveUrl: driveFolderUrl(clean(env[MIRROR_FOLDER_VAR])),
+      serviceAccountEmail: email,
+    },
     keptUnreadable: [...new Set(incomplete.filter((r) => unreadable.has(key(r))).map((r) => r.runId))],
     encryptionKeyMissing: keyState === "missing",
     scratchRestoreReady: scratchRefusal(env) === null,
@@ -179,6 +196,7 @@ function rowOf(run: RunSummary, unreadable: Set<string>, check: Check | null, on
     checkedAt: check?.at ?? null,
     checkOk: check?.ok ?? null,
     onSecondCopy: run.complete && onSecondCopy,
+    driveUrl: driveFolderUrl(run.folderId),
   };
 }
 
