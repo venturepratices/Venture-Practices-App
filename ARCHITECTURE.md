@@ -135,7 +135,7 @@ key `BACKUP_ENCRYPTION_KEY`, never in Drive), into a Google Shared Drive, with a
 vault in another Google account. The app must be rebuildable from the vault alone. Setup, the
 emergency restore and the drills: [`docs/backup-restore-runbook.md`](./docs/backup-restore-runbook.md).
 It lives in `src/lib/drive/`, the cron route `src/app/api/cron/backup-to-drive/` (03:30 and 09:30
-UTC), the Backups page `src/app/(app)/ops/backups/`, the CLI `scripts/restore-from-drive-backup.ts`,
+UTC), the Backups page `src/app/(app)/ops/backups/` (drawn by `src/components/ops/backups/`), the CLI `scripts/restore-from-drive-backup.ts`,
 and `docs/backup-guardian.gs`, which runs in the Google account that owns a vault (one copy per vault
 account; its header says one Manager account over both vaults would remove the protection of two
 separate accounts), outside the app, and does the deleting (to
@@ -149,6 +149,7 @@ Rules that must not be broken:
 - Never trash a run folder that holds a `manifest.json` file as "unfinished", even an unreadable one (retention trashes only old complete runs, old monthly copies, unfinished folders with no `manifest.json` older than 3 days, and unused pool files, within the guard limits).
 - Retention never runs before a finished tick, and always inside the tick lease.
 - No secret, key, Blob pathname, Drive file name or raw error text in an alert, the Backups page or an API answer. Fixed sentences and counts only.
+- The only URLs the Backups page data carries are Drive folder links built by `driveFolderUrl` in `dashboard.ts`: the id must match a strict pattern (letters, digits, `_` and `-`, 10 to 128 long) or no link is made. The links are for admins and hold a folder address only.
 - Fail closed on key problems: once a vault has a `vault-key.json`, a missing or wrong key fails the run; nothing is written unlocked into a locked vault.
 - The restore CLI writes only to `RESTORE_DATABASE_URL` and refuses the live database, or a target with team members unless `--allow-wipe`, and then also unless the operator names the target's host (`--confirm-host`, or typed at a real terminal). It refuses a night that is not encrypted while a key is given (`--allow-unencrypted`) and a night dated in the future (`--allow-future`, never for `latest`), and a manifest whose table list does not fit its snapshot version (`restore.ts`).
 

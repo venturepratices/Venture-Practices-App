@@ -46,11 +46,17 @@ Venture Practices App Backup/        the folder whose id goes into Vercel
                                          and have meaningless names)
 ```
 
-[SCREENSHOT TODO: Backups page, healthy (take after the page is live)]
+![The Backups page on a wide screen: a green Safe banner, four numbers, the protection list and the list of backups. The data on it is made up.](images/backups-page/healthy-desktop.png)
 
-The Backups page is in the app's sidebar (admin only, address ends in `/ops/backups`). It shows a banner (Safe, Needs a look, or Not safe), a list of nightly backups, a **Back up now** button, and a "How your data is protected" list. Section F explains that list.
+*The pictures of the page use made-up data.*
 
-**About the page names in this runbook.** The page is being added in the same change as this runbook. The banner words, the button and dialog names come from the approved design. The six protection titles and the messages come from the code. Re-check the page names against the live page once it is up.
+The Backups page is in the app's sidebar, under **Backups** (admin only, address ends in `/ops/backups`). From the top it shows: the **Back up now** button; a banner (**Safe**, **Needs a look** or **Not safe**) with the time of the last backup; four numbers (Records saved, Files saved, Size, Copies kept); "How your data is protected" (section F explains that list); "Last 30 backups" with the newest 8 (press **Show all 30** for the rest); "Where it lives"; and "Monthly copies". If the lock key is missing, a note says "Your backups are not locked."
+
+**Open in Drive.** Every backup row, every monthly copy and the vault under "Where it lives" (and the second vault, when one is set up) has a link. It opens that folder in Google Drive, in a new tab. Only people who were added as members of the Shared Drive can open it. Everyone else sees Google's "request access" page. The link holds only a folder address, never a secret. The files inside are locked, so you will see names and sizes, nothing readable. A backup that is unfinished or cannot be read has the link too, but no restore or check button: its row says "Nothing to restore".
+
+**The page never refreshes itself.** After you press **Back up now**, a notice appears with a **Refresh** button. Press it to see how the backup went (or reload the page in your browser).
+
+**About the page names in this runbook.** They are copied from the page itself (the files in `src/components/ops/backups`), and the pictures show made-up data. If a word on the live page differs by a little, the live page is right.
 
 ## Before a risky deploy
 
@@ -59,7 +65,7 @@ The Backups page is in the app's sidebar (admin only, address ends in `/ops/back
 The vault holds **one backup per UTC day**. Once a day's backup has its `manifest.json`, the app leaves that day alone. Pressing **Back up now** does not make a second one.
 
 1. Open the Backups page and look at the date of the newest backup.
-2. If it is not from today, press **Back up now**. Wait about 2 minutes, refresh the page, and wait until the banner is green and the newest backup is dated today.
+2. If it is not from today, press **Back up now**. Wait about 2 minutes, then press the **Refresh** button in the notice that appears (the page never refreshes itself), and wait until the banner says **Safe** and the newest backup is dated today.
 3. If it is already from today, it is the latest backup that exists. Anything changed in the app since it ran (normally 03:30 UTC) is not in it. For a deploy that touches the database, also know how far back Neon's own history reaches on your plan (layer 1 in section F) before you start.
 
 ## Day-one checklist
@@ -224,7 +230,7 @@ You must see the `parent check works` line and the last `healthy, nothing to tra
 
 ### A9. Make the first backup
 
-Normal way: open the Backups page and press **Back up now**. It answers "The backup has started" at once and runs in the background. Wait a couple of minutes and refresh.
+Normal way: open the Backups page and press **Back up now**. A notice says **Backup started.** and "It keeps going in the background and can take a minute or two. Refresh this page to see how it went. If today's backup is already finished, nothing new is made: there is one backup a day." The button stays switched off for about a minute (it reads "Backup started"), so you cannot start two. Wait a couple of minutes, then press **Refresh** in the notice.
 
 If the Backups page is not live yet, the first backup runs by itself at 03:30 UTC and 09:30 UTC. Or you can start it by hand with your own `CRON_SECRET` from your password manager:
 
@@ -252,14 +258,15 @@ When you finish, copy any ordinary text to clear the clipboard (and clear Window
 
 1. In the vault folder in Google Drive you should see `README-HOW-TO-READ-THIS-BACKUP.txt`, `vault-key.json`, a `daily` folder holding today's date, and a `blobs` folder.
 2. Open `daily`, then today's folder. `manifest.json` must be there. Open it (Drive can preview it). Check that `"status"` says `"complete"` and that `"encryption"` is a block that contains `"alg": "aes-256-gcm"`, not the word `"none"`.
-3. On the Backups page the banner should be green, and the newest backup should show as locked.
+3. On the Backups page the banner should say **Safe** (it is green), and the newest backup should show the lock in the **Locked** column.
 4. Run `dryRunGuardian` again (A8) and look for `parent check works` and, at the end, `healthy, nothing to trash.` (and no `PROBLEM` line).
 
-[SCREENSHOT TODO: Backups page, healthy (take after the page is live)]
-[SCREENSHOT TODO: Backups page, "How your data is protected" list (take after the page is live)]
+![The same page on a phone: the same banner, numbers and protection list, one under the other.](images/backups-page/healthy-mobile.png)
+
+![The How your data is protected list: six lines, four with a green tick and two grey ones that say Cannot be seen from the app.](images/backups-page/protection-layers-desktop.png)
 [SCREENSHOT TODO: Google Drive, the vault folder after the first backup. DJ's login needed]
 
-**What good looks like:** green banner, a dated folder with `manifest.json`, and `"encryption"` is not `"none"`. An amber "not locked" warning means the key is missing in Vercel, or the deploy is older than the key. Fix it (A6, A7). The next night's backup will be locked. A night already written unlocked stays unlocked (see the known limits at the end).
+**What good looks like:** green banner, a dated folder with `manifest.json`, and `"encryption"` is not `"none"`. An amber note "Your backups are not locked." (or a warning that the newest backup "is not locked") means the key is missing in Vercel, or the deploy is older than the key. Fix it (A6, A7). The next night's backup will be locked. A night already written unlocked stays unlocked (see the known limits at the end).
 
 ### A11. Optional: a second vault in a different Google account
 
@@ -272,16 +279,18 @@ Do this when the first vault works. It is the protection against losing the whol
 
 **What good looks like:** after the next backup finishes, the second vault holds the same folders and the same `vault-key.json`, and the Backups page shows "A second copy in a different Google account" as in place. The second copy can trail by a day while it catches up. In the second account, `dryRunGuardian` (the second copy of the script) shows `parent check works` and ends with `Main vault: healthy, nothing to trash.` (it says "Main vault" because that copy knows only one vault), with no `PROBLEM` line.
 
-### A12. Optional: a scratch Neon branch for the "test restore" button
+### A12. Optional: a scratch Neon branch for the practice restore
 
-The Backups page can test a restore into a throwaway database. It needs one.
+The Backups page can test a restore into a throwaway database. On a backup's **Restore from this backup** window the choice is **Test a restore into the practice database**, and its button is **Run practice restore**. It needs a practice database. Until one is set up, that choice is greyed out and says "Not available yet."
+
+![The Restore from this backup window with its three choices: Check that this backup is intact, Test a restore into the practice database, and Replace live data.](images/backups-page/restore-dialog-desktop.png)
 
 1. In Neon, make a new branch (a copy of production is the easiest way to get the app's tables). Name it something you will recognise, for example `backup-scratch`.
 2. Copy that branch's connection address and add it in Vercel as `BACKUP_SCRATCH_DATABASE_URL` (Production only, Sensitive). Redeploy.
 
-**Never use the production branch.** A test restore erases everything in that database and fills it with a copy of the backup (real client data), so treat the scratch branch like production. The app refuses when the address is the same database as `DATABASE_URL`.
+**Never use the production branch.** A practice restore erases everything in that database and fills it with a copy of the backup (real client data), so treat the scratch branch like production. The app refuses when the address is the same database as `DATABASE_URL`.
 
-**Keep it up to date.** A branch is a copy made at one moment. After a release that changes the database's tables, the scratch branch is behind, and a test restore into it fails with "The practice database refused the data". The app does not update the scratch branch's tables. In Neon, open the scratch branch and choose **Reset from parent** (it gets production's current tables again; the restore erases its data anyway). Do this before every drill and after every release that changes the database.
+**Keep it up to date.** A branch is a copy made at one moment. After a release that changes the database's tables, the scratch branch is behind, and a practice restore into it fails with "The practice database refused the data". The app does not update the scratch branch's tables. In Neon, open the scratch branch and choose **Reset from parent** (it gets production's current tables again; the restore erases its data anyway). Do this before every drill and after every release that changes the database.
 
 **When the practice restore says no.** It refuses before it erases anything. The exact words, and what to do:
 
@@ -291,7 +300,7 @@ The Backups page can test a restore into a throwaway database. It needs one.
 - `The app could not prove that the practice database is separate from the live one, so nothing was restored.` Try once more. If it says this again, treat it like the line above: make a fresh Neon branch and set `BACKUP_SCRATCH_DATABASE_URL` again.
 - `BACKUP_SCRATCH_DATABASE_URL points at the live database. A restore erases its target, so the practice restore is switched off. Use a separate throwaway database.` The same: make a fresh branch.
 
-**What good looks like:** the Backups page offers "Test a restore into the practice database".
+**What good looks like:** the **Restore from this backup** window offers "Test a restore into the practice database", and the choice is not greyed out.
 
 ### A13. Optional: run the live Drive test once
 
@@ -520,6 +529,8 @@ The command with both options:
 npx tsx scripts/restore-from-drive-backup.ts --blobs --allow-wipe --confirm-host "<the host of the new database, read from Neon's page>"
 ```
 
+The Backups page's **Replace live data** choice only shows this same command (with the night you picked as `--run`, and `--blobs`), for you to copy. It never replaces anything from a button. The host in its `--confirm-host` is a placeholder: replace it with the host of the NEW database, read from Neon's page (the box above). The page's command does not have `--allow-wipe`. Add that by hand only when the new database already holds data and you mean to erase it.
+
 What the command says about it (the exact words):
 
 - **When it can ask** (PowerShell or Windows Terminal, and you gave no `--confirm-host`): it prints `The target is database "<db>" on "<host>". It holds N team members and every table in it will be ERASED.` and then asks `To confirm, type the host name (<host>) and press Enter, or just press Enter to cancel:`. Type the host from Neon's page. **Pressing Enter on its own cancels**: it says `The host name typed is not "<host>". Nothing was changed.` and nothing is erased.
@@ -711,7 +722,7 @@ Remove-Item (Get-PSReadLineOption).HistorySavePath
 
 **What good looks like:** `BACKUP VERIFIED: ...` twice and then `SCRATCH RESTORE VERIFIED: all <N> tables in the target match the backup's row counts.` Write the date down (a calendar note is fine, or a line in the Log at the bottom of `docs/credentials.md`).
 
-If the Backups page is live and the scratch database is set up in Vercel (A12), the same checks are available in the browser, on a backup's restore options. Replacing the live data is never a browser button.
+On the Backups page the same checks are in the **Restore from this backup** window: **Check that this backup is intact** (button **Check this backup**) and **Test a restore into the practice database** (button **Run practice restore**, which needs the scratch database from A12). The third choice, **Replace live data**, is never a button that replaces anything: it only shows the steps and a command to copy. That command ends with `--confirm-host` and a placeholder for the host of the NEW database, which you read from Neon's page (B8). The page never adds `--allow-wipe`.
 
 ### D2. Quarterly cold copy drill
 
@@ -791,7 +802,7 @@ Alerts come three ways: a Slack message to every admin (or the team channel if n
 | **The Google Drive backup needs attention**: `<N> files in the newest backup (<date>) could not be copied, so it is only partly complete. The Backups page shows how many were skipped, not which ones.` (It says `1 file` for one, and `Some files` when the count is not known.) | A file was too big (over 200 MB) or could not be read. The database part is complete. | The Backups page shows only how many files were skipped, never their names. For the reasons, open that night's `manifest.json` in Drive and look under `skipped`. In a locked vault each entry shows `hidden:` and a code, not a name, and the names cannot be recovered from the vault (a known limit, see the end), so you can count the files and read the reasons but not name them. Press **Back up now** to try again (a finished night is not redone on the same day, so a retry helps only from the next day). A file over 200 MB is never copied, so keep a copy of it somewhere else. |
 | `The newest backup (<date>) is not locked (not encrypted), so anyone who can open the vault in Google Drive can read it. Set BACKUP_ENCRYPTION_KEY in Vercel to turn locking on.` | That night was written without a key. | Make the key (A5), set it, redeploy. New nights will be locked. The unlocked nights stay readable until you start a new vault. |
 | `The backup has not been checked (read back and tested) yet.` | The nightly read-back check has not run yet. | It runs at 09:30 UTC. If it keeps saying this, check the 09:30 cron in Vercel. |
-| `The backup has not been checked (read back and tested) in the last 8 days. The last check was on <date>.` | The check stopped running. | Look at the Slack alerts and the 09:30 cron in Vercel. You can still check by hand on the Backups page, or with `--verify-only` (B6). |
+| `The backup has not been checked (read back and tested) in the last 8 days. The last check was on <date>.` | The check stopped running. | Look at the Slack alerts and the 09:30 cron in Vercel. You can still check by hand on the Backups page (**Restore from this backup**, then **Check that this backup is intact**), or with `--verify-only` (B6). |
 | `The second copy of the backups has no complete backup yet.` | The second vault is set up but empty so far. | Wait for the next backups. If it stays empty, see the "second copy failed" alert below. Also check the second Shared Drive's outside access setting (A4): the service account lives outside that Google account's domain, and turning outside access off there can block it. |
 | `The second copy of the backups is <n> days behind: it has <date>, but the main copy has <date>.` | The second vault is not keeping up. | Check the second vault is still shared with the service account (as Contributor) and has room, and that the second Shared Drive's outside access setting (A4) still lets the service account in. See the "second copy failed" alert below. |
 | `Old backups are not being tidied up. There are <n> complete daily backups but only 30 should be kept, so the guardian script is not cleaning up (and the app's own cleanup is not either). Check that the guardian script is still running.` | More than 40 nights are stored. The guardian is not running. | In Apps Script check Triggers and Executions (A8). Run `installTrigger` again if the trigger is gone. |
@@ -799,10 +810,10 @@ Alerts come three ways: a Slack message to every admin (or the team channel if n
 | **Backup cleanup needs attention**: `Cleanup of old backups in the ... was refused: it would have removed more than one cleanup pass may. Nothing was deleted. Look at the Backups page.` | The safety limit stopped a big cleanup. Nothing was deleted. | Look at the Backups page and the vault. If the old nights are the ones you expect, move them to the Drive trash by hand. |
 | **Backup cleanup needs attention**: `A backup folder in the second vault is dated in the future. It was left alone and never counted as a backup. Someone may be tampering with the vault; look at it in Drive.` | The same warning sign as above, found in the second vault. | Do the same as for the row "A backup folder is dated in the future", in the second Google account. |
 | `Cleanup of old backup files in the ... was skipped because the file list of a backup that is kept could not be read. Nothing was deleted.` | A kept backup has no readable `pool-refs.json`. | Nothing was deleted. Ask for help if it repeats. |
-| `<n> backup folder(s) in the ... could not be read, so they were kept and not cleaned up.` | A `manifest.json` exists but cannot be read (a newer format or damage). Such a folder is kept, never trashed. | Run the check on that backup from the Backups page. |
+| `<n> backup folder(s) in the ... could not be read, so they were kept and not cleaned up.` | A `manifest.json` exists but cannot be read (a newer format or damage). Such a folder is kept, never trashed. | The page has no check or restore button for it. Open that folder with the **Open in Drive** link on the Backups page to look at it, or run `--verify-only --run <date>` (B6) for that night from the emergency command. |
 | **Backup cleanup could not run**: `Old backups in the ... could not be cleaned up because Google Drive failed during the cleanup. ...` | Drive failed during cleanup. | It is tried again at the next backup. |
 | **The backup vault could not be read**: `The backup finished, but the vault could not be listed afterwards, so the read-back check and the health check were skipped. ...` | A Drive hiccup after the backup. | They run again at the next backup. |
-| **The backup check found a problem**: `<n> problem(s) in the latest backup.` and `Files affected: ...` | The read-back found a file that does not match its receipt. | Run the check from the Backups page. If a file is really damaged, a new backup cannot repair an old night. Use the same night from the second vault, or an earlier night (B6). |
+| **The backup check found a problem**: `<n> problem(s) in the latest backup.` and `Files affected: ...` | The read-back found a file that does not match its receipt. | Run the check from the Backups page (**Restore from this backup**, then **Check that this backup is intact**). If a file is really damaged, a new backup cannot repair an old night. Use the same night from the second vault, or an earlier night (B6). |
 | **The backup check was only partial**: `The newest backup was checked by file size and checksum only, not opened with BACKUP_ENCRYPTION_KEY, so its contents were not tested.` | The check could not open the files. The key may be wrong. | Check `BACKUP_ENCRYPTION_KEY` in Vercel against the password manager. |
 | **The backup check could not run**: `The newest backup could not be read back and tested. ...` | The check itself failed. | It runs again at the next 09:30. |
 | **The backup check result could not be saved**: `The newest backup was checked, but the result could not be written into its folder, so the Backups page will not show it.` | The read-back ran, but writing its result into Drive failed. | Usually a Drive hiccup: the next check writes it. If it repeats, check A3 (the service account can still add files). |
@@ -819,7 +830,7 @@ These come from your own Google account. If you have a second vault, its guardia
 | `cannot trash in the vault (Main vault)`: `the Google account running this script cannot move files to the trash in this vault (it needs the Manager role on the Shared Drive), so no old backups were cleaned up.` | The account running the script is not a Manager there. | Make that account a Manager of the Shared Drive. |
 | `mass-deletion guard tripped (Main vault)`: `the cleanup wanted to move ... backup folders to the trash in one run, which is more than one run may do ..., so NOTHING was moved.` or `... unused files in blobs/ ... so NOTHING was moved from blobs/.` | The safety limit stopped a big cleanup. For backup folders it names them. | If those are the old nights you expect, move them to the Drive trash by hand. If it was files in `blobs/`, and the backups look healthy, check `blobs/` in Drive before trashing anything by hand. If not, look at the vault. |
 | `a kept backup has no readable pool list (Main vault)`: `a kept backup has no readable pool-refs.json, so unused files in blobs/ are not being cleaned up ...` | Calm one. Old files in `blobs` are not being tidied. | Nothing urgent. Ask for help if it stays. |
-| `backups with an unreadable manifest (Main vault)`: `these backup folders have a manifest.json this script cannot read ... so they are kept and never cleaned up` | Calm one. A `manifest.json` is damaged or a newer format. | Run the check on those nights from the Backups page. |
+| `backups with an unreadable manifest (Main vault)`: `these backup folders have a manifest.json this script cannot read ... so they are kept and never cleaned up` | Calm one. A `manifest.json` is damaged or a newer format. | The page has no check or restore button for such a night. Open its folder with the **Open in Drive** link on the Backups page to look at it, or run `--verify-only --run <date>` (B6) for that night from the emergency command. |
 | `stopped early (Main vault)`: `stopped early because the time limit was reached. The next daily run carries on.` | Calm one. The vault is big. | Nothing to do. |
 | `stopped early, backups not checked (Main vault)`: `stopped early because the time limit was reached before the guardian could check whether a recent complete backup exists, so the backups were NOT checked this time. The next daily run tries again.` | Urgent. The guardian ran out of time before it could tell whether a backup is missing. | Open the vault in Drive and look for a recent `daily` folder with a `manifest.json`. If this repeats every day, ask for help. |
 | `could not finish (Main vault)`: `the guardian could not finish its check.` then what was checked (`The check for a recent complete backup was done and found no problem.`, or `... and raised its own alert.`, or `The backups were NOT checked this time.`), then what was tidied (`Nothing was tidied.` or `Before it stopped it moved to the Drive trash: ...`), then the reason | Drive failed partway, or a Script Property is wrong. The email says honestly how far it got. "NOT checked" appears only when the check for a recent backup could not run at all. | Read the middle sentences. If it says the backups were NOT checked, open the vault in Drive and look for a recent `daily` folder with a `manifest.json`. Check `VAULT_FOLDER_ID` in the Script Properties (A8). If it repeats every day, ask for help. |
@@ -845,9 +856,9 @@ $json = @{ formatVersion = 1; encryption = $manifest.encryption } | ConvertTo-Js
 
 **Who:** anyone who wants to know why it is built this way. **Time:** 5 minutes to read.
 
-The vault is protected in layers, so one failure is not enough to lose everything. There are seven layers. The Backups page shows a "How your data is protected" list with six lines (the last column says which line belongs to which layer). Layers 1, 2 and 6 have no line on the page: Neon and Vercel look after the first two, and the cold copy is a drill you do yourself.
+The vault is protected in layers, so one failure is not enough to lose everything. There are seven layers. The Backups page shows a "How your data is protected" list with six lines (the last column says which line belongs to which layer). Layers 1, 2 and 6 have no line on the page: Neon and Vercel look after the first two, and the cold copy is a drill you do yourself. The count in the heading ("4 of 6 in place") only counts the lines the app itself can confirm. 4 of 6 is normal and healthy: the watcher and the cleanup lines read "Cannot be seen from the app" (the app cannot see the guardian script), so the page never says 6 of 6. You check those two yourself, through the guardian emails (section E) and the `dryRunGuardian` log (A8).
 
-[SCREENSHOT TODO: Backups page, "How your data is protected" list (take after the page is live)]
+![The How your data is protected list: six lines, four with a green tick and two grey ones that say Cannot be seen from the app.](images/backups-page/protection-layers-desktop.png)
 
 | Layer | What it protects | Which failure it covers | What breaks if it is missing | Backups page line |
 |---|---|---|---|---|
