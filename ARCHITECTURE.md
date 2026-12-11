@@ -128,6 +128,41 @@ time); the agent API and MCP route use the same helper, and
 | `storage-check` | monthly | check Neon/Blob usage, Slack-alert if it's getting close to a plan limit |
 | `calendar-sync` | daily 6am | refresh everyone's connected Google Calendar free/busy cache |
 
+## Drive backup vault
+
+Every night the database and every Blob file are copied, locked on our side (AES-256-GCM, master
+key `BACKUP_ENCRYPTION_KEY`, never in Drive), into a Google Shared Drive, with an optional second
+vault in another Google account. The app must be rebuildable from the vault alone. Setup, the
+emergency restore and the drills: [`docs/backup-restore-runbook.md`](./docs/backup-restore-runbook.md).
+It lives in `src/lib/drive/`, the cron route `src/app/api/cron/backup-to-drive/` (03:30 and 09:30
+UTC), the Backups page `src/app/(app)/ops/backups/` (drawn by `src/components/ops/backups/`), the CLI `scripts/restore-from-drive-backup.ts`,
+and `docs/backup-guardian.gs`, which runs in the Google account that owns a vault (one copy per vault
+account; its header says one Manager account over both vaults would remove the protection of two
+separate accounts), outside the app, and does the deleting (to
+Drive's trash only) plus the "no backup for 2 days" email. It copies the retention rules, so change
+it and `planRetention` together (`tests/lib/drive/guardian-script.test.ts`).
+
+Rules that must not be broken:
+
+- The app's service account stays add-only (Contributor). No code may rely on deleting in the vault.
+- `manifest.json` is written LAST. A run folder without one is unfinished, never a backup.
+- Never trash a run folder that holds a `manifest.json` file as "unfinished", even an unreadable one (retention trashes only old complete runs, old monthly copies, unfinished folders with no `manifest.json` older than 3 days, and unused pool files, within the guard limits).
+- Retention never runs before a finished tick, and always inside the tick lease.
+- No secret, key, Blob pathname, Drive file name or raw error text in an alert, the Backups page or an API answer. Fixed sentences and counts only.
+- The only URLs the Backups page data carries are Drive folder links built by `driveFolderUrl` in `dashboard.ts`: the id must match a strict pattern (letters, digits, `_` and `-`, 10 to 128 long) or no link is made. The links are for admins and hold a folder address only.
+- Fail closed on key problems: once a vault has a `vault-key.json`, a missing or wrong key fails the run; nothing is written unlocked into a locked vault.
+- The restore CLI writes only to `RESTORE_DATABASE_URL` and refuses the live database, or a target with team members unless `--allow-wipe`, and then also unless the operator names the target's host (`--confirm-host`, or typed at a real terminal). It refuses a night that is not encrypted while a key is given (`--allow-unencrypted`) and a night dated in the future (`--allow-future`, never for `latest`), and a manifest whose table list does not fit its snapshot version (`restore.ts`).
+
+How a run is paced and kept honest (module names only):
+
+- `tick-lease.ts`: a tick takes a per-run lock, waits 4 s (`LEASE_SETTLE_MS`), reads it back by id and looks for a second lock file, so two ticks cannot both run.
+- `backup-run.ts`: the finalize (pool refs, blob index, manifest) may only START within 45 s of function time (`FINALIZE_START_BY_MS`), otherwise the tick stays in progress and writes nothing. `db-half.ts` boxes the database half at 35 s.
+- `chain.ts` and the cron route: a tick that is not finished starts the next link by itself, up to 20. The 20th link runs with `finish`, which finalizes a PARTIAL run (database restorable, files not yet copied listed as skipped), plus ONE extra tidy-only link (21) if that last link finished the run but had no time to tidy up.
+- Run folders dated in the future (`isFutureRunId` in `runs.ts`, the guardian has the same rule) are ignored and reported: never counted as a backup, mirrored, restored from or trashed, and the health check fails while one exists.
+- `retention.ts`: age floors. A complete daily run is trashed only when it is past the keep count AND at least that many days old, so a planted folder can only make real runs live longer. A run whose manifest names another run is not complete. A manifest that cannot be downloaded or parsed counts as unreadable and is kept. `promoteMonthly` copies a monthly only from a COMPLETE run, never from a partial one.
+- `scratch-guard.ts` and `backup-admin.ts`: before the Backups page's practice restore erases anything, a write-then-look probe proves the practice database is a different database from the live one (a nonce written through the practice connection must not be visible through the live one; anything unclear refuses). The page never passes `allowUnencrypted` or `allowFuture`.
+- Known limit: `manifest.json` is not signed, so someone who can write to the vault (but has no lock key) can plant folders or edit a night's table list. The restore's shape checks catch the common forms only.
+
 ## Multi-tenancy boundary: agency vs. client vs. guest
 
 Three distinct trust levels, each with its own entry point:

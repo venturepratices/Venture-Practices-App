@@ -4,7 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useState } from "react";
-import { Activity, Archive, ChevronRight, CircleAlert, GitBranch, LayoutDashboard, LayoutList, LayoutTemplate, ListChecks, Mountain, Phone, Settings, Users, Building2, X } from "lucide-react";
+import { Activity, Archive, ChevronRight, CircleAlert, DatabaseBackup, GitBranch, LayoutDashboard, LayoutList, LayoutTemplate, ListChecks, Mountain, Phone, Settings, Users, Building2, X } from "lucide-react";
 
 import { cn, initialsOf } from "@/lib/utils";
 import { useMobileSidebar } from "@/components/layout/mobile-sidebar-context";
@@ -209,10 +209,16 @@ export function Sidebar({
         ) : null}
 
         {isAdmin ? (
-          <Link href="/settings" className={cn(NAV_LINK, pathname === "/settings" ? NAV_LINK_ACTIVE : NAV_LINK_IDLE)}>
-            <Settings className="size-4" />
-            Settings
-          </Link>
+          <>
+            <Link href="/settings" className={cn(NAV_LINK, pathname === "/settings" ? NAV_LINK_ACTIVE : NAV_LINK_IDLE)}>
+              <Settings className="size-4" />
+              Settings
+            </Link>
+            <Link href="/ops/backups" className={cn(NAV_LINK, pathname.startsWith("/ops/backups") ? NAV_LINK_ACTIVE : NAV_LINK_IDLE)}>
+              <DatabaseBackup className="size-4" />
+              Backups
+            </Link>
+          </>
         ) : null}
 
         {navGroups.map((group, index) => {

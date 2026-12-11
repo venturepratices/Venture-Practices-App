@@ -13,6 +13,10 @@ way, and everything still planned — see [`AGENTS.md`](./AGENTS.md). This READM
 practical "how do I run/deploy this" doc; [`ARCHITECTURE.md`](./ARCHITECTURE.md) covers the
 load-bearing patterns worth understanding before making non-trivial changes.
 
+If the app or its database is ever lost, follow
+[`docs/backup-restore-runbook.md`](./docs/backup-restore-runbook.md): setup of the encrypted
+Google Drive backup, the step-by-step emergency restore, and the monthly drill.
+
 ## Tech stack
 
 | Layer | Choice |

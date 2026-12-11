@@ -28,6 +28,19 @@ const RICH_TEXT_WRITE =
 
 const writers = files.filter((file) => RICH_TEXT_WRITE.test(file.text));
 
+/**
+ * The ONE file allowed to write the rich-text models without calling sanitizeRichText: the backup restore.
+ * It writes back, unchanged, rows that came out of an authenticated backup (the restore checks every file's
+ * checksum and authentication tag first, and refuses a forged or damaged night), so a restore must be
+ * byte-faithful to what was backed up. Nothing it restores reaches a screen unclean either: everything shown
+ * still goes through RichTextContent, which sanitizes (pinned by the test below). The old restore lived in
+ * scripts/ (outside src/, so never scanned); it moved into src/lib/restore-snapshot.ts to be shared.
+ * This list applies ONLY to the per-writer test below, never to the scan or to the render tests.
+ */
+const RESTORE_PATH_EXEMPT: readonly string[] = ["src/lib/restore-snapshot.ts"];
+
+const mustSanitize = writers.filter((file) => !RESTORE_PATH_EXEMPT.includes(file.path));
+
 describe("rich-text sanitizer guard", () => {
   it("finds the known rich-text write paths (so the scan itself is not broken)", () => {
     const paths = writers.map((file) => file.path);
@@ -41,10 +54,21 @@ describe("rich-text sanitizer guard", () => {
     );
   });
 
-  it.each(writers.map((file) => [file.path, file.text]))("%s imports and calls sanitizeRichText", (_path, text) => {
+  it.each(mustSanitize.map((file) => [file.path, file.text]))("%s imports and calls sanitizeRichText", (_path, text) => {
     expect(text).toMatch(SANITIZER_IMPORT);
     // Imported AND used: at least one mention beyond the import line.
     expect(text.match(/\bsanitizeRichText\b/g)?.length ?? 0).toBeGreaterThan(1);
+  });
+
+  it("exempts exactly the restore, and only while it really writes rich text", () => {
+    expect([...RESTORE_PATH_EXEMPT]).toEqual(["src/lib/restore-snapshot.ts"]);
+    // Every exempt path is a writer today. If the restore stops writing these models the exemption must go.
+    for (const path of RESTORE_PATH_EXEMPT) {
+      expect(writers.map((file) => file.path), path).toContain(path);
+    }
+    // The exemption removes the restore from the per-writer test only: the scan still finds it.
+    expect(mustSanitize.map((file) => file.path)).not.toContain("src/lib/restore-snapshot.ts");
+    expect(mustSanitize.length).toBe(writers.length - RESTORE_PATH_EXEMPT.length);
   });
 
   it("RichTextContent cleans its HTML with the shared sanitizer", () => {

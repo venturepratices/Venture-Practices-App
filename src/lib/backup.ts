@@ -21,6 +21,14 @@ import { prisma } from "@/lib/prisma";
  * scripts/restore-from-backup.ts (FK-safe order).
  */
 
+/**
+ * The snapshot version. A new model (the list above) needs a NEW version too: raise this number and
+ * CURRENT_SNAPSHOT_VERSION in src/lib/restore-snapshot.ts to the same new value, in the same change.
+ * The Drive restore holds a backup of the current version to exactly that version's table list
+ * (SNAPSHOT_TABLE_KEYS there), so a table added without a new version makes every earlier night look
+ * like it is "missing a table" and impossible to restore. tests/lib/restore-snapshot.test.ts pins the
+ * version together with the table count, so a mismatch fails loudly: update its two numbers when you bump.
+ */
 export const BACKUP_VERSION = 3;
 export const BACKUP_PREFIX = "backups/";
 
