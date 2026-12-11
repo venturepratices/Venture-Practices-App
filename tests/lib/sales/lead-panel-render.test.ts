@@ -64,8 +64,8 @@ function lead(extra: Partial<LeadPanelData> = {}, leadExtra: Partial<LeadPanelDa
       source: "Check Availability form",
       createdAt: "2026-11-02T15:00:00.000Z",
       owner: { id: "b", name: "Ben S." },
-      organization: { id: "o1", name: "Crestview Dental", phone: null },
-      person: { id: "p1", name: "Laura B.", email: null, phone: null, canEdit: true },
+      organization: { id: "o1", name: "Crestview Dental", phone: null, archived: false },
+      person: { id: "p1", name: "Laura B.", email: null, phone: null, canEdit: true, archived: false },
       ...leadExtra,
     },
     convertedDeal: null,
@@ -138,8 +138,8 @@ describe("the lead panel (server render)", () => {
       lead(
         {},
         {
-          person: { id: "p1", name: "Laura B.", email: "laura@crestview.example", phone: "(512) 555-0142", canEdit: true, ...person },
-          organization: { id: "o1", name: "Crestview Dental", phone: "(512) 555-0100" },
+          person: { id: "p1", name: "Laura B.", email: "laura@crestview.example", phone: "(512) 555-0142", canEdit: true, archived: false, ...person },
+          organization: { id: "o1", name: "Crestview Dental", phone: "(512) 555-0100", archived: false },
         },
       );
 
@@ -403,5 +403,74 @@ describe("the lead panel's Notes and Files", () => {
 
     expect(html).toContain('href="/api/sales/files/f1"');
     expect(words(html)).toContain("Called, left a message.");
+  });
+});
+
+describe("the lead panel with an archived person or organization", () => {
+  // An archived contact opens nowhere ("Contact not found."), so its cell shows muted text and a
+  // neutral "Archived" pill with no Open link, and the header line carries the same pill. Change
+  // stays for whoever may edit the lead.
+  const TAG = /<span[^>]*bg-status-neutral[^>]*>Archived<\/span>/g;
+  const linked = (archived: { person?: boolean; organization?: boolean }, extra: Partial<LeadPanelData> = {}) =>
+    lead(extra, {
+      organization: { id: "o1", name: "Test Org", phone: null, archived: archived.organization ?? false },
+      person: { id: "p1", name: "Benjamin Shaver Test", email: null, phone: null, canEdit: true, archived: archived.person ?? false },
+    });
+  /** The header is everything before the Details heading; the Details grid is everything after it. */
+  const split = (html: string) => ({ header: html.slice(0, html.indexOf(">Details<")), details: html.slice(html.indexOf(">Details<")) });
+  const cell = (html: string, label: string) => {
+    const match = new RegExp(String.raw`<dt[^>]*>${label}</dt>(<dd[\s\S]*?</dd>)`).exec(html);
+    expect(match, label).not.toBeNull();
+    return match![1];
+  };
+
+  it("shows an archived person as muted text with the tag and no Open link, keeping Change", () => {
+    const { details } = split(render(linked({ person: true })));
+    const person = cell(details, "Person");
+
+    expect(person).toMatch(/<span class="[^"]*min-w-0[^"]*break-words[^"]*text-muted-foreground[^"]*">Benjamin Shaver Test <span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    // Read or copied as text, the name and the tag are two words, never "Benjamin Shaver TestArchived".
+    expect(person.replace(/<[^>]*>/g, "")).toContain("Benjamin Shaver Test Archived");
+    expect(person).not.toContain("Open");
+    expect(person).toContain('aria-label="Change person"');
+    // The organization is live: still plain text with its Open link.
+    expect(cell(details, "Organization")).toContain('aria-label="Open Test Org"');
+    expect(details.match(TAG)).toHaveLength(1);
+  });
+
+  it("does the same for an archived organization", () => {
+    const organization = cell(split(render(linked({ organization: true }))).details, "Organization");
+
+    expect(organization).toMatch(/<span class="[^"]*text-muted-foreground[^"]*">Test Org <span[^>]*bg-status-neutral[^>]*>Archived<\/span><\/span>/);
+    expect(organization.replace(/<[^>]*>/g, "")).toContain("Test Org Archived");
+    expect(organization).not.toContain("Open");
+    expect(organization).toContain('aria-label="Change organization"');
+  });
+
+  it("puts the tag after the name on the header's person and organization lines", () => {
+    const { header } = split(render(linked({ person: true, organization: true })));
+
+    expect(header).toMatch(/<span class="[^"]*truncate[^"]*">Benjamin Shaver Test<\/span><span[^>]*bg-status-neutral[^>]*>Archived<\/span>/);
+    expect(header).toMatch(/<span class="[^"]*truncate[^"]*">Test Org<\/span><span[^>]*bg-status-neutral[^>]*>Archived<\/span>/);
+
+    const onlyOrganization = split(render(linked({ organization: true }))).header;
+    expect(onlyOrganization.match(TAG)).toHaveLength(1);
+    expect(onlyOrganization).toMatch(/Test Org<\/span><span[^>]*bg-status-neutral/);
+  });
+
+  it("leaves live contacts exactly as they were: no tag anywhere, Open links stay", () => {
+    const html = render(linked({}));
+
+    expect(html.match(TAG)).toBeNull();
+    expect(html).toContain('aria-label="Open Test Org"');
+    expect(html).toContain('aria-label="Open Benjamin Shaver Test"');
+  });
+
+  it("shows only the name and the tag to someone who cannot edit the lead", () => {
+    const person = cell(split(render(linked({ person: true }, { canEdit: false }))).details, "Person");
+
+    expect(person).toContain(">Archived</span>");
+    expect(person).not.toContain("Open");
+    expect(person).not.toContain("Change");
   });
 });

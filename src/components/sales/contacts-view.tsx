@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useEffectEvent, useId, useRef, useState, useTransition } from "react";
-import { Folder, Plus, Search, User, Users } from "lucide-react";
+import { Archive, Folder, Plus, Search, User, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { getContactRowsPage } from "@/lib/sales/api-client";
@@ -22,20 +22,22 @@ import { cn } from "@/lib/utils";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import { ArchivedEmpty, ArchivedNote, ArchivedTable } from "@/components/sales/archived-contact-rows";
 import { SEGMENT, SEGMENT_GROUP } from "@/components/sales/deals-toolbar";
 import { NewOrganizationDialog, NewPersonDialog } from "@/components/sales/new-contact-dialogs";
-import { MUTED_TEXT, OwnerAvatar } from "@/components/sales/sales-pills";
+import { ArchivedTag, MUTED_TEXT, OwnerAvatar } from "@/components/sales/sales-pills";
 import { useSalesShortcut } from "@/components/sales/sales-shortcuts";
 import { ShortcutsButton } from "@/components/sales/shortcuts-help-dialog";
 
 // The Contacts page on the client (Mockup v2 `viewContacts`, Decision 19): the
 // header with "+ Person" / "+ Organization", the People / Organizations tabs,
-// the search and Everyone / Just me, and the rows by name. A search, tab or
-// scope change replaces the URL (never with a page cursor); "Show more"
+// the search and Everyone / Just me / Archived, and the rows by name. A search,
+// tab or scope change replaces the URL (never with a page cursor); "Show more"
 // appends the next page; a row opens its contact panel (`?person=` /
 // `?organization=`, built by panelHref and set with the history API, so the
 // page is not loaded again). Under 640px each row becomes a stacked card with
-// labels, and the table head is hidden.
+// labels, and the table head is hidden. The Archived scope swaps the table for
+// archived-contact-rows.tsx: rows that open nothing, each with a Restore button.
 
 type Viewer = { userId: string; isAdmin: boolean };
 type ContactsPatch = Partial<Omit<ContactsQuery, "cursor">>;
@@ -53,6 +55,19 @@ const TABS: readonly { tab: ContactsQuery["tab"]; label: string; icon: typeof Us
   { tab: "organizations", label: "Organizations", icon: Folder },
 ];
 
+type ScopeChoice = { scope: ContactsQuery["scope"]; label: string; icon?: typeof Archive };
+
+const SCOPE_CHOICES: readonly ScopeChoice[] = [
+  { scope: "everyone", label: "Everyone" },
+  { scope: "mine", label: "Just me" },
+  { scope: "archived", label: "Archived", icon: Archive },
+];
+// Someone who cannot see everyone has no Everyone / Just me: their live list ("Active") and the archive.
+const SCOPE_CHOICES_OWN: readonly ScopeChoice[] = [
+  { scope: "everyone", label: "Active" },
+  { scope: "archived", label: "Archived", icon: Archive },
+];
+
 export function ContactsView({
   data,
   viewer,
@@ -63,8 +78,6 @@ export function ContactsView({
   /** `?new=person` / `?new=organization`: open the add dialog on arrival. */
   openNew: ContactKind | null;
 }) {
-  // The signed-in person, kept in the signature for Task 23 (admins see Merge).
-  void viewer;
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -183,6 +196,9 @@ export function ContactsView({
   const panelId = people ? peoplePanelId : orgPanelId;
   const word = people ? "people" : "organizations";
 
+  const archived = data.query.scope === "archived";
+  // A see-own viewer has no Just me choice, so a hand-edited ?scope=mine reads as their Active list.
+  const shownScope = !data.canSeeEveryone && controls.scope === "mine" ? "everyone" : controls.scope;
   const empty = contactsEmptyState(data.query);
   // Nothing at all on this tab (no search, no Just me reason): the empty block alone, as Mockup v2 draws it.
   const trulyEmpty = page.rows.length === 0 && !data.query.q && data.query.scope === "everyone";
@@ -263,8 +279,9 @@ export function ContactsView({
         })}
       </div>
 
-      {trulyEmpty ? null : (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+      {/* The switch stays when the live list is empty: everything may be archived, and Archived is only reached from here. */}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {trulyEmpty ? null : (
           <div className="relative w-[240px] max-sm:w-full max-sm:basis-full">
             <Search
               aria-hidden="true"
@@ -291,28 +308,22 @@ export function ContactsView({
               /
             </kbd>
           </div>
-          {data.canSeeEveryone ? (
-            <div role="group" aria-label="Whose contacts" className={SEGMENT_GROUP}>
-              <button
-                type="button"
-                aria-pressed={controls.scope === "everyone"}
-                onClick={() => controls.scope !== "everyone" && navigate({ scope: "everyone" })}
-                className={SEGMENT}
-              >
-                Everyone
-              </button>
-              <button
-                type="button"
-                aria-pressed={controls.scope === "mine"}
-                onClick={() => controls.scope !== "mine" && navigate({ scope: "mine" })}
-                className={SEGMENT}
-              >
-                Just me
-              </button>
-            </div>
-          ) : null}
+        )}
+        <div role="group" aria-label="Contacts shown" className={SEGMENT_GROUP}>
+          {(data.canSeeEveryone ? SCOPE_CHOICES : SCOPE_CHOICES_OWN).map(({ scope, label, icon: Icon }) => (
+            <button
+              key={scope}
+              type="button"
+              aria-pressed={shownScope === scope}
+              onClick={() => controls.scope !== scope && navigate({ scope })}
+              className={SEGMENT}
+            >
+              {Icon ? <Icon aria-hidden="true" /> : null}
+              {label}
+            </button>
+          ))}
         </div>
-      )}
+      </div>
 
       <div
         id={panelId}
@@ -321,6 +332,7 @@ export function ContactsView({
         aria-busy={pending}
         className={cn("mt-3 transition-opacity duration-200", pending && "opacity-60 motion-reduce:opacity-80")}
       >
+        {archived ? <ArchivedNote isAdmin={viewer.isAdmin} /> : null}
         {page.rows.length === 0 ? (
           data.query.q ? (
             <div
@@ -333,6 +345,8 @@ export function ContactsView({
                 {empty.action.label}
               </Link>
             </div>
+          ) : archived ? (
+            <ArchivedEmpty />
           ) : (
             <div className="rounded-[10px] border bg-card">
               <EmptyState
@@ -366,42 +380,46 @@ export function ContactsView({
           )
         ) : (
           <div className="flex flex-col">
-            <div className="relative overflow-x-auto rounded-[10px] border bg-card">
-              <table aria-label={people ? "People" : "Organizations"} className="w-full border-collapse text-[13px] max-sm:block">
-                <thead className="max-sm:hidden">
-                  <tr>
-                    <th className={cn(HEAD, "w-px")}>
-                      <span className="sr-only">Owner</span>
-                    </th>
-                    <th className={HEAD}>{people ? "Name" : "Organization"}</th>
-                    <th className={HEAD}>{people ? "Organization" : "Contact"}</th>
-                    <th className={HEAD}>Open deals</th>
-                    <th className={HEAD}>Owner</th>
-                  </tr>
-                </thead>
-                <tbody className="max-sm:block">
-                  {page.rows.map((row) =>
-                    row.kind === "person" ? (
-                      <PersonRowView
-                        key={row.id}
-                        row={row}
-                        ownerName={ownerNames.get(row.ownerId) ?? null}
-                        href={contactHref(row)}
-                        onOpen={() => openContact(row)}
-                      />
-                    ) : (
-                      <OrganizationRowView
-                        key={row.id}
-                        row={row}
-                        ownerName={ownerNames.get(row.ownerId) ?? null}
-                        href={contactHref(row)}
-                        onOpen={() => openContact(row)}
-                      />
-                    ),
-                  )}
-                </tbody>
-              </table>
-            </div>
+            {archived ? (
+              <ArchivedTable people={people} rows={page.rows} ownerNames={ownerNames} />
+            ) : (
+              <div className="relative overflow-x-auto rounded-[10px] border bg-card">
+                <table aria-label={people ? "People" : "Organizations"} className="w-full border-collapse text-[13px] max-sm:block">
+                  <thead className="max-sm:hidden">
+                    <tr>
+                      <th className={cn(HEAD, "w-px")}>
+                        <span className="sr-only">Owner</span>
+                      </th>
+                      <th className={HEAD}>{people ? "Name" : "Organization"}</th>
+                      <th className={HEAD}>{people ? "Organization" : "Contact"}</th>
+                      <th className={HEAD}>Open deals</th>
+                      <th className={HEAD}>Owner</th>
+                    </tr>
+                  </thead>
+                  <tbody className="max-sm:block">
+                    {page.rows.map((row) =>
+                      row.kind === "person" ? (
+                        <PersonRowView
+                          key={row.id}
+                          row={row}
+                          ownerName={ownerNames.get(row.ownerId) ?? null}
+                          href={contactHref(row)}
+                          onOpen={() => openContact(row)}
+                        />
+                      ) : (
+                        <OrganizationRowView
+                          key={row.id}
+                          row={row}
+                          ownerName={ownerNames.get(row.ownerId) ?? null}
+                          href={contactHref(row)}
+                          onOpen={() => openContact(row)}
+                        />
+                      ),
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {page.nextCursor ? (
               <div className="mt-2.5 flex justify-center">
                 <Button variant="outline" onClick={showMore} disabled={page.loading} className="pointer-coarse:min-h-10">
@@ -475,7 +493,15 @@ function PersonRowView({
       <td className={cn(CELL)}>
         <RowLabel>Organization:</RowLabel>
         {row.organizationName ? (
-          <span>{row.organizationName}</span>
+          <span>
+            {row.organizationName}
+            {row.organizationArchived ? (
+              <>
+                {" "}
+                <ArchivedTag className="ml-0.5" />
+              </>
+            ) : null}
+          </span>
         ) : (
           <span className={MUTED_TEXT}>None</span>
         )}

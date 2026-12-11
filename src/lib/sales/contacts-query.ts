@@ -19,7 +19,7 @@ export function contactKindFromPath(segment: string): ContactKind | null {
 }
 
 const TABS = ["people", "organizations"] as const;
-const SCOPES = ["everyone", "mine"] as const;
+const SCOPES = ["everyone", "mine", "archived"] as const;
 
 const SEARCH_MAX = 100;
 /** A search shorter than this is ignored (spec 7.4: filter from two letters). */
@@ -28,7 +28,7 @@ const CURSOR_MAX = 64;
 
 export type ContactsQuery = {
   tab: (typeof TABS)[number];
-  /** "mine" = contacts I own; "everyone" = every contact I may see. */
+  /** "mine" = contacts I own; "everyone" = every contact I may see; "archived" = archived contacts (every one for an admin, else only mine). */
   scope: (typeof SCOPES)[number];
   q: string;
   /** Page cursor for "Show more" requests. Never written to a page URL. */

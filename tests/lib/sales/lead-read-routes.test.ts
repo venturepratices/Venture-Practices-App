@@ -23,7 +23,7 @@ const panelLead = {
   ownerId: "r",
   convertedDealId: null,
   owner: { id: "r", name: "Rachel P." },
-  organization: { id: "o1", name: "Oak Creek Dental" },
+  organization: { id: "o1", name: "Oak Creek Dental", archivedAt: null },
   person: null,
 };
 const state = { lead: null as Row | null };
@@ -90,7 +90,7 @@ describe("GET /api/sales/leads/[leadId]", () => {
         source: "Added by hand",
         createdAt: "2026-11-03T14:00:00.000Z",
         owner: { id: "r", name: "Rachel P." },
-        organization: { id: "o1", name: "Oak Creek Dental" },
+        organization: { id: "o1", name: "Oak Creek Dental", archived: false },
         person: null,
       },
       convertedDeal: null,

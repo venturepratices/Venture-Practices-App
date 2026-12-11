@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { SheetClose } from "@/components/ui/sheet";
 import { DealMovePipelineDialog } from "@/components/sales/deal-move-pipeline-dialog";
 import { HotHundredAddButton } from "@/components/sales/hot-100-add-button";
-import { MUTED_TONE, OwnerAvatar } from "@/components/sales/sales-pills";
+import { ArchivedTag, MUTED_TONE, OwnerAvatar } from "@/components/sales/sales-pills";
 import type { MoveHooks, MovableDeal, useDealMoves } from "@/components/sales/use-deal-moves";
 
 // The top of the deal panel (mockup `.ph`): where the deal sits, its name
@@ -123,6 +123,7 @@ export function DealPanelHeader({
             <User aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             <span className="sr-only">Person: </span>
             <span className="truncate">{deal.person.name}</span>
+            {deal.person.archived ? <ArchivedTag /> : null}
           </span>
         ) : null}
 

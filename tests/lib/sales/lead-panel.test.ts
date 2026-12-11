@@ -27,8 +27,8 @@ const leadRow = (extra: Row = {}) => ({
   ownerId: "r",
   convertedDealId: null,
   owner: { id: "r", name: "Rachel P." },
-  organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
-  person: { id: "p1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", ownerId: "r" },
+  organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", archivedAt: null },
+  person: { id: "p1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", ownerId: "r", archivedAt: null },
   ...extra,
 });
 
@@ -176,8 +176,8 @@ describe("loadLeadPanel", () => {
       source: "Added by hand",
       createdAt: "2026-11-03T14:00:00.000Z",
       owner: { id: "r", name: "Rachel P." },
-      organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
-      person: { id: "p1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", canEdit: true },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", archived: false },
+      person: { id: "p1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", canEdit: true, archived: false },
     });
     expect(panel?.members).toEqual([
       { id: "b", name: "Ben S." },
@@ -197,8 +197,34 @@ describe("loadLeadPanel", () => {
     expect(select.organization.select).toMatchObject({ id: true, name: true, phone: true });
   });
 
+  it("says whether the person and the practice are archived, so the panel can drop their dead Open link", async () => {
+    const db = fakeDb();
+    await loadLeadPanel(rep, "l1", db as never);
+
+    const select = (db.salesLead.findFirst.mock.calls[0][0] as unknown as { select: { person: { select: Row }; organization: { select: Row } } }).select;
+    expect(select.person.select).toMatchObject({ archivedAt: true });
+    expect(select.organization.select).toMatchObject({ archivedAt: true });
+
+    const live = await loadLeadPanel(rep, "l1", fakeDb() as never);
+    expect(live?.lead.person?.archived).toBe(false);
+    expect(live?.lead.organization?.archived).toBe(false);
+
+    const archivedAt = new Date("2026-12-01T10:00:00.000Z");
+    const archivedPerson = leadRow({ person: { ...leadRow().person, archivedAt } });
+    const person = await loadLeadPanel(rep, "l1", fakeDb({ lead: archivedPerson }) as never);
+    expect(person?.lead.person?.archived).toBe(true);
+    expect(person?.lead.organization?.archived).toBe(false);
+
+    const archivedOrganization = leadRow({ organization: { ...leadRow().organization, archivedAt } });
+    const organization = await loadLeadPanel(rep, "l1", fakeDb({ lead: archivedOrganization }) as never);
+    expect(organization?.lead.organization?.archived).toBe(true);
+    expect(organization?.lead.person?.archived).toBe(false);
+    // Only the fact goes to the browser, not when it happened.
+    expect(JSON.stringify(organization?.lead.organization)).not.toContain("2026-12-01");
+  });
+
   it("lets the contact's owner or an admin fill in the person's details from the card, nobody else", async () => {
-    const theirs = leadRow({ person: { id: "p1", name: "Sarah K.", email: null, phone: null, ownerId: "b" } });
+    const theirs = leadRow({ person: { id: "p1", name: "Sarah K.", email: null, phone: null, ownerId: "b", archivedAt: null } });
 
     expect((await loadLeadPanel(seesAll, "l1", fakeDb({ lead: theirs }) as never))?.lead.person?.canEdit).toBe(false);
     expect((await loadLeadPanel(admin, "l1", fakeDb({ lead: theirs }) as never))?.lead.person?.canEdit).toBe(true);

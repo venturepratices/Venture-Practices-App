@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { contactBody, type ContactChoice, ContactPicker, existingChoice } from "@/components/sales/contact-picker";
 import { CELL_CONTROL, CustomFieldRow, LABEL_CELL } from "@/components/sales/deal-details";
 import { SECTION_HEADING } from "@/components/sales/next-steps";
+import { ArchivedTag } from "@/components/sales/sales-pills";
 
 // The lead panel's "Details" (Mockup v2 `#s=lead-open`, `#s=lead-edit-org`):
 // the deal panel's label and value grid with the lead's Source, its
@@ -148,10 +149,12 @@ function sameContact(choice: ContactChoice | null, contact: { id: string } | nul
 /**
  * An Organization or Person value cell (Mockup v2 `pickCell`): the name, then
  * "Change" (or "Add") for whoever may edit, and "Open" for the contact's own
- * panel. Change turns the cell into the Add deal picker, started from the
- * contact there now: picking one, or typing a new name and leaving the box,
- * saves it; emptying the box and leaving clears it; Esc (or leaving without
- * typing) puts the name back. Never a button inside a button.
+ * panel. An archived contact opens nowhere, so its name is muted with an
+ * "Archived" tag and has no Open link (Change stays). Change turns the cell
+ * into the Add deal picker, started from the contact there now: picking one,
+ * or typing a new name and leaving the box, saves it; emptying the box and
+ * leaving clears it; Esc (or leaving without typing) puts the name back.
+ * Never a button inside a button.
  */
 export function ContactCell({
   kind,
@@ -161,7 +164,7 @@ export function ContactCell({
   onSaved,
 }: {
   kind: "organization" | "person";
-  contact: { id: string; name: string } | null;
+  contact: { id: string; name: string; archived: boolean } | null;
   canEdit: boolean;
   save: (ref: ContactRef) => Promise<ApiResult<unknown>>;
   onSaved: () => void;
@@ -232,7 +235,19 @@ export function ContactCell({
     onSaved();
   }
 
-  const name = contact ? <span className="min-w-0 break-words">{contact.name}</span> : <span className="text-muted-foreground">Not set</span>;
+  const name = contact ? (
+    <span className={cn("min-w-0 break-words", contact.archived && "text-muted-foreground")}>
+      {contact.name}
+      {contact.archived ? (
+        <>
+          {" "}
+          <ArchivedTag className="ml-0.5" />
+        </>
+      ) : null}
+    </span>
+  ) : (
+    <span className="text-muted-foreground">Not set</span>
+  );
 
   if (editing) {
     return (
@@ -278,7 +293,7 @@ export function ContactCell({
     );
   }
 
-  const openHref = contact ? panelHref(pathname, searchParams.toString(), { kind, id: contact.id }) : null;
+  const openHref = contact && !contact.archived ? panelHref(pathname, searchParams.toString(), { kind, id: contact.id }) : null;
 
   return (
     <dd className="m-0 flex min-w-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 border-b px-2.5 py-[7px]">

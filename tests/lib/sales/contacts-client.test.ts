@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  archivedLabel,
   contactMetaCount,
   contactsEmptyState,
   duplicateNotice,
@@ -163,5 +164,29 @@ describe("words the merge", () => {
     expect(listCapLine(20, 35)).toBe("Showing 20 of 35.");
     expect(listCapLine(5, 5)).toBeNull();
     expect(listCapLine(3, 2)).toBeNull();
+  });
+});
+
+describe("archivedLabel", () => {
+  const now = new Date("2026-12-09T15:00:00.000Z");
+  const names = new Map([["u2", "Robert Example"]]);
+
+  it("reads the day and who archived it as a short name", () => {
+    expect(archivedLabel({ archivedAt: "2026-12-03T15:00:00.000Z", archivedById: "u2" }, names, now)).toBe("Dec 3 by Robert E.");
+    expect(archivedLabel({ archivedAt: "2026-12-09T14:00:00.000Z", archivedById: "u2" }, names, now)).toBe("Today by Robert E.");
+  });
+
+  it("carries the year for a day in another year", () => {
+    expect(archivedLabel({ archivedAt: "2025-12-03T15:00:00.000Z", archivedById: "u2" }, names, now)).toBe("Dec 3, 2025 by Robert E.");
+  });
+
+  it("is just the day when nobody is named: no id, an id off the team list, or no id field", () => {
+    expect(archivedLabel({ archivedAt: "2026-12-03T15:00:00.000Z", archivedById: null }, names, now)).toBe("Dec 3");
+    expect(archivedLabel({ archivedAt: "2026-12-03T15:00:00.000Z", archivedById: "u9" }, names, now)).toBe("Dec 3");
+    expect(archivedLabel({ archivedAt: "2026-12-03T15:00:00.000Z" }, names, now)).toBe("Dec 3");
+  });
+
+  it("is empty when the row has no archive date", () => {
+    expect(archivedLabel({ archivedById: "u2" }, names, now)).toBe("");
   });
 });
