@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { toErrorResponse } from "@/lib/permissions";
 import { requireSalesActor } from "@/lib/sales/actor";
 import { clearDemoHotEntries, seedDemoHotEntries } from "@/lib/sales/hot-100/demo";
+import { assertSameOrigin, failResponse } from "@/lib/sales/http";
 
 // Admin-only demo seed for Hot 100. Creates (or revives) five fake practices
 // owned by the caller and pins them to the caller's own Hot 100. Delete clears
@@ -11,6 +12,8 @@ import { clearDemoHotEntries, seedDemoHotEntries } from "@/lib/sales/hot-100/dem
 export async function POST(request: Request) {
   try {
     const actor = await requireSalesActor(request, null);
+    const blocked = assertSameOrigin(request);
+    if (blocked) return failResponse(blocked);
     if (!actor.isAdmin) {
       return NextResponse.json({ error: "Admins only." }, { status: 403 });
     }
@@ -34,6 +37,8 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const actor = await requireSalesActor(request, null);
+    const blocked = assertSameOrigin(request);
+    if (blocked) return failResponse(blocked);
     if (!actor.isAdmin) {
       return NextResponse.json({ error: "Admins only." }, { status: 403 });
     }

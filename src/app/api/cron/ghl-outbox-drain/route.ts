@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { reportCronFailure } from "@/lib/cron-failure";
 import { getSyncConfig } from "@/lib/ghl/config";
 import { drainGhlOutboxBatch } from "@/lib/ghl/drain";
 import { checkBearer } from "@/lib/secret-compare";
@@ -43,6 +44,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ ok: true, ...totals });
   } catch (error) {
     console.error("HighLevel outbox drain failed:", error);
+    await reportCronFailure("ghl-outbox-drain", error);
     return NextResponse.json({ ok: false, error: "Drain failed" }, { status: 500 });
   }
 }
