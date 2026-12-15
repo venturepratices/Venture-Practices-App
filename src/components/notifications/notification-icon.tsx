@@ -10,6 +10,7 @@ import {
   Newspaper,
   RefreshCw,
   ShieldAlert,
+  Truck,
   Upload,
   UserPlus,
   X,
@@ -43,6 +44,7 @@ const ICON_FOR: Record<NotificationType, LucideIcon> = {
   DAILY_BRIEFING: Newspaper,
   ROCK_CHECKIN: Mountain,
   BOT_ALERT: ShieldAlert,
+  CLIENT_DELIVERY_DUE: Truck,
 };
 
 export function iconFor(type: NotificationType): LucideIcon {

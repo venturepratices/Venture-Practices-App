@@ -44,6 +44,15 @@ const FIELDS: Row[] = [
     pipelineKeys: ["marketing-agency"],
   },
   { id: "f-zip", key: "practice-zip", label: "Practice ZIP", entity: "LEAD", fieldType: "TEXT", options: [], pipelineKeys: [] },
+  {
+    id: "f-ihw",
+    key: "in-home-week",
+    label: "In-Home Week",
+    entity: "DEAL",
+    fieldType: "DATE",
+    options: [],
+    pipelineKeys: ["client-delivery"],
+  },
 ];
 
 const state = {
@@ -316,6 +325,66 @@ describe("setDealField", () => {
     expect(await setDealField(owner, "d1", "territory-hold-expiry", " 2026-11-19 ", meta, now)).toEqual({ ok: true, value: "2026-11-19" });
     expect(await setDealField(owner, "d1", "target-start-date", "", meta, now)).toEqual({ ok: true, value: null });
     expect(writes()).toEqual([]);
+  });
+});
+
+describe("setDealField: In-Home Week (Client Delivery, Robert's spec)", () => {
+  const ihwOpenCheck = {
+    id: "a-ihw",
+    dealId: "d1",
+    type: "TASK",
+    subject: "Build the next mailing plan",
+    createdBy: "rule:client-delivery",
+    doneAt: null,
+    archivedAt: null,
+  };
+
+  beforeEach(() => {
+    state.deal = { id: "d1", ownerId: "r", archivedAt: null, pipeline: { key: "client-delivery" } };
+  });
+
+  it("recording the first date adds no automatic check (the weekly cron does that, not the edit)", async () => {
+    await setDealField(owner, "d1", "in-home-week", "2027-02-01", meta, now);
+
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+    expect(state.audits.map((row) => row.action)).toEqual(["field_changed"]);
+  });
+
+  it("booking a new mailing closes the open mailing-plan check and creates nothing new (resets the clock, spec: Dec 8 email)", async () => {
+    state.values = [{ fieldId: "f-ihw", dealId: "d1", value: "2026-12-20" }];
+    state.activities = [ihwOpenCheck];
+    const result = await setDealField(owner, "d1", "in-home-week", "2027-03-01", meta, now);
+
+    expect(result).toEqual({ ok: true, value: "2027-03-01" });
+    expect(db.salesActivity.findMany.mock.calls[0][0].where).toEqual({
+      dealId: "d1",
+      createdBy: "rule:client-delivery",
+      doneAt: null,
+      archivedAt: null,
+    });
+    expect(db.salesActivity.updateMany.mock.calls).toEqual([[{ where: { id: { in: ["a-ihw"] } }, data: { archivedAt: now } }]]);
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+    expect(state.audits.map((row) => [row.action, row.actorType])).toEqual([
+      ["field_changed", "USER"],
+      ["activity_removed", "SYSTEM"],
+    ]);
+    expect(state.audits[1].before).toEqual({ activityId: "a-ihw", type: "TASK", subject: "Build the next mailing plan" });
+  });
+
+  it("clearing the date also closes the open check", async () => {
+    state.values = [{ fieldId: "f-ihw", dealId: "d1", value: "2026-12-20" }];
+    state.activities = [ihwOpenCheck];
+    const result = await setDealField(owner, "d1", "in-home-week", null, meta, now);
+
+    expect(result).toEqual({ ok: true, value: null });
+    expect(db.salesActivity.updateMany.mock.calls).toEqual([[{ where: { id: { in: ["a-ihw"] } }, data: { archivedAt: now } }]]);
+    expect(state.audits.map((row) => row.action)).toEqual(["field_changed", "activity_removed"]);
+  });
+
+  it("with no open check, an edit writes no activity rows at all", async () => {
+    await setDealField(owner, "d1", "in-home-week", "2027-01-01", meta, now);
+    expect(db.salesActivity.updateMany).not.toHaveBeenCalled();
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 });
 

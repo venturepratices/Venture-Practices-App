@@ -18,6 +18,7 @@ export const CATEGORY_BY_TYPE: Record<NotificationType, NotificationCategory> = 
   TASK_OVERDUE: "tasks",
   ROCK_CHECKIN: "tasks",
   BOT_ALERT: "tasks",
+  CLIENT_DELIVERY_DUE: "tasks",
 
   WORKFLOW_STAGE_STARTED: "projects",
   WORKFLOW_COMPLETED: "projects",

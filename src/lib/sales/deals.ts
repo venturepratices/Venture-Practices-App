@@ -6,9 +6,11 @@ import { botPipelineFilter, canDeleteSalesRecords, SALES_MEMBER_WHERE, type Sale
 import { auditDiff, type SalesRequestMeta } from "@/lib/sales/audit";
 import { isBoardPipeline } from "@/lib/sales/board";
 import {
+  CLIENT_DELIVERY_RULE,
   DEAL_SOURCES,
   FIRST_ACTIVITY_PRESETS,
   HAND_MADE_SOURCE,
+  IN_HOME_WEEK_FIELD_KEY,
   MAX_DEAL_CENTS,
   TERRITORY_HOLD_FIELD_KEY,
   TITLE_MAX,
@@ -454,12 +456,18 @@ export async function setDealField(
     if (previous === next) return { ok: true, value: next };
 
     const isHold = field.key === TERRITORY_HOLD_FIELD_KEY;
+    const isInHomeWeek = field.key === IN_HOME_WEEK_FIELD_KEY;
     const openChecks: OpenCheck[] = isHold
       ? await tx.salesActivity.findMany({
           where: { dealId, createdBy: TERRITORY_HOLD_RULE, doneAt: null, archivedAt: null },
           select: { id: true, type: true, subject: true },
         })
-      : [];
+      : isInHomeWeek
+        ? await tx.salesActivity.findMany({
+            where: { dealId, createdBy: CLIENT_DELIVERY_RULE, doneAt: null, archivedAt: null },
+            select: { id: true, type: true, subject: true },
+          })
+        : [];
 
     if (next === null) {
       await tx.salesCustomFieldValue.delete({ where });
@@ -479,6 +487,7 @@ export async function setDealField(
     );
 
     if (isHold) await resetTerritoryHoldCheck(tx, dealId, deal.ownerId, openChecks, next, now);
+    if (isInHomeWeek) await resetClientDeliveryCheck(tx, dealId, openChecks, now);
     return { ok: true, value: next };
   });
 }
@@ -533,4 +542,28 @@ async function resetTerritoryHoldCheck(
       createdBy: TERRITORY_HOLD_RULE,
     },
   });
+}
+
+/**
+ * Client Delivery's In-Home Week rule: booking a new mailing (or clearing the
+ * field) closes any open "Build the next mailing plan" check (Robert's spec:
+ * "booking a new mailing resets the clock"). Unlike the territory hold rule,
+ * nothing is created here — the weekly cron (client-delivery.ts) is what adds
+ * the next check, once the new date is within the trigger window or has passed.
+ */
+async function resetClientDeliveryCheck(
+  tx: Prisma.TransactionClient,
+  dealId: string,
+  openChecks: OpenCheck[],
+  now: Date,
+): Promise<void> {
+  if (openChecks.length === 0) return;
+  const rule = { system: "rule" } as const;
+  await tx.salesActivity.updateMany({ where: { id: { in: openChecks.map((check) => check.id) } }, data: { archivedAt: now } });
+  for (const check of openChecks) {
+    await recordDealAudit(tx, rule, dealId, {
+      action: "activity_removed",
+      before: { activityId: check.id, type: check.type, subject: check.subject },
+    });
+  }
 }

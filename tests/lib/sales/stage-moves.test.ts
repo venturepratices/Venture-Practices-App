@@ -14,6 +14,11 @@ vi.mock("@/lib/sales/access", async (importOriginal) => {
 });
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 
+// Starting a Client Delivery card on Won is its own module, unit-tested on its
+// own (client-delivery.test.ts); here only whether it's called, and with what.
+const maybeStartClientDeliveryMock = vi.fn<(...args: unknown[]) => Promise<{ created: boolean }>>(async () => ({ created: false }));
+vi.mock("@/lib/sales/client-delivery", () => ({ maybeStartClientDelivery: (...args: unknown[]) => maybeStartClientDeliveryMock(...args) }));
+
 type Row = Record<string, unknown>;
 type Args = { where: Row; data: Row; select?: Row; [key: string]: unknown };
 type SalesActor = import("@/lib/sales/access").SalesActor;
@@ -53,6 +58,9 @@ const STAGES: Row[] = [
 
 const stageName = (id: unknown) => STAGES.find((s) => s.id === id)?.name;
 
+/** p1 ("Oak Creek"'s pipeline) is a Sales-kind pipeline, like Direct Mail. */
+const PIPELINE_KIND: Record<string, string> = { p1: "SALES", p2: "CONSULTING" };
+
 const baseDeal = (extra: Row = {}): Row => ({
   id: "d1",
   title: "Oak Creek Family Dentistry",
@@ -60,6 +68,7 @@ const baseDeal = (extra: Row = {}): Row => ({
   stageId: "s4",
   ownerId: "r",
   personId: "pe1",
+  organizationId: null,
   valueCents: 0,
   mrrCents: 0,
   status: "OPEN",
@@ -84,9 +93,15 @@ const state = {
 const selected = (row: Row, select?: Row) =>
   select ? Object.fromEntries(Object.keys(select).map((key) => [key, row[key]])) : row;
 
-/** The stored deal as Prisma returns it, with its stage relation filled in. */
+/** The stored deal as Prisma returns it, with its stage and pipeline relations filled in. */
 const storedDeal = (): Row | null =>
-  state.deal ? { ...state.deal, stage: { name: stageName(state.deal.stageId) } } : null;
+  state.deal
+    ? {
+        ...state.deal,
+        stage: { name: stageName(state.deal.stageId) },
+        pipeline: { key: state.deal.pipelineId, kind: PIPELINE_KIND[state.deal.pipelineId as string] ?? "SALES" },
+      }
+    : null;
 
 /** A small `where` matcher for activities: plain equality, or `{ in: [...] }`. */
 const matches = (row: Row, where: Row) =>
@@ -213,6 +228,7 @@ beforeEach(() => {
   state.history = [];
   state.audits = [];
   requireSalesUserMock.mockReset().mockResolvedValue(rep);
+  maybeStartClientDeliveryMock.mockClear().mockResolvedValue({ created: false });
 });
 
 afterEach(() => {
@@ -753,6 +769,7 @@ describe("POST /api/sales/deals/[dealId]/status", () => {
       wonAt: null,
     });
     expect(state.audits[0].after).toEqual({ status: "LOST", lostReason: "No response" });
+    expect(maybeStartClientDeliveryMock).not.toHaveBeenCalled();
   });
 
   it("marks a deal won, and a second Won changes nothing", async () => {
@@ -774,8 +791,16 @@ describe("POST /api/sales/deals/[dealId]/status", () => {
     expect(state.audits.map((row) => [row.action, row.before, row.after])).toEqual([
       ["status_changed", { status: "OPEN" }, { status: "WON" }],
     ]);
+    // Client Delivery starts on the real transition only (Sales/Consulting, Won).
+    expect(maybeStartClientDeliveryMock).toHaveBeenCalledTimes(1);
+    expect(maybeStartClientDeliveryMock).toHaveBeenCalledWith(
+      db,
+      { organizationId: null, personId: "pe1", ownerId: "r" },
+      now,
+    );
 
     db.salesDeal.updateMany.mockClear();
+    maybeStartClientDeliveryMock.mockClear();
     state.audits = [];
     state.deal = baseDeal({ status: "WON", wonAt: now });
     const again = await setStatus({ status: "WON" });
@@ -788,6 +813,8 @@ describe("POST /api/sales/deals/[dealId]/status", () => {
     });
     expect(db.salesDeal.updateMany).not.toHaveBeenCalled();
     expect(state.audits).toEqual([]);
+    // Already Won is the no-op branch: no second Client Delivery card.
+    expect(maybeStartClientDeliveryMock).not.toHaveBeenCalled();
   });
 
   it("reopens a lost deal and clears its lost and won fields", async () => {

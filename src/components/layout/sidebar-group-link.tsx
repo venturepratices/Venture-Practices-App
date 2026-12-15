@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CalendarCheck, ChartColumn, Flame, Inbox, LayoutDashboard, Mail, RefreshCcw, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
+import { CalendarCheck, ChartColumn, Flame, Inbox, LayoutDashboard, Mail, RefreshCcw, Settings, SquareKanban, Truck, Users, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { SidebarNavGroup } from "@/components/layout/sidebar";
@@ -28,6 +28,7 @@ export const ICONS = {
   settings: Settings,
   sync: RefreshCcw,
   flame: Flame,
+  truck: Truck,
 } satisfies Record<GroupLink["icon"], LucideIcon>;
 
 export function SidebarGroupLink({ link, active }: { link: GroupLink; active: boolean }) {

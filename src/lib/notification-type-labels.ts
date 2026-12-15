@@ -30,6 +30,7 @@ export const NOTIFICATION_TYPE_LABELS: Record<NotificationType, string> = {
   DAILY_BRIEFING: "Daily briefing",
   ROCK_CHECKIN: "Rock check-in",
   BOT_ALERT: "Bot alert",
+  CLIENT_DELIVERY_DUE: "Client Delivery due",
 };
 
 /** Friendlier names for the raw `entityType` strings ActivityLog/Notification already use. */

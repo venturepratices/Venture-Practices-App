@@ -10,6 +10,7 @@ import { endOfDay } from "@/lib/utils";
 const ALL_LINKS = [
   { href: "/sales/dashboard", label: "Sales dashboard", icon: "home", count: 0, countLabel: "" },
   { href: "/sales/deals", label: "Deals", icon: "board", count: 0, countLabel: "" },
+  { href: "/sales/client-delivery", label: "Client Delivery", icon: "truck", count: 0, countLabel: "" },
   { href: "/sales/hot-100", label: "Hot 100", icon: "flame", count: 5, countLabel: "accounts on your list" },
   { href: "/sales/leads", label: "Marketing Inbox", icon: "inbox", count: 2, countLabel: "open leads" },
   { href: "/sales/activities", label: "Activities", icon: "calendar", count: 3, countLabel: "due today or overdue" },
@@ -36,20 +37,20 @@ describe("salesNavGroup", () => {
     expect(salesNavGroup({ isAdmin: false, canUseSales: true }, { due: 3, leads: 2, hot: 5 })).toEqual({
       title: "Revenue Team",
       badge: "NEW",
-      links: ALL_LINKS.slice(0, 7),
+      links: ALL_LINKS.slice(0, 8),
     });
   });
 
   it("passes zero counts through, so the sidebar shows no pill", () => {
     const group = salesNavGroup({ isAdmin: true, canUseSales: true }, { due: 0, leads: 0, hot: 0 });
-    expect(group?.links[3]).toEqual({
+    expect(group?.links[4]).toEqual({
       href: "/sales/leads",
       label: "Marketing Inbox",
       icon: "inbox",
       count: 0,
       countLabel: "open leads",
     });
-    expect(group?.links[4]).toEqual({
+    expect(group?.links[5]).toEqual({
       href: "/sales/activities",
       label: "Activities",
       icon: "calendar",

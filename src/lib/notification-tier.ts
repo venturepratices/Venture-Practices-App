@@ -29,6 +29,7 @@ const TIER_BY_TYPE: Record<NotificationType, NotificationTier> = {
   ORDER_CHANGED: "IMPORTANT",
   DAILY_BRIEFING: "IMPORTANT",
   ROCK_CHECKIN: "IMPORTANT",
+  CLIENT_DELIVERY_DUE: "IMPORTANT",
   // Written straight to the in-app list for admins (bot-alerts.ts), never sent to Slack or a digest.
   BOT_ALERT: "CRITICAL",
 

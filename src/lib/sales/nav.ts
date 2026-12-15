@@ -21,6 +21,7 @@ export function salesNavGroup(
   const links: SidebarNavGroup["links"] = [
     { href: "/sales/dashboard", label: "Sales dashboard", icon: "home", count: 0, countLabel: "" },
     { href: "/sales/deals", label: "Deals", icon: "board", count: 0, countLabel: "" },
+    { href: "/sales/client-delivery", label: "Client Delivery", icon: "truck", count: 0, countLabel: "" },
     { href: "/sales/hot-100", label: "Hot 100", icon: "flame", count: counts.hot, countLabel: "accounts on your list" },
     { href: "/sales/leads", label: "Marketing Inbox", icon: "inbox", count: counts.leads, countLabel: "open leads" },
     {
