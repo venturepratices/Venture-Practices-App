@@ -13,6 +13,7 @@ import {
   IN_HOME_WEEK_FIELD_KEY,
   TITLE_MAX,
 } from "@/lib/sales/constants";
+import { visibleOrganizationWhere, visiblePersonWhere } from "@/lib/sales/contact-access";
 import { nameKey } from "@/lib/sales/contact-keys";
 import { contactRefSchema, resolveContacts, type ContactRef } from "@/lib/sales/contact-write";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
@@ -217,23 +218,27 @@ function clientDeliveryLockNames(organizationId: string | null, personId: string
 }
 
 /**
- * The manual add's lock names, built from the RAW input before any contact is
- * resolved or created: an id gives the same id-based key as
- * `clientDeliveryLockNames`, but a bare name (no id to pick yet) gives a
- * normalized name-based key instead. Without this, two people typing the
- * exact same brand-new client name at once would each lock on their own
- * not-yet-created id and never serialize against each other.
+ * The manual add's lock name for one ref, given what `effectiveContactId`
+ * already resolved it to: an existing id (picked, or an existing contact
+ * found by name) locks the SAME key `clientDeliveryLockNames` would use for
+ * that id, so this path and the auto-add-on-Won path serialize against each
+ * other for that client. Only a genuinely new name (no existing id yet) gets
+ * a normalized name-based key instead, so two people typing the exact same
+ * brand-new client name at once still serialize on each other even though
+ * neither has an id yet.
  */
-function refLockKey(kind: "org" | "person", ref: ContactRef): string | null {
-  if (!ref) return null;
-  if ("id" in ref) return `${kind}-id:${ref.id}`;
-  const key = nameKey(ref.name);
-  return key ? `${kind}-name:${key}` : null;
+function refLockKey(kind: "org" | "person", ref: ContactRef, existingId: string | null): string | null {
+  if (existingId) return `${kind}-id:${existingId}`;
+  if (ref && "name" in ref) {
+    const key = nameKey(ref.name);
+    return key ? `${kind}-name:${key}` : null;
+  }
+  return null;
 }
 
-function addDeliveryLockNames(organization: ContactRef, person: ContactRef): string[] {
-  const orgKey = refLockKey("org", organization);
-  const personKey = refLockKey("person", person);
+function addDeliveryLockNames(organization: ContactRef, organizationId: string | null, person: ContactRef, personId: string | null): string[] {
+  const orgKey = refLockKey("org", organization, organizationId);
+  const personKey = refLockKey("person", person, personId);
   return [orgKey ? `client-delivery:${orgKey}` : null, personKey ? `client-delivery:${personKey}` : null]
     .filter((name): name is string => name !== null)
     .sort();
@@ -241,23 +246,44 @@ function addDeliveryLockNames(organization: ContactRef, person: ContactRef): str
 
 /**
  * For an id ref, that id as-is; for a bare-name ref, the existing live
- * (not archived, not merged) organization or person already sharing that
- * normalized name, if one already exists. Used to check for a duplicate
- * Client Delivery card BEFORE a bare-name ref is turned into a brand-new
- * contact, so two concurrent manual adds of the same not-yet-existing name
- * (serialized by `addDeliveryLockNames`'s lock) still refuse the second one.
+ * (not archived, not merged, visible to this actor) organization or person
+ * already sharing that normalized name, if one already exists — so a name
+ * that only matches a contact outside the actor's visibility is treated the
+ * same as a genuinely new name, not picked and not rejected as not-found
+ * later. Called twice in `addToClientDelivery`: once before locking, to
+ * choose the right lock key (see `refLockKey`), and once after, as the
+ * authoritative check a concurrent transaction's commit could have changed.
  */
-async function effectiveContactId(tx: Prisma.TransactionClient, kind: "organization" | "person", ref: ContactRef): Promise<string | null> {
+async function effectiveContactId(
+  tx: Prisma.TransactionClient,
+  actor: SalesActor,
+  kind: "organization" | "person",
+  ref: ContactRef,
+): Promise<string | null> {
   if (!ref) return null;
   if ("id" in ref) return ref.id;
   const key = nameKey(ref.name);
   if (!key) return null;
-  const live = { nameKey: key, archivedAt: null, mergedIntoId: null } as const;
-  const hit =
-    kind === "organization"
-      ? await tx.salesOrganization.findFirst({ where: live, orderBy: { createdAt: "asc" }, select: { id: true } })
-      : await tx.salesPerson.findFirst({ where: live, orderBy: { createdAt: "asc" }, select: { id: true } });
+  if (kind === "organization") {
+    const hit = await tx.salesOrganization.findFirst({
+      where: { nameKey: key, mergedIntoId: null, ...visibleOrganizationWhere(actor, "everyone") },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+    return hit?.id ?? null;
+  }
+  const hit = await tx.salesPerson.findFirst({
+    where: { nameKey: key, mergedIntoId: null, ...visiblePersonWhere(actor, "everyone") },
+    orderBy: { createdAt: "asc" },
+    select: { id: true },
+  });
   return hit?.id ?? null;
+}
+
+/** A ref rewritten to the id it resolved to, so `resolveContacts` picks that existing contact instead of creating a duplicate; unchanged when nothing resolved (null, or a genuinely new name). */
+function withResolvedId(ref: ContactRef, resolvedId: string | null): ContactRef {
+  if (!ref) return null;
+  return resolvedId ? { id: resolvedId } : ref;
 }
 
 /**
@@ -292,14 +318,20 @@ export async function addToClientDelivery(
     });
     if (!stage) return fail(400, PIPELINE_MISSING);
 
-    // Locked and checked on the raw input, before any contact is resolved or
-    // created: a bare name locks on its normalized key (not yet an id), so two
-    // concurrent adds of the exact same not-yet-existing name still serialize
-    // on each other, and the second sees the first's new contact and card
-    // rather than creating its own duplicate of both.
-    await lockNamesInTransaction(tx, addDeliveryLockNames(input.organization, input.person));
-    const existingOrgId = await effectiveContactId(tx, "organization", input.organization);
-    const existingPersonId = await effectiveContactId(tx, "person", input.person);
+    // A first, unlocked look to decide what to lock: an existing contact
+    // (picked by id, or found by name) locks the same id-based key the
+    // auto-add-on-Won path would use for that same client; a genuinely new
+    // name locks its normalized key instead, so two people typing the exact
+    // same brand-new name still serialize on each other.
+    const preOrgId = await effectiveContactId(tx, actor, "organization", input.organization);
+    const prePersonId = await effectiveContactId(tx, actor, "person", input.person);
+    await lockNamesInTransaction(tx, addDeliveryLockNames(input.organization, preOrgId, input.person, prePersonId));
+
+    // The authoritative check, now serialized by the lock above: a concurrent
+    // transaction could have created a matching contact between the unlocked
+    // look above and acquiring this lock.
+    const existingOrgId = await effectiveContactId(tx, actor, "organization", input.organization);
+    const existingPersonId = await effectiveContactId(tx, actor, "person", input.person);
     if (existingOrgId || existingPersonId) {
       const duplicate = await tx.salesDeal.findFirst({
         where: existingDeliveryWhere(existingOrgId, existingPersonId),
@@ -308,7 +340,15 @@ export async function addToClientDelivery(
       if (duplicate) return fail(409, ALREADY_IN_DELIVERY);
     }
 
-    const contacts = await resolveContacts(tx, actor, { organization: input.organization, person: input.person }, input.ownerId, meta);
+    // A name that matched an existing contact reuses it (same id just
+    // confirmed above) instead of `resolveContacts` creating a duplicate.
+    const contacts = await resolveContacts(
+      tx,
+      actor,
+      { organization: withResolvedId(input.organization, existingOrgId), person: withResolvedId(input.person, existingPersonId) },
+      input.ownerId,
+      meta,
+    );
     if (!contacts.ok) return contacts;
     const { organization, person } = contacts;
 

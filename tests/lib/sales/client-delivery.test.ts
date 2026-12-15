@@ -198,14 +198,26 @@ describe("addToClientDelivery (the manual half of the hybrid)", () => {
     expect(db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(db.salesDeal.findFirst.mock.invocationCallOrder[0]);
   });
 
-  it("locks on the normalized name, not an id, when adding a brand-new client by typing its name", async () => {
+  it("locks on the normalized name, not an id, and still creates a new organization, when adding a brand-new client by typing its name", async () => {
     const db = fakeDb();
-    db.salesOrganization.findFirst.mockResolvedValueOnce(null); // nothing with this name exists yet
+    db.salesOrganization.findFirst.mockResolvedValue(null); // nothing with this name exists yet, for every lookup (before and after the lock)
 
     const result = await addToClientDelivery(admin, { ownerId: "z", organization: { name: "Oak Creek" }, person: null }, meta, now, db as never);
 
     expect(result).toEqual({ ok: true, deal: { id: "new-deal" } });
     expect(db.locks).toEqual(["client-delivery:org-name:oakcreek"]);
+    expect(db.salesOrganization.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses an existing organization found by name (no duplicate created) and locks on its id, matching the key the auto-add-on-Won path would use for the same client", async () => {
+    const db = fakeDb(); // default: salesOrganization.findFirst already returns an existing org1, salesDeal.findFirst returns no card yet
+
+    const result = await addToClientDelivery(admin, { ownerId: "z", organization: { name: "Oak Creek" }, person: null }, meta, now, db as never);
+
+    expect(result).toEqual({ ok: true, deal: { id: "new-deal" } });
+    expect(db.salesOrganization.create).not.toHaveBeenCalled();
+    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ organizationId: "org1" });
+    expect(db.locks).toEqual(["client-delivery:org-id:org1"]);
   });
 
   it("refuses a duplicate from typing the same new name twice, before creating a second organization (closes the race two concurrent adds could hit)", async () => {
