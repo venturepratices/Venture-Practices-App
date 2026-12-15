@@ -17,6 +17,7 @@ import { contactRefSchema, resolveContacts } from "@/lib/sales/contact-write";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { calendarDaysBetween } from "@/lib/sales/format";
 import { fail, type SalesFail } from "@/lib/sales/http";
+import { lockNamesInTransaction } from "@/lib/sales/lead-intake";
 import { dateInputValue, endOfDay } from "@/lib/utils";
 
 // Robert's ask (docs/superpowers/plans/2026-12-15-client-delivery-tracker-scope.md):
@@ -202,6 +203,19 @@ function existingDeliveryWhere(organizationId: string | null, personId: string |
 }
 
 /**
+ * The lock names one client's Client Delivery check-then-insert takes, sorted
+ * (see `lockNamesInTransaction` in lead-intake.ts). Without this, two "Won"
+ * events for the same client at once, or a manual add racing the auto-add,
+ * could both pass the duplicate check before either commits and create two
+ * open cards for one client.
+ */
+function clientDeliveryLockNames(organizationId: string | null, personId: string | null): string[] {
+  return [organizationId ? `client-delivery:org:${organizationId}` : null, personId ? `client-delivery:person:${personId}` : null]
+    .filter((name): name is string => name !== null)
+    .sort();
+}
+
+/**
  * The manual "+ Add to Client Delivery" button: starts a card directly, for a
  * client with no Sales/Consulting deal to win (or any other case an admin
  * wants tracked by hand). Refuses a second card for the same organization or
@@ -236,6 +250,8 @@ export async function addToClientDelivery(
     const contacts = await resolveContacts(tx, actor, { organization: input.organization, person: input.person }, input.ownerId, meta);
     if (!contacts.ok) return contacts;
     const { organization, person } = contacts;
+
+    await lockNamesInTransaction(tx, clientDeliveryLockNames(organization?.id ?? null, person?.id ?? null));
 
     const duplicate = await tx.salesDeal.findFirst({
       where: existingDeliveryWhere(organization?.id ?? null, person?.id ?? null),
@@ -284,6 +300,8 @@ export async function maybeStartClientDelivery(
   now: Date,
 ): Promise<{ created: boolean; dealId?: string }> {
   if (!won.organizationId && !won.personId) return { created: false };
+
+  await lockNamesInTransaction(tx, clientDeliveryLockNames(won.organizationId, won.personId));
 
   const pipeline = await tx.salesPipeline.findFirst({
     where: { key: CLIENT_DELIVERY_PIPELINE_KEY, archivedAt: null },

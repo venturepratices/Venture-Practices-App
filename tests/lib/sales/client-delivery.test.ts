@@ -131,6 +131,7 @@ describe("loadClientDeliveryBoard", () => {
 
 describe("addToClientDelivery (the manual half of the hybrid)", () => {
   function fakeDb() {
+    const locks: string[] = [];
     const db = {
       teamMember: { findFirst: vi.fn(async () => ({ id: "z" })) },
       salesPipeline: { findFirst: vi.fn(async () => ({ id: "cd1" })) },
@@ -142,8 +143,12 @@ describe("addToClientDelivery (the manual half of the hybrid)", () => {
         create: vi.fn(async (args: Args) => ({ id: "new-deal", ...args.data })),
       },
       salesAuditLog: { create: vi.fn(async () => {}) },
+      $executeRaw: vi.fn(async (_strings: TemplateStringsArray, ...values: unknown[]) => {
+        locks.push(String(values[0]));
+        return 0;
+      }),
     };
-    return { ...db, $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)) };
+    return { ...db, locks, $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)) };
   }
 
   it("refuses with no person or organization, touching no database at all", async () => {
@@ -177,6 +182,15 @@ describe("addToClientDelivery (the manual half of the hybrid)", () => {
       personId: null,
     });
   });
+
+  it("takes an advisory lock on the client before checking for a duplicate, so two requests take turns", async () => {
+    const db = fakeDb();
+    const result = await addToClientDelivery(admin, { ownerId: "z", organization: { id: "org1" }, person: null }, meta, now, db as never);
+
+    expect(result).toEqual({ ok: true, deal: { id: "new-deal" } });
+    expect(db.locks).toEqual(["client-delivery:org:org1"]);
+    expect(db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(db.salesDeal.findFirst.mock.invocationCallOrder[0]);
+  });
 });
 
 describe("maybeStartClientDelivery (the auto half: a Sales/Consulting deal is marked Won)", () => {
@@ -189,6 +203,7 @@ describe("maybeStartClientDelivery (the auto half: a Sales/Consulting deal is ma
       salesPerson: { findUnique: vi.fn(async () => null) },
       teamMember: { findFirst: vi.fn(async () => null) }, // Robert not Sales-eligible yet (canUseSales off)
       salesAuditLog: { create: vi.fn(async () => {}) },
+      $executeRaw: vi.fn(async () => 0),
       ...overrides,
     };
   }
@@ -205,6 +220,15 @@ describe("maybeStartClientDelivery (the auto half: a Sales/Consulting deal is ma
     const result = await maybeStartClientDelivery(t as never, { organizationId: "org1", personId: null, ownerId: "s1" }, now);
     expect(result).toEqual({ created: false });
     expect(t.salesDeal.create).not.toHaveBeenCalled();
+  });
+
+  it("takes an advisory lock on the client before checking for a duplicate, so two Won events take turns", async () => {
+    const t = tx();
+    const result = await maybeStartClientDelivery(t as never, { organizationId: "org1", personId: "p1", ownerId: "s1" }, now);
+
+    expect(result.created).toBe(true);
+    expect(t.$executeRaw.mock.calls.map((call) => String(call[1]))).toEqual(["client-delivery:org:org1", "client-delivery:person:p1"]);
+    expect(t.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(t.salesDeal.findFirst.mock.invocationCallOrder[0]);
   });
 
   it("creates a card owned by the won deal's owner when Robert doesn't yet qualify as a Sales member", async () => {
