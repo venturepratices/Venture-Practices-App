@@ -179,11 +179,12 @@ function AddToClientDeliveryDialog({
   const [saving, setSaving] = useState(false);
   const ownerItems = Object.fromEntries(members.map((member) => [member.id, shortName(member.name)]));
 
-  /** Closing any way (Cancel, Escape, backdrop) clears the pick and any error, so a reopen starts clean. */
+  /** Closing any way (Cancel, Escape, backdrop) clears the pick, the owner and any error, so a reopen starts clean. */
   function handleOpenChange(next: boolean) {
     if (!next) {
       setPerson(null);
       setOrganization(null);
+      setOwnerId(viewer.userId);
       setError(null);
     }
     onOpenChange(next);

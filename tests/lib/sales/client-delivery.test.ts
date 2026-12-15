@@ -136,8 +136,14 @@ describe("addToClientDelivery (the manual half of the hybrid)", () => {
       teamMember: { findFirst: vi.fn(async () => ({ id: "z" })) },
       salesPipeline: { findFirst: vi.fn(async () => ({ id: "cd1" })) },
       salesStage: { findFirst: vi.fn(async () => ({ id: "st1", name: "Agreement Signed" })) },
-      salesOrganization: { findFirst: vi.fn(async () => ({ id: "org1", name: "Oak Creek" })) },
-      salesPerson: { findFirst: vi.fn(async (): Promise<{ id: string; name: string } | null> => null) },
+      salesOrganization: {
+        findFirst: vi.fn(async (): Promise<{ id: string; name: string } | null> => ({ id: "org1", name: "Oak Creek" })),
+        create: vi.fn(async (args: Args) => ({ id: "new-org", ...args.data })),
+      },
+      salesPerson: {
+        findFirst: vi.fn(async (): Promise<{ id: string; name: string } | null> => null),
+        create: vi.fn(async (args: Args) => ({ id: "new-person", ...args.data })),
+      },
       salesDeal: {
         findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
         create: vi.fn(async (args: Args) => ({ id: "new-deal", ...args.data })),
@@ -188,8 +194,31 @@ describe("addToClientDelivery (the manual half of the hybrid)", () => {
     const result = await addToClientDelivery(admin, { ownerId: "z", organization: { id: "org1" }, person: null }, meta, now, db as never);
 
     expect(result).toEqual({ ok: true, deal: { id: "new-deal" } });
-    expect(db.locks).toEqual(["client-delivery:org:org1"]);
+    expect(db.locks).toEqual(["client-delivery:org-id:org1"]);
     expect(db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(db.salesDeal.findFirst.mock.invocationCallOrder[0]);
+  });
+
+  it("locks on the normalized name, not an id, when adding a brand-new client by typing its name", async () => {
+    const db = fakeDb();
+    db.salesOrganization.findFirst.mockResolvedValueOnce(null); // nothing with this name exists yet
+
+    const result = await addToClientDelivery(admin, { ownerId: "z", organization: { name: "Oak Creek" }, person: null }, meta, now, db as never);
+
+    expect(result).toEqual({ ok: true, deal: { id: "new-deal" } });
+    expect(db.locks).toEqual(["client-delivery:org-name:oakcreek"]);
+  });
+
+  it("refuses a duplicate from typing the same new name twice, before creating a second organization (closes the race two concurrent adds could hit)", async () => {
+    const db = fakeDb();
+    // The nameKey lookup finds the organization and card an earlier, now-serialized call already made.
+    db.salesOrganization.findFirst.mockResolvedValueOnce({ id: "org1", name: "Oak Creek" });
+    db.salesDeal.findFirst.mockResolvedValueOnce({ id: "existing" });
+
+    const result = await addToClientDelivery(admin, { ownerId: "z", organization: { name: "Oak Creek" }, person: null }, meta, now, db as never);
+
+    expect(result).toMatchObject({ ok: false, status: 409 });
+    expect(db.salesOrganization.create).not.toHaveBeenCalled();
+    expect(db.salesDeal.create).not.toHaveBeenCalled();
   });
 });
 
@@ -203,7 +232,7 @@ describe("maybeStartClientDelivery (the auto half: a Sales/Consulting deal is ma
       salesPerson: { findUnique: vi.fn(async () => null) },
       teamMember: { findFirst: vi.fn(async () => null) }, // Robert not Sales-eligible yet (canUseSales off)
       salesAuditLog: { create: vi.fn(async () => {}) },
-      $executeRaw: vi.fn(async () => 0),
+      $executeRaw: vi.fn<(strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>>(async () => 0),
       ...overrides,
     };
   }
@@ -227,7 +256,7 @@ describe("maybeStartClientDelivery (the auto half: a Sales/Consulting deal is ma
     const result = await maybeStartClientDelivery(t as never, { organizationId: "org1", personId: "p1", ownerId: "s1" }, now);
 
     expect(result.created).toBe(true);
-    expect(t.$executeRaw.mock.calls.map((call) => String(call[1]))).toEqual(["client-delivery:org:org1", "client-delivery:person:p1"]);
+    expect(t.$executeRaw.mock.calls.map((call) => String(call[1]))).toEqual(["client-delivery:org-id:org1", "client-delivery:person-id:p1"]);
     expect(t.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(t.salesDeal.findFirst.mock.invocationCallOrder[0]);
   });
 
@@ -268,6 +297,7 @@ describe("runClientDeliveryCheck", () => {
       salesDeal: { findMany: vi.fn(async () => deals) },
       salesActivity: {
         findMany: vi.fn(async () => openActivityDealIds.map((dealId) => ({ dealId }))),
+        findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
         create: vi.fn(async (args: Args) => {
           const row = { id: `act-${created.length}`, ...args.data };
           created.push(row);
@@ -324,5 +354,15 @@ describe("runClientDeliveryCheck", () => {
     const db = checkDb([{ id: "d1", ownerId: "r", title: "Soon", customValues: [{ value: "2026-12-10" }] }]);
     const result = await runClientDeliveryCheck(now, db as never);
     expect(result.created).toEqual([{ dealId: "d1", ownerId: "r", title: "Soon", overdue: false }]);
+  });
+
+  it("skips a deal whose own transaction finds one already there, even though the batch pre-filter missed it (two overlapping cron runs)", async () => {
+    const db = checkDb([{ id: "d1", ownerId: "r", title: "Oak Creek", customValues: [{ value: "2026-10-01" }] }]);
+    db.salesActivity.findFirst.mockResolvedValueOnce({ id: "act-from-the-other-run" });
+
+    const result = await runClientDeliveryCheck(now, db as never);
+
+    expect(result).toEqual({ checked: 1, created: [] });
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 });

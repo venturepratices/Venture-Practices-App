@@ -13,7 +13,8 @@ import {
   IN_HOME_WEEK_FIELD_KEY,
   TITLE_MAX,
 } from "@/lib/sales/constants";
-import { contactRefSchema, resolveContacts } from "@/lib/sales/contact-write";
+import { nameKey } from "@/lib/sales/contact-keys";
+import { contactRefSchema, resolveContacts, type ContactRef } from "@/lib/sales/contact-write";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { calendarDaysBetween } from "@/lib/sales/format";
 import { fail, type SalesFail } from "@/lib/sales/http";
@@ -210,9 +211,53 @@ function existingDeliveryWhere(organizationId: string | null, personId: string |
  * open cards for one client.
  */
 function clientDeliveryLockNames(organizationId: string | null, personId: string | null): string[] {
-  return [organizationId ? `client-delivery:org:${organizationId}` : null, personId ? `client-delivery:person:${personId}` : null]
+  return [organizationId ? `client-delivery:org-id:${organizationId}` : null, personId ? `client-delivery:person-id:${personId}` : null]
     .filter((name): name is string => name !== null)
     .sort();
+}
+
+/**
+ * The manual add's lock names, built from the RAW input before any contact is
+ * resolved or created: an id gives the same id-based key as
+ * `clientDeliveryLockNames`, but a bare name (no id to pick yet) gives a
+ * normalized name-based key instead. Without this, two people typing the
+ * exact same brand-new client name at once would each lock on their own
+ * not-yet-created id and never serialize against each other.
+ */
+function refLockKey(kind: "org" | "person", ref: ContactRef): string | null {
+  if (!ref) return null;
+  if ("id" in ref) return `${kind}-id:${ref.id}`;
+  const key = nameKey(ref.name);
+  return key ? `${kind}-name:${key}` : null;
+}
+
+function addDeliveryLockNames(organization: ContactRef, person: ContactRef): string[] {
+  const orgKey = refLockKey("org", organization);
+  const personKey = refLockKey("person", person);
+  return [orgKey ? `client-delivery:${orgKey}` : null, personKey ? `client-delivery:${personKey}` : null]
+    .filter((name): name is string => name !== null)
+    .sort();
+}
+
+/**
+ * For an id ref, that id as-is; for a bare-name ref, the existing live
+ * (not archived, not merged) organization or person already sharing that
+ * normalized name, if one already exists. Used to check for a duplicate
+ * Client Delivery card BEFORE a bare-name ref is turned into a brand-new
+ * contact, so two concurrent manual adds of the same not-yet-existing name
+ * (serialized by `addDeliveryLockNames`'s lock) still refuse the second one.
+ */
+async function effectiveContactId(tx: Prisma.TransactionClient, kind: "organization" | "person", ref: ContactRef): Promise<string | null> {
+  if (!ref) return null;
+  if ("id" in ref) return ref.id;
+  const key = nameKey(ref.name);
+  if (!key) return null;
+  const live = { nameKey: key, archivedAt: null, mergedIntoId: null } as const;
+  const hit =
+    kind === "organization"
+      ? await tx.salesOrganization.findFirst({ where: live, orderBy: { createdAt: "asc" }, select: { id: true } })
+      : await tx.salesPerson.findFirst({ where: live, orderBy: { createdAt: "asc" }, select: { id: true } });
+  return hit?.id ?? null;
 }
 
 /**
@@ -247,17 +292,25 @@ export async function addToClientDelivery(
     });
     if (!stage) return fail(400, PIPELINE_MISSING);
 
+    // Locked and checked on the raw input, before any contact is resolved or
+    // created: a bare name locks on its normalized key (not yet an id), so two
+    // concurrent adds of the exact same not-yet-existing name still serialize
+    // on each other, and the second sees the first's new contact and card
+    // rather than creating its own duplicate of both.
+    await lockNamesInTransaction(tx, addDeliveryLockNames(input.organization, input.person));
+    const existingOrgId = await effectiveContactId(tx, "organization", input.organization);
+    const existingPersonId = await effectiveContactId(tx, "person", input.person);
+    if (existingOrgId || existingPersonId) {
+      const duplicate = await tx.salesDeal.findFirst({
+        where: existingDeliveryWhere(existingOrgId, existingPersonId),
+        select: { id: true },
+      });
+      if (duplicate) return fail(409, ALREADY_IN_DELIVERY);
+    }
+
     const contacts = await resolveContacts(tx, actor, { organization: input.organization, person: input.person }, input.ownerId, meta);
     if (!contacts.ok) return contacts;
     const { organization, person } = contacts;
-
-    await lockNamesInTransaction(tx, clientDeliveryLockNames(organization?.id ?? null, person?.id ?? null));
-
-    const duplicate = await tx.salesDeal.findFirst({
-      where: existingDeliveryWhere(organization?.id ?? null, person?.id ?? null),
-      select: { id: true },
-    });
-    if (duplicate) return fail(409, ALREADY_IN_DELIVERY);
 
     const title = (organization?.name ?? person?.name ?? "").slice(0, TITLE_MAX);
     const fields = {
@@ -390,7 +443,18 @@ export async function runClientDeliveryCheck(now: Date, db: DeliveryCheckDb = pr
     const urgency = deliveryUrgency(inHomeWeek, false, now);
     if (!isTriggerUrgency(urgency)) continue;
 
-    await db.$transaction(async (tx) => {
+    // `openSet` above is a fast batch pre-filter computed once, before this
+    // loop's transactions start; it cannot see another, concurrent run of this
+    // same check still in flight. So each deal's own transaction re-checks,
+    // authoritatively, right before creating: belt-and-suspenders against two
+    // overlapping cron invocations both creating a task for the same deal.
+    const didCreate = await db.$transaction(async (tx) => {
+      const alreadyOpen = await tx.salesActivity.findFirst({
+        where: { dealId: deal.id, createdBy: CLIENT_DELIVERY_RULE, doneAt: null, archivedAt: null },
+        select: { id: true },
+      });
+      if (alreadyOpen) return false;
+
       const activity = await tx.salesActivity.create({
         data: {
           type: "TASK",
@@ -414,8 +478,9 @@ export async function runClientDeliveryCheck(now: Date, db: DeliveryCheckDb = pr
           createdBy: activity.createdBy,
         },
       });
+      return true;
     });
-    created.push({ dealId: deal.id, ownerId: deal.ownerId, title: deal.title, overdue: urgency === "overdue" });
+    if (didCreate) created.push({ dealId: deal.id, ownerId: deal.ownerId, title: deal.title, overdue: urgency === "overdue" });
   }
 
   return { checked: deals.length, created };
