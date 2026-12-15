@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Flag, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 
@@ -287,6 +288,7 @@ function AddToClientDeliveryDialog({
 }
 
 export function ClientDeliveryView({ data, viewer }: { data: ClientDeliveryBoardData; viewer: DealsViewer }) {
+  const router = useRouter();
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
 
@@ -294,7 +296,7 @@ export function ClientDeliveryView({ data, viewer }: { data: ClientDeliveryBoard
   const openCard = allCards.find((card) => card.id === openCardId) ?? null;
 
   function refresh() {
-    window.location.reload();
+    router.refresh();
   }
 
   const summaryLine = `${data.summary.total} client${data.summary.total === 1 ? "" : "s"} in delivery · ${data.summary.overdue} overdue · ${data.summary.flagged} flagged`;

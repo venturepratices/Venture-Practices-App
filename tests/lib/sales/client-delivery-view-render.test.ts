@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ClientDeliveryBoardData, DeliveryCard } from "@/lib/sales/client-delivery";
 
@@ -9,6 +9,11 @@ import type { ClientDeliveryBoardData, DeliveryCard } from "@/lib/sales/client-d
 // without throwing (the two mobile bugs found on the earlier mockups were
 // exactly this kind of thing) and carries every card's urgency state, date and
 // the four Robert asked for, in the right columns.
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/sales/client-delivery",
+}));
 
 const { ClientDeliveryView } = await import("@/components/sales/client-delivery-view");
 
