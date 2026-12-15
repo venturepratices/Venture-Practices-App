@@ -179,6 +179,16 @@ function AddToClientDeliveryDialog({
   const [saving, setSaving] = useState(false);
   const ownerItems = Object.fromEntries(members.map((member) => [member.id, shortName(member.name)]));
 
+  /** Closing any way (Cancel, Escape, backdrop) clears the pick and any error, so a reopen starts clean. */
+  function handleOpenChange(next: boolean) {
+    if (!next) {
+      setPerson(null);
+      setOrganization(null);
+      setError(null);
+    }
+    onOpenChange(next);
+  }
+
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
@@ -194,15 +204,13 @@ function AddToClientDeliveryDialog({
       setError(result.error);
       return;
     }
-    onOpenChange(false);
     toast("Added to Client Delivery.");
-    setPerson(null);
-    setOrganization(null);
+    handleOpenChange(false);
     onAdded();
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-[460px]" initialFocus={personRef}>
         <form onSubmit={submit} className="grid gap-4" noValidate>
           <DialogHeader>
@@ -264,7 +272,7 @@ function AddToClientDeliveryDialog({
           ) : null}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} className="pointer-coarse:min-h-10">
+            <Button type="button" variant="outline" onClick={() => handleOpenChange(false)} className="pointer-coarse:min-h-10">
               Cancel
             </Button>
             <Button type="submit" disabled={saving} className="pointer-coarse:min-h-10">
