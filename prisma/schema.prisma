@@ -116,6 +116,7 @@ enum NotificationType {
   ORDER_CHANGED
   DAILY_BRIEFING
   ROCK_CHECKIN
+  CLIENT_DELIVERY_DUE
 }
 
 // Asset Approval (Phase 2) — see "Feature: Asset Approval prototype" in the plan file.

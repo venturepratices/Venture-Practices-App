@@ -5,7 +5,331 @@ sessions (and refreshed before any context compaction) so nothing here gets
 silently dropped. It is NOT a feature spec — see the Claude Code plan file for
 full build history and detailed designs. This is just the punch list.
 
-Last updated: 2026-10-06
+Last updated: 2026-11-19
+
+## State 2026-11-19 (HighLevel lead link, Plan 3B: BUILT, NOT PUSHED)
+
+DJ said "start building it" (wants it live today, no padded timeline). Worktree `C:\Users\EG PRO SHOP\Claude Code\pm-hl-webhook`, branch `sales/hl-lead-webhook`, 4 local commits on top of master `1051ee2`. Nothing pushed, no PR. Plan: `docs/superpowers/plans/2026-11-19-sales-highlevel-lead-link.md`. Guide for DJ: `docs/sales-highlevel-lead-link.md`.
+
+- What it is: `POST /api/webhooks/leads/intake`. HighLevel posts a form opt-in, the app makes the lead (+ person + practice) in the Leads Inbox, owner from the rotation, first call "Reach out within 1 business day" due the next business day. Off until `WEBHOOK_INBOUND_SECRET` is set in Vercel (DJ makes it, never in chat). `WEBHOOK_INBOUND_SECRET_NEXT` for rotation.
+- NO Slack or in-app message per lead: `tests/lib/sales/sales-isolation.test.ts` (approved "Sales is secret" rule) forbids Sales code from notify/Slack, and the approved key-safety page says the same for webhooks. I first designed a Slack DM and dropped it. The team text alert stays a HighLevel workflow; DJ only changes its trigger (cutover step 7). Told DJ: this is his and Ben's call if they want the rule lifted.
+- Safety built: secret checked before the body, header preferred, 32 KB cap, 60 leads/10 min and 300/day limits (429 + in-app note to admins), advisory locks so one contact makes one lead, nothing stored but the lead.
+- NOT built (decision for DJ): encrypted inbox + retry cron + dead-letter list from the key-safety page. A crash answers 500 and HighLevel retries; Sentry records it.
+- Verified: tsc 0, eslint 0, full vitest 170 files / 3359 pass, `build:ci` 0, `check:sales-secrecy` OK, plus a live run on the DEV database (11 checks: 5 simultaneous requests made 1 lead, two people from a new practice made 1 practice, all TEST rows deleted). Independent Opus security review: no auth bypass, no deadlock; 4 findings, 3 fixed (trailing-space secret, practice lock, no-id retry) and 1 kept on purpose (shared office email/phone = one contact, per spec 9.1; written in the guide). 5th commit `319e7d9` has the fixes.
+- Environment note: this worktree has its own `npm ci` node_modules (the main folder's node_modules lacks `sanitize-html`, which master needs). Do not re-link it.
+- Next (DJ): yes to push + PR, merge, then the guide steps 1 to 6 (make key, Vercel var, HighLevel workflow, test with `TEST ` contact, switch over, then final Pipedrive copy).
+
+## State 2026-11-16 (shipped)
+
+- PR #4 Pipedrive copy + automatic sync: **MERGED**, production deployed.
+- PR #5 Bots screen for Muse: **MERGED**, production deployed (rebased on new master).
+- PR #6 hotfix: **MERGED**, lowered sync cron to once a day and function limit to 60s because the app is on Vercel Hobby (not Pro as I guessed).
+
+Still waiting on DJ in Vercel:
+1. Add `PIPEDRIVE_API_TOKEN` for Production (lets the import screen read Pipedrive).
+2. `SALES_PIPEDRIVE_SYNC_ENABLED=true` for the automatic sync (after practice run).
+3. `SALES_BOTS_ENABLED=true` for bot keys to work at all.
+4. Add the Vercel Firewall rule from docs/credentials.md before any real key.
+
+Then in the app:
+5. Team settings → turn Robert's Sales access on.
+6. Bots screen → make Ben's Muse key and Robert's Muse key (each: Read only, their own deals, their pipelines, 90 days).
+
+## State 2026-11-14 (overnight by Opus 4.7)
+
+Two feature branches built and verified, NOT pushed, waiting on DJ's yes.
+
+1. **Pipedrive sync and copy**, branch `sales/pipedrive-import` in worktree `C:\Users\EG PRO SHOP\Claude Code\pm-pipedrive-import`, HEAD `6563c12`.
+   - Everything from the 11/12-13 build (manual copy tool, chunked and resumable, admin screen, verify report, cutover doc).
+   - **NEW tonight:** automatic sync cron at `src/app/api/cron/sales-pipedrive-sync/route.ts`, runs three times a day once turned on with `SALES_PIPEDRIVE_SYNC_ENABLED=true` in Vercel. Off by default. Pauses the chunk when Pipedrive asks us to slow down; the next cron picks up. Stops on its own after the final lock. Import screen shows "Automatic sync is on/off" and "Last synced ...".
+   - **NEW tonight:** fixed the 8 old failing tests. Full vitest: 3017 pass, 0 fail. Fix was a vitest alias for `next/server` (next-auth needs it under Vite) and a "sales" rule in `tests/lib/api-route-auth-guard.test.ts`.
+   - **NEW tonight:** safety and backup audit for DJ at `docs/safety-and-backup-audit-2026-11-14.md`. Plain words. What is protected, what is weak, what could blow up, recommended order.
+   - Verified: tsc, eslint, secrecy, build:ci clean; vitest 3017/3017.
+   - Cutover plan: add token in Vercel -> practice run -> real run -> spot-check 5 deals with Ben -> turn on automatic sync -> HighLevel link (Plan 3B) -> final run + lock -> 2 weeks read-only -> cancel Pipedrive.
+
+2. **Bots screen for Ben's Muse**, branch `sales/bots-screen` in worktree `C:\Users\EG PRO SHOP\Claude Code\pm-bots`, HEAD `7da2231`.
+   - Admin-only screen at `/sales/settings/bots`. Big finding: on master NO Sales route accepted a bot key. Added one deny-by-default `requireSalesActor` to every Sales route; only 13 open handlers.
+   - Safety: password re-check with 5-try lockout, master pause `SALES_BOTS_ENABLED=true`, 7/30/60/90-day expiry, 60/min + 2000/day + 5000 records read/day, own-deals default, pipeline limits, call log with 90-day trim, admin-only in-app alerts, auto-off after abuse, offboarding, restored keys must rotate, Sentry masking, security headers, `docs/credentials.md`.
+   - Click-tested on dev DB (throwaway test admin since deleted): create, one-time key box, wrong password, rotate, off (key refused at once), delete confirm, 375px no overflow, real curl calls (read 200, write 403, wrong key 401).
+   - No real key exists.
+
+Both branches touch `prisma/schema.prisma`, `settings-view.tsx`, `backup.ts` — expect small conflicts on merge. Pipedrive first, then Bots.
+
+## Waiting on DJ (checklist at start of 2026-11-14 session)
+
+1. Yes to push both branches and open PRs for merge. See `project_pipedrive_import.md` and `project_bots_screen.md` memory for details.
+2. DJ 2026-11-15: Robert gets Sales access, Robert gets his own Muse. Ask both Ben and Robert whether Muse connects by web address + key or MCP. Each person gets their own key, scoped to their own deals.
+3. Check whether HighLevel or Slack shows the app inside an iframe. New security headers would blank that frame.
+4. Which Vercel plan? Pro gives multiple crons and 300s functions (I assumed Pro for the sync build).
+5. After merge: add `PIPEDRIVE_API_TOKEN` in Vercel, do a practice run, run the HighLevel 3-contact test.
+
+## Admin Health page mockup (DJ to review)
+
+Published as Artifact 2026-11-15: https://claude.ai/artifact/6qgn45hLs3ChnEy9u2ppKS
+Source file: `scratch/admin-health-mockup.html` on the Pipedrive worktree, uncommitted.
+Shape: 9 cards (backup, Pipedrive sync, HighLevel, bot keys, errors, scheduled checks, database, Google Workspace, team). Light and dark theme. Phone and desktop. Each card has a big headline number and 3-4 sub-stats. Links point at detail views that do not exist yet.
+Addresses safety audit item #10 (no admin health page). Not yet approved for a real build.
+
+## Client Delivery tracker mockup (DJ to review) — 2026-12-15
+
+Robert asked (Dec 7 + Dec 14 emails) for a "Client Delivery" tracker with an
+In-Home Week date and a 60-day auto-task. Scope doc:
+`docs/superpowers/plans/2026-12-15-client-delivery-tracker-scope.md` — key
+finding: the Client Delivery pipeline has existed in the live database since
+2026-11-04 (seed ran fine), but the board/list/panel UI for DELIVERY-kind
+pipelines was deliberately never built (`BOARD_PIPELINE_KINDS` in
+`src/lib/sales/board.ts` only lists SALES/CONSULTING — documented as
+"Phase 2" in the original Nov 5 board plan). So Robert's "it's missing" is
+really "the screen for it was never built," not a bug to flip on. Separately,
+Robert's TeamMember.canUseSales is still false — same item already sitting
+unresolved on line 35 above since 2026-11-16 ("Team settings → turn Robert's
+Sales access on"). That alone also explains why he can't open Garg/Somerset.
+
+DJ reviewed the first mockup on a call and asked for 3 layout variations, plus
+a double-check against Robert's exact Dec 8 spec quote before presenting. That
+re-read found a missed 4th state (a card with NO date on record at all gets
+its own "flagged" badge, separate from the 60-day countdown) and a cadence
+detail (the check is weekly, every Monday — not daily, as this doc first
+assumed). Fixed in all three before publishing. Also found + fixed 2 real
+mobile bugs while click-testing (an invisible date input, a clipped client
+name on Layout B's narrow rows).
+
+Three artifacts published 2026-12-15, same dummy data/fields/4 states, only
+the board layout differs:
+- Layout A — Pipeline stages (columns by production stage, like the existing Deals board): https://claude.ai/artifact/CuUKwfLAvLn7un8hAvUTqk
+- Layout B — Priority list (one vertical list grouped by urgency, built for a fast weekly scan): https://claude.ai/artifact/LXforCrpAmMmDSUnPpD6YM
+- Layout C — Urgency board (same card-board feel as A, columns by urgency instead of stage): https://claude.ai/artifact/73V7WDX6KRUF43p5Xa7LuT
+
+Source files: `scratch/client-delivery-mockup/layout-{a,b,c}-*.html`, uncommitted.
+Real sidebar/topbar/breadcrumb chrome in all three, In-Home Week field, all 4
+trigger badges (booked / 60-days-out / overdue / no-date-flagged), working
+detail panel with a live book-a-mailing demo button. Desktop + 375px mobile,
+click-tested in all three. Light theme only (app has no theme toggle yet).
+
+Note: a 2026-11-19 note above still says this build is "SECRET FROM ROBERT" —
+that's stale. Robert is already emailing about this module by name, so the
+secrecy phase is clearly over; flagging in case anyone acts on that old line.
+
+### Built for real — 2026-12-15 (DJ picked Layout C, Urgency board, on the call)
+
+DJ also decided the open question from the scope doc: a client lands in
+Client Delivery by **hybrid** — automatically the moment its Sales/Consulting
+deal is marked Won, or by hand ("+ Add to Client Delivery") for a client with
+no deal on record. Both paths refuse a second card for the same organization
+or person (one card per client, per spec).
+
+What shipped (uncommitted, on `sales/plan-3a-leads-contacts`):
+- `src/lib/sales/client-delivery.ts` — the urgency bucket (flagged/overdue/
+  within-60/on-track), the board loader, the manual add, the auto-add-on-Won,
+  and the weekly check.
+- New page `/sales/client-delivery` + `src/components/sales/client-delivery-view.tsx`
+  (real Tailwind/brand tokens, not the mockup's hand-copied CSS). Nav entry
+  added right after Deals.
+- `src/lib/sales/stage-moves.ts` — marking a Sales/Consulting deal Won now
+  also starts its Client Delivery card (unless one's already open).
+- `src/lib/sales/deals.ts` — editing In-Home Week now closes the open
+  "Build the next mailing plan" check (booking a mailing resets the clock,
+  per spec); the cron is what creates the next one.
+- New weekly cron `/api/cron/client-delivery-check`, Mondays 12:30pm UTC
+  (`vercel.json`), DMs the deal owner when it creates a task.
+- New `In-Home Week` DATE field on the Client Delivery pipeline
+  (`seed-data.ts`) — needs `scripts/seed-sales.ts` run once after this
+  deploys, same as any new seed field.
+- New `CLIENT_DELIVERY_DUE` notification type (migration included) + wired
+  into the 3 notification-config files that needed it.
+- Default owner for an auto-added card: Robert, **once his Sales access is
+  turned on** (`canUseSales`) — until then it falls back to the won deal's
+  own owner, so this is one more reason to flip that toggle (Team settings),
+  not just so he can see the board.
+
+Verification: 2020 tests pass (new file `tests/lib/sales/client-delivery.test.ts`
++ a render test for the new page + extended `deal-fields.test.ts`/
+`stage-moves.test.ts`/`seed.test.ts`/`nav.test.ts`), `tsc --noEmit` clean,
+`eslint` clean, `next build` (CI mode, no migration) compiles clean. **Not
+click-tested live in a browser** — creating a throwaway login to do that was
+correctly blocked as an account-creation action needing DJ's own okay; say
+the word and I'll do it next, or DJ can click through it himself once deployed.
+
+Nothing pushed or committed. Next deploy's `prisma migrate deploy` applies the
+one new migration (adds `CLIENT_DELIVERY_DUE` to the notification enum)
+automatically, same as every other schema change.
+
+## Still to build (ordered)
+
+- **HighLevel link (Plan 3B)**: webhook that replaces Pipedrive's lead feed and text alert. Needs a new secret key and DJ's explicit yes. DJ creates it in Vercel.
+- **Gmail inside the app**: approved as next after Sales launch.
+- **Google Drive off-site backup with tested restore** (from the safety audit).
+- **Admin health page** (needs mockup first per standing rule).
+- **Scheduled regular checks + monthly plain-words safety report**.
+- **Exit export to Drive in open formats** (data readable without the app).
+
+## In progress: Sales Command (Pipedrive replacement), TOP PRIORITY, SECRET FROM ROBERT
+
+- Brief + spec: `Sales Module Handoff/` (START-HERE.md, sales-module-spec.md).
+  DJ's decisions are in memory `project_sales_platform.md`.
+- Mockup APPROVED by DJ 2026-11-05: `scratch/sales-mockup/sales-command-mockup.html`
+  (deep links `#s=deals|leads|bots|...&clean=1` for screenshots).
+- Visual user guide (picture-first, real screenshots of the mockup):
+  `scratch/sales-mockup/sales-guide.html` (+ `guide-img/`), single-file copy
+  `sales-guide-standalone.html`, private artifact
+  https://claude.ai/artifact/VjWky8ASX2BXnHFsTRDdkj. Later: turn it into an
+  in-app Sales help page with real app screenshots once Plan 2 screens exist.
+- Feature gaps vs Pipedrive/HubSpot/Close (Top 8 for Plans 2-4):
+  `scratch/sales-mockup/feature-gaps.md`.
+- Plan 1 (foundation, backend only) BUILT on branch `sales/plan-1-foundation`
+  (20 commits, NOT pushed, NOT merged; all checks green, 266 tests): plan
+  `docs/superpowers/plans/2026-11-05-sales-plan-1-foundation.md`, ledger with
+  every ruling `docs/superpowers/plans/2026-11-05-sales-plan-1-ledger.md`.
+  Includes the backup fix (all 61 tables now backed up + guard test), Sales
+  switch on Team, 15 new tables + 7 migrations (dev DB only), seed
+  (5 pipelines / 33 stages / 11 fields), rules, locked history log, bot keys
+  with roles/limits/off switch, lead round-robin settings.
+- Pushing = 7 migrations run on production (empty hidden tables). Ask DJ first.
+- 2026-11-05 night: master (with PR #1) merged into the Plan 1 branch (d17931b);
+  the old duplicate PR #1 edits are parked in `git stash@{0}` (identical to
+  master, safe to drop later).
+- Plan 2 (deals board + deal panel) BUILT 2026-11-05 on branch
+  `sales/plan-2-board` by workflow run `wf_f177ae20-5d2` (11 code commits plus
+  2 plan-doc commits on top of d17931b; NOT pushed, NOT merged). Plan
+  `docs/superpowers/plans/2026-11-05-sales-plan-2-board.md`; ledger, briefs and
+  per-task reports in `.superpowers/sdd/2026-11-05-sales-plan-2-board/`.
+  Finish gate (Task 10, no browser): tsc clean except untracked `scratch/`,
+  eslint clean, 715 tests pass, `npm run build:ci` passes (it only fails while
+  untracked `scratch/` is in the type-check, so build with it moved aside),
+  `prisma migrate diff` against dev is empty, no forbidden file in any commit,
+  no notify/slack anywhere in Sales code.
+  Includes: Deals board + list (mouse drag, keyboard drag, long-press menu,
+  Won/Lost drop zones with Undo, filters, Everyone/Just me, remembered view,
+  rotting pill), slide-in deal panel (details, custom fields, composer, next
+  steps, notes, history, territory hold), Activities page with the next-step
+  prompt, shortcuts (`/ n e t Esc ?`), server-enforced stage rules (proposal
+  value, lost reason, No Show), daily No Show cron, Origin check on every Sales
+  route, delete-member refusal toast. One migration
+  (`20261106000001_sales_board`, columns only, dev DB only; pushing runs it on
+  production, so ask DJ first).
+- 2026-11-05 ~10:25: final whole-branch review + final fix done (b7c7896, 792
+  tests, clean-worktree build:ci passes). Controller CLICK-THROUGH DONE ~11:30
+  (dev server, temp QA users `qa-admin/qa-rep/qa-nosales@sales-qa.test` on the
+  DEV DB, creds in the session scratchpad, keys blanked in a temporary
+  `.env.development.local`): almost everything passed (see ledger). Found on
+  phones: a hidden screen-reader label in deal cards widens the page, so the
+  deal panel and Add deal are cut off on phones (fix: `relative` on the board
+  scroller, verified by hand), and the pipeline picker shrinks to an empty box.
+  Plus 7 small items. All listed in
+  `.superpowers/sdd/2026-11-05-sales-plan-2-board/cleanup-brief.md`.
+- DONE: cleanup workflow `wf_93e03b75-bfa` (groups A and B, 3 lenses, verify,
+  final fix, gate). HEAD 601caa9: 849/849 tests, eslint clean, clean-worktree
+  build:ci OK, `check:sales-secrecy` OK. F3 (Esc keeps a composer draft) was
+  checked live in Chrome and holds; do not "fix" it again.
+- DONE: the 13 Minor notes M1-M14 (workflow `wf_a33f44ce-807`, commits
+  601caa9..6a35915, 879 tests, both groups reviewer-approved; stopped on
+  purpose before its gate). Live-checked M1, M5, M11, M12.
+- DONE: tidy-up K1-K4 (`controller-tidy-brief.md`; workflow `wf_36504a03-0db`,
+  commits 6a35915..1090ed0). PLAN 2 FINISHED at HEAD 1090ed0 (2026-11-05
+  ~19:15): 1017/1017 tests, eslint clean, tsc only the 4 known `scratch/`
+  errors, clean-worktree build:ci OK, `check:sales-secrecy` OK. Live-checked
+  in headless Chrome: K1, K2, M8 ("Moved back to X (undo)"), Esc keeps drafts.
+  Deck screenshots still match (no shown screen changed in dark mode).
+- Parked for Plan 3, first item (ruling P2-R14): two light-mode 4.32:1 spots on
+  the accent fill (Add deal popup detail line while highlighted,
+  `new-deal-dialog.tsx` ~395; column header text while a card is dragged over
+  it, `deals-board.tsx` ~327); retitle `tests/lib/sales/name-examples-scan.test.ts`.
+- CLEANED UP: dev preview stopped, `.env.development.local` deleted, QA users
+  and the 15 sample deals deleted from the DEV DB (their locked history rows
+  stay), `scratch/qa-sales-users.ts` and the saved test passwords deleted.
+- 2026-11-07: DJ said "just start and let's finish it". RULE: no new API key
+  of any kind until a fresh security + API audit has run and key-safety
+  procedures are written. So Plan 3 is split: PLAN 3A (no keys: Leads Inbox +
+  convert, Contacts edit/merge, deal Files, Sales dashboard, Sales settings) on
+  branch `sales/plan-3a-leads-contacts` (from 1090ed0), then PLAN 3B (audit +
+  procedures, then Bots tab, bot API, HighLevel webhook), then Plan 4
+  (Pipedrive copy + launch). Research workflow `wf_ad4ca4ad-7ba` writes maps to
+  `.superpowers/sdd/2026-11-07-sales-plan-3a-leads-contacts/research/`.
+  Told DJ: delete VIKTOR_API_KEY + ANTHROPIC_API_KEY in Vercel (unused on
+  origin/master) and delete AGENT_API_TOKEN instead of making a new one.
+  Research done (spec/backend/ui/mockup/rulings maps + critic); controller
+  rulings in `research/controller-rulings-3a.md` (R1-R30 + amendments A1-A11;
+  key ones: files upload through the app, 4 MB, private store, no client
+  tokens until 3B; convert needs person OR org; merge admin-only).
+  DONE: plan `docs/superpowers/plans/2026-11-07-sales-plan-3a-leads-contacts.md`
+  (28 tasks, 3-lens reviewed + fixed, committed 94c1852) and Mockup v2
+  `scratch/sales-mockup/sales-command-mockup-v2.html` (reviewed + fixed),
+  published as version 2 of the preview artifact (link below).
+  DONE 2026-11-10: ALL 28 TASKS of Plan 3A complete. Branch
+  `sales/plan-3a-leads-contacts` has 104 commits over master, HEAD 33784b3.
+  1980 tests pass, tsc clean, eslint clean, build:ci clean (ran in a fresh
+  scratchpad worktree), secrecy scan clean, migrate diff empty, EXPLAIN on
+  every indexed query uses its index.
+  ONLY left for DJ (Task 28 steps 7-8): browser click-through at 375/768/1280
+  light+dark, and visual check as Robert O. that no Sales UI leaks. Full
+  checklist in `.superpowers/sdd/2026-11-07-sales-plan-3a-leads-contacts/task-28-report.md`.
+  Branch not merged, not pushed; waiting on DJ's OK (pushing runs migrations
+  on production). Ledger
+  `.superpowers/sdd/2026-11-07-sales-plan-3a-leads-contacts/progress.md` says
+  which tasks are complete). DONE: read-only security audit for 3B
+  (output in `.superpowers/sdd/2026-11-07-sales-plan-3b-security/`). Security
+  fixes on branch `security/fixes-2026-11-07` in worktree
+  `C:/Users/EG PRO SHOP/Claude Code/pm-security-fixes`: round 1 DONE (8 commits
+  15ff780..6571e34: XSS clean, login lockout, image resizer, HL debug log; 198
+  tests, build OK). Round 2 RUNNING (workflow `wf_73b74829-ba3`: task/archive
+  access leaks, Slack redirect, Sentry scrub, bearer checks, API guard test,
+  key versioning). Log: `fixes-log.md` there. Never push without DJ's OK.
+  DJ APPROVED (2026-11-07 ~19:45): Mockup v2 (Task 16 done; UI Tasks 17-27
+  start after Task 15), the key-safety procedures, and publishing the
+  security fixes once done. DJ asked for help with his provider steps
+  (sent clear step list). Open: once DJ confirms he has done those steps,
+  publish `security/fixes-2026-11-07` (22 commits, 651 tests pass, build
+  OK; not merged, not pushed; branch has 11defd0 as HEAD after round 3).
+  NEW REQUEST FROM ROBERT (2026-11-08 04:0x): pull EVERY piece of call
+  data from HighLevel into the app (recordings included) so Muse bot can
+  read it through the app. Plan written:
+  `docs/superpowers/plans/2026-11-08-highlevel-calls-and-bot-permissions.md`
+  (15 tasks, ~2-3 sessions). Has 5 open decisions for DJ at the top
+  (recording storage, UI location, bot UI location, Muse scopes, poll vs
+  webhook). Blocked on: security/fixes-2026-11-07 must merge first, and
+  DJ answers the 5 decisions. Robert still doesn't know about Sales;
+  plan keeps the two apart.
+  Nov 8 preview for Ben: artifact JKnnYkn4JuBCUfKBVS7PBr version 3
+  (added a green "Build update (Nov 8)" banner at the top).
+- Clickable design preview for Ben (private artifact, the approved mockup):
+  https://claude.ai/artifact/JKnnYkn4JuBCUfKBVS7PBr (it shows Robert as a sales
+  user: share with Ben only).
+- Deck for DJ's meeting with Ben (2026-11-05): private artifact
+  https://claude.ai/artifact/6nQdm2eUZv7LTJgNRSszhw (9 slides, real
+  screenshots from the dev server; sources in `scratch/ben-deck/`, never
+  commit). Sample deals (mockup's 13 Direct Mail practices + "Elm Ridge
+  Dental" lost) were added through the API as the QA users and are now
+  deleted (the deck keeps its pictures). Screenshot script (needs new QA users
+  and a creds file to run again):
+  `<session scratchpad>/ben-shots.mjs <out> <credsFile> seed|shots`.
+- Note: the topbar Sign out button asks `window.confirm`; the automated browser
+  declines it, so sign out in tests via POST /api/auth/signout. Not a bug.
+- SECRECY GAP on `/team`: FIXED in fix round 1 (commit 55eb22c). The Team member
+  form dialog (names Sales) was a static import of `/team`, so its chunk went to
+  everyone who opens the page. `src/components/team/team-member-form-dialog-lazy.tsx`
+  now loads it with React.lazy + Suspense (shows the trigger button while the
+  chunk loads), rendered only inside the admin Members tab. After a build,
+  `npm run check:sales-secrecy` reports 0 for all 54 non-Sales pages. Guards:
+  `tests/lib/sales/team-secrecy.test.ts` (in npm test) and the build scan
+  `scripts/check-sales-secrecy.ts` (run after every build that touches shared
+  client code). Clicked 2026-11-05: "New team member" opens the dialog with the
+  Sales switch (first click while the chunk loads did nothing; cleanup item F6).
+- Small race gaps left open on purpose (rare, never leak data): deal PATCH vs a
+  move in the same instant (`deals.ts` line ~303 is not a guarded write), two
+  admins deleting one deal at once (two `archived` rows), scheduling an
+  activity while the owner changes. Fix pattern: `updateMany` with the read
+  values in the `where`, then retry or 409, as in `stage-moves.ts`.
+- Plan 3 picks up: Leads Inbox (with the auto first activity for form leads),
+  Contacts (organizations and people: edit, merge duplicates), the File tab, the
+  Sales dashboard with forecasts (lost stages count 0%), Sales settings
+  (including Ruling 24: explain a refused settings save when the saved single
+  person lost access, and per-stage rotting days, now fixed at 14), the
+  HighLevel calls/texts box, the bots screen. Later (feature-gaps): insights,
+  CSV export, bulk edit. Slack alerts stay off while Sales is secret.
+- Security audit session's work (remove Ask Viktor + AI meeting summary) is
+  PR #1 on branch `remove-ai-credit-features`, waiting for DJ. Its duplicate
+  uncommitted edits still sit in this working tree; never commit them here.
+- Nothing posted anywhere Robert could see.
 
 ## In progress — Issues List & Rocks (Andrea's EOS request, DJ's Q4 Week-1 item)
 
@@ -188,6 +512,21 @@ Last updated: 2026-10-06
   read any client's activity.
 
 ## Paused mid-build
+
+- **HighLevel call tracking for HIPAA dental clients — set aside 2026-11-04
+  for the Sales system.** Robert hand-counts call stats (duration,
+  answered/missed, tracking number dialed, first-time vs repeat) because HIPAA
+  sub-accounts block the Conversations API (calls live there; no public
+  calls/reports endpoint). The existing Calls tab doesn't capture those fields
+  even for non-HIPAA clients. Agreed plan, nothing built: (1) a webhook
+  receiver in the app (`ClientHighLevelConnection.webhookSecret` is reserved
+  for it) that logs whatever arrives; (2) OUR team (not Robert) builds one
+  inbound-call workflow → webhook in Belmont Pediatric Dentistry's HighLevel,
+  sending metadata only, never the caller's phone number (that's PHI); (3) two
+  test calls from a team member's own phone. Unknowns the test answers:
+  whether HIPAA mode allows outbound workflow webhooks, and whether the call
+  trigger exposes the tracking number. Live API probe of Belmont was never run
+  (its token is only in the production DB; needs the user's OK to read it).
 
 - **Email sending (Resend) — set aside by the user 2026-08-15, mid-discussion,
   before any decision was made.** Two files are written and sitting
@@ -475,3 +814,32 @@ Last updated: 2026-10-06
   migrations, and login — the user ships a fix by saying
   "publish autofix/<slug>". The user checks the Routines tab manually;
   notifications only reach an open session.
+
+## State 2026-11-20 (Robert's call numbers hotfix)
+- Branch `hotfix/hl-sync-calls-first` in worktree `pm-hl-sync` (from master 1051ee2), commit 8c1d0b8. NOT pushed. Own `npm ci` node_modules (do not re-link; Turbopack refuses a junction out of the project).
+- What it does: HighLevel sync runs calls first and independent of messages; "Sync now" shows the real cause (401 token, 403 permissions, 404/422 Location ID, unreadable saved token) plus amber warnings when only half worked; new daily cron `/api/cron/highlevel-calls-sync` (10:00 UTC) refreshes call details for all connected clients.
+- Verified: tsc 0, eslint 0, vitest 171 files / 3278 pass, build:ci 0, check:sales-secrecy OK.
+- Not verified: the real Belmont cause. Only known after deploy + pressing Sync now (message will name it).
+- Still open for Robert: DJ pushes/merges; DJ connects South Gaston + Kings Mountain tokens; confirm Robert's login has `canViewConversations`; Muse has no bot-key route for call stats yet (plan: `read:highlevel-calls`).
+- Meeting connector had no notes for 2026-11-20 morning (only a failed Nov 19 Google Meet, no transcript). The meeting list DJ typed is the only record.
+
+## State 2026-11-20 (calls fixes, PR 12 merged)
+- PR 11 (calls first, real sync errors, daily call refresh) and PR 12 (client Calls tab reads call table, all filters type-to-search and show names, tracking numbers can be named in-app, exact answered per number) are merged to master. Vercel deploys on merge.
+- Belmont check after deploy: Calls tab should show calls; Sync note says message history skipped (token lacks conversations/message.readonly). Call numbers unaffected.
+- DJ's open asks (not built): (1) flexible Date range: more presets + custom from/to; mockup shown, waiting for his yes. (2) Tracking filter like HighLevel's: show NUMBER POOLS (e.g. "Belmont Direct Mail"), "All numbers" at top with a check, then narrow to one number inside a pool. HighLevel API: GET /phone-system/number-pools?locationId= (Version 2021-07-28, scope `numberpools.read`; response shape NOT documented, so parse defensively and show a plain warning if unrecognized). Needs new table (migrations auto-run on deploy via `prisma migrate deploy`) and DJ ticks `numberpools.read` when remaking each client token. (3) Top four tiles ignore the tracking filter.
+- Still owed to Robert: DJ sends update email (draft given). Muse still has no bot-key route for call stats.
+
+## State 2026-11-20 (meeting items started)
+- PR 13 (flexible date range) merged. PR 14 (renames: Revenue Team, Marketing Inbox) is open on branch `feat/revenue-team-renames`, waiting for green checks and DJ's "merge". Merge it before updating the unmerged Sales branches (33 files overlap).
+- Account manager on each client: built and committed locally on branch `feat/account-manager` (commit 4eac5fb) in worktree `pm-hl-sync`. MERGED 2026-11-20 as PR 15 and deployed; migration confirmed in the real database (all 21 clients start "Not assigned"). Merging ran an additive migration (`20261120000001_client_account_manager`) on the real database via the Vercel build. Verified: tsc 0, eslint 0, vitest 177 files / 3359 pass, clicked through in a real browser at desktop and 375px using a temporary preview page with fake data (removed). Not verified against the real database: the local env points at the REAL database (21 real clients), so I did not touch its structure.
+- Ben + DJ meeting saved: memory note `project_ben_dj_meeting_2026_11_20.md`, full notes `scratch/meetings/2026-11-20-ben-dj-meeting.md` (written by DJ's other session from the Fathom transcript). Ben's Google Doc stays the build reference (DJ's rule).
+- Next from the meeting: HighLevel lead link (Plan 3B branch `sales/hl-lead-webhook`) and Pipedrive removal (no parallel run); billing sheet (Open/Closed, 5 days to Ashley + Kristen, denied card to account manager, builds on existing client orders, mockup first); four departments and the workflow builder (checklists + Loom links, mockup first); DJ's 7-day HighLevel follow-up per entry point then NitroSend (about 40 Facebook opt-ins un-nurtured).
+- 2026-11-20: HighLevel lead link pushed as PR 16 (branch `sales/hl-lead-webhook`, worktree `pm-hl-webhook`, rebased on master, 6 commits). Waiting on green checks + DJ's "merge". Pipedrive copy tool and Muse bots screen are ALREADY merged (PRs 5, 7); real DB has zero Pipedrive copy runs. DJ's cutover steps: token in Vercel, practice run, real copy, check with Ben, lead link key + HighLevel workflow + TEST contact, switch day (final copy + LOCK, switch off HL to Pipedrive hand-off, retarget text alert), turn off `SALES_PIPEDRIVE_SYNC_ENABLED`. Next build item: billing mockup (monthly sheet per client, Open/Closed, CC denied, 5 days to Ashley + Kristen, denied card to account manager).
+- 2026-11-20 evening: HighLevel lead link is MERGED (PR 16) and TESTED end to end. `WEBHOOK_INBOUND_SECRET` is set in Vercel (Production, Sensitive, redeployed); a wrong key gets 401. DJ built the HighLevel workflow "New lead to Revenue Team" (two Form submitted triggers: New Mover Get Started/90 day trial, New Mover Opt-In (Check Availability); one Webhook action; custom data event=opt_in, practice_name={{contact.company_name}}, practice_zip={{contact.postal_code}}; header x-shared-secret). It is still DRAFT (unpublished). A test lead "TEST Dental" landed in the Marketing Inbox (source Check Availability form, owner DJ, first call Mon Nov 23); running the test twice made no duplicate. TEST row not yet confirmed removed (Sales settings, Demo data, Remove TEST rows). LESSON: screenshots wipe DJ's clipboard, and one screenshot showed part of a key (that key was thrown away and replaced); never ask for screenshots of the HighLevel webhook panel.
+- The Pipedrive hand-off lives INSIDE the live HighLevel workflow "NM - Workflow 1: Opt-in (Initial Follow up Sequence)": a "Sync to Pipedrive" step in each of two branches. The "SMS Internal Alert - New Lead (from Pipedrive)" workflow only RECEIVES Pipedrive events (new_lead branch already disabled; no_show, cancelled, text_reply, deal_won, deal_lost branches will stop when Pipedrive goes). Switch plan proposed: publish the new workflow, delete the two Sync steps (same sitting), then token + practice run + real copy + check + final copy and LOCK, then turn off SALES_PIPEDRIVE_SYNC_ENABLED.
+
+## 2026-11-27 Pipedrive switch state (main session)
+- Copy tool fixed and live (PRs 19 and 22). Real copy finished Nov 27 12:34 AM ET, check matched everything (85 orgs, 95 people, 30 deals, 63 leads, 165 notes; 10 activities left out on purpose; 946 files NOT copied, they sit on people and orgs and must be exported to Google Drive before Pipedrive is cancelled).
+- HighLevel: workflow "New lead to Revenue Team" is published and proven (200 from the app, brand-new fake contact landed). Its two SMS steps are paused because "NM - Workflow 1" already texts Ben and Robert. No Pipedrive step is left in "NM - Workflow 1". The lead link key was half-visible in a screenshot, swap it when convenient.
+- DJ sent Ben and Robert the "stop using Pipedrive" email. NEXT: wait for replies, Check the copy, then "Final copy and lock" (type LOCK). After LOCK: Team settings, Robert Sales access ON; Sales settings, lead rotation Ben and Robert; Sales settings, Demo data, Remove TEST rows (also deletes Pipedrive test deals "DJ Dental test 11/24/2026" and "Test Org"); tell Ben and Robert to start; keep Pipedrive until the 946 files are exported.
+- Set aside, in progress: (1) Booking and no-show events build, branch feat/sales-bookings (background helper). Decisions: booked moves to Demo Scheduled, cancelled and no-show move to No Show/Cancel, meeting assigned to the HOST, owner never changes. DJ must later build 4 HighLevel workflows (guide goes in docs/sales-highlevel-lead-link.md). (2) Lead history timeline: design note and mockup are in the session scratchpad (lead-timeline-design.md, lead-timeline-mockup.html); DJ has not approved the mockup yet; nightly backup must be chunked before millions of rows. (3) Guardian session (security, backups, spend) is running its own phase 3 PRs with DJ. (4) Later: HighLevel "one door" texts from the app (needs rule lift and a new send-only key), 7-day follow-up for about 40 Facebook leads, billing section, four departments.

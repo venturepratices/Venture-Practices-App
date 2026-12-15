@@ -79,6 +79,22 @@ export const MISSED_MEETING_BATCH = 200;
 /** Key of the custom field that drives the territory hold check (spec rule 4). */
 export const TERRITORY_HOLD_FIELD_KEY = "territory-hold-expiry";
 
+/** Key of the Client Delivery pipeline (seed-data.ts); the only pipeline the urgency board and its weekly check cover. */
+export const CLIENT_DELIVERY_PIPELINE_KEY = "client-delivery";
+/** Key of the custom field that drives the Client Delivery urgency board (Robert's spec: In-Home Week). */
+export const IN_HOME_WEEK_FIELD_KEY = "in-home-week";
+/** `createdBy` tag for the Client Delivery rule's own activities (the weekly "Build the next mailing plan" task). */
+export const CLIENT_DELIVERY_RULE = "rule:client-delivery";
+/** Robert's spec: In-Home Week within this many days, or past, with no mailing plan already in motion, is the trigger. */
+export const CLIENT_DELIVERY_TRIGGER_DAYS = 60;
+/**
+ * Who a newly auto-added Client Delivery deal defaults to owning it (the
+ * account manager who asked for this board), when that person currently
+ * qualifies as a Sales member; otherwise the deal keeps the owner of the
+ * Sales/Consulting deal that was just won.
+ */
+export const CLIENT_DELIVERY_DEFAULT_OWNER_EMAIL = "rortiz@venturepractices.com";
+
 /** Key of the lead custom field that holds the practice's ZIP (the Inbox's "· ZIP {zip}" line). */
 export const PRACTICE_ZIP_FIELD_KEY = "practice-zip";
 

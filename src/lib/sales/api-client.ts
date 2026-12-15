@@ -5,6 +5,7 @@ import type { ActivityRowsPage } from "@/lib/sales/activities-page";
 import type { DealListPage } from "@/lib/sales/board";
 import type { BoardQuery, SavedBoardView, SavedView } from "@/lib/sales/board-query";
 import { boardQueryToSearch } from "@/lib/sales/board-query";
+import type { AddToClientDeliveryInput, ClientDeliveryBoardData } from "@/lib/sales/client-delivery";
 import type { ContactPanelData } from "@/lib/sales/contact-panel";
 import type { MergeCounts } from "@/lib/sales/contact-merge";
 import type {
@@ -166,6 +167,16 @@ export function removeDealFileRequest(fileId: string): Promise<ApiResult<{ ok: t
 
 export function setDealStatusRequest(dealId: string, body: DealStatusInput): Promise<ApiResult<Answer<typeof setDealStatus>>> {
   return send("POST", `${dealUrl(dealId)}/status`, body);
+}
+
+// --- Client Delivery ---
+
+export function getClientDeliveryBoard(): Promise<ApiResult<ClientDeliveryBoardData>> {
+  return get("/api/sales/client-delivery");
+}
+
+export function addToClientDeliveryRequest(body: AddToClientDeliveryInput): Promise<ApiResult<{ deal: { id: string } }>> {
+  return send("POST", "/api/sales/client-delivery", body);
 }
 
 // --- Leads ---

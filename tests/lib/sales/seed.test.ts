@@ -75,7 +75,7 @@ describe("seed data", () => {
       ["consulting-delivery", "DELIVERY"],
     ]);
     expect(SALES_SEED_PIPELINES.reduce((n, p) => n + p.stages.length, 0)).toBe(33);
-    expect(SALES_SEED_FIELDS).toHaveLength(11);
+    expect(SALES_SEED_FIELDS).toHaveLength(12);
   });
 
   it("gives Direct Mail 8 stages in order with the spec probabilities", () => {
@@ -168,6 +168,7 @@ describe("seed data", () => {
       expect(f(key).pipelineKeys).toEqual(["marketing-agency"]);
     }
     expect(f("term").fieldType).toBe("NUMBER");
+    expect(f("in-home-week")).toMatchObject({ entity: "DEAL", fieldType: "DATE", pipelineKeys: ["client-delivery"] });
     expect(f("engagement-type").options).toEqual(["Growth strategy", "Start-up", "Marketing systems"]);
     expect(f("fee-structure").options).toEqual(["Monthly retainer", "Project fee", "Both"]);
     const leadFields = SALES_SEED_FIELDS.filter((x) => x.entity === "LEAD").map((x) => [x.label, x.fieldType]);
@@ -186,10 +187,10 @@ describe("ensureSalesSeed", () => {
   it("creates everything on a fresh database, upserting by key and [pipelineId, key]", async () => {
     const { db, upserts, pipelines, stages, fields } = fakeDb();
     const result = await ensureSalesSeed(db as never);
-    expect(result).toEqual({ pipelines: 5, stages: 33, fields: 11 });
+    expect(result).toEqual({ pipelines: 5, stages: 33, fields: 12 });
     expect(pipelines).toHaveLength(5);
     expect(stages).toHaveLength(33);
-    expect(fields).toHaveLength(11);
+    expect(fields).toHaveLength(12);
 
     expect(upserts.pipelines[0]).toMatchObject({ where: { key: "direct-mail" } });
     expect(upserts.stages[0]).toMatchObject({

@@ -190,7 +190,9 @@ export const SALES_SEED_FIELDS: SeedField[] = buildFields([
     options: ["Monthly retainer", "Project fee", "Both"],
     pipelineKeys: CONSULTING_PIPELINES,
   },
-  // 6.4 Lead fields
+  // 6.4 Client Delivery deals
+  { label: "In-Home Week", entity: "DEAL", fieldType: "DATE", pipelineKeys: ["client-delivery"] },
+  // 6.5 Lead fields
   {
     label: "Form Source",
     entity: "LEAD",

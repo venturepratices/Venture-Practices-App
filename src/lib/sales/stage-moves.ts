@@ -4,6 +4,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { SalesActor } from "@/lib/sales/access";
 import type { SalesRequestMeta } from "@/lib/sales/audit";
+import { isBoardPipeline } from "@/lib/sales/board";
+import { maybeStartClientDelivery } from "@/lib/sales/client-delivery";
 import { LOST_COMMENT_MAX, LOST_REASONS, MAX_DEAL_CENTS } from "@/lib/sales/constants";
 import { findDealForEdit } from "@/lib/sales/deal-access";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
@@ -396,6 +398,9 @@ const STATUS_DEAL_SELECT = {
   wonAt: true,
   lostAt: true,
   lostReason: true,
+  organizationId: true,
+  personId: true,
+  pipeline: { select: { key: true, kind: true } },
 } satisfies Prisma.SalesDealSelect;
 
 /**
@@ -404,7 +409,9 @@ const STATUS_DEAL_SELECT = {
  * and may carry a comment. Each status clears the dates and reason of the
  * others, so a reopened deal is plainly open. The status it already has
  * changes nothing (Review Focus 4), also when two clicks arrive at once. The
- * deal stays in its stage throughout.
+ * deal stays in its stage throughout. Marking a Sales or Consulting deal Won
+ * also starts its Client Delivery card (client-delivery.ts), unless one
+ * already exists for the same organization or person.
  */
 export async function setDealStatus(
   actor: SalesActor,
@@ -464,6 +471,14 @@ async function attemptStatus(
   const { count } = await tx.salesDeal.updateMany({ where: { ...asChecked(deal), status: deal.status }, data });
   if (count === 0) return RACED;
   await recordDealAudit(tx, actor, deal.id, { action: "status_changed", before: { status: deal.status }, after }, meta);
+
+  if (input.status === "WON" && isBoardPipeline(deal.pipeline)) {
+    await maybeStartClientDelivery(
+      tx,
+      { organizationId: deal.organizationId, personId: deal.personId, ownerId: deal.ownerId },
+      now,
+    );
+  }
 
   return {
     ok: true,
