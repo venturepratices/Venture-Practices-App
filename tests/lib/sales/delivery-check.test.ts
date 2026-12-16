@@ -24,12 +24,15 @@ const state = {
   failing: new Set<string>(),
   /** Hides rows from the batched activity read, so only the in-transaction re-check can see them. */
   hideFromBatch: false,
+  /** Hides sibling cards from the batched read, so only the in-transaction re-check can see them. */
+  hideSiblingsFromBatch: false,
 };
 
 const SET_ON = new Date("2026-12-01T15:00:00Z");
 const deal = (id: string, extra: Row = {}): Row => ({
   id,
   ownerId: "robert",
+  organizationId: null,
   status: "OPEN",
   archivedAt: null,
   pipelineKey: "client-delivery",
@@ -54,21 +57,43 @@ const eligible = (d: Row, where: Row) =>
   d.archivedAt === where.archivedAt &&
   d.pipelineKey === (where.pipeline as { key: string }).key &&
   (where.owner === undefined || d.ownerIsMember === true);
+/** A card another mailing of the same organization could be: open, unarchived, Client Delivery. */
+const isOpenDeliveryCard = (d: Row) => d.status === "OPEN" && d.archivedAt === null && d.pipelineKey === "client-delivery";
 const shape = (d: Row) => ({
   id: d.id,
   ownerId: d.ownerId,
+  organizationId: d.organizationId,
   customValues: d.inHomeWeek === null ? [] : [{ value: d.inHomeWeek, updatedAt: d.valueUpdatedAt }],
 });
 
 const db = {
   salesDeal: {
     findMany: vi.fn(async (args: Args) => {
+      if (args.where.organizationId !== undefined) {
+        // The batched read of every open Client Delivery card of the page's organizations.
+        if (state.hideSiblingsFromBatch) return [];
+        const orgs = (args.where.organizationId as { in: string[] }).in;
+        return state.deals.filter((d) => orgs.includes(d.organizationId as string) && isOpenDeliveryCard(d)).map(shape);
+      }
       const rows = state.deals.filter((d) => eligible(d, args.where)).sort((a, b) => String(a.id).localeCompare(String(b.id)));
       const cursor = args.cursor as { id: string } | undefined;
       const start = cursor ? rows.findIndex((d) => d.id === cursor.id) + (args.skip as number) : 0;
       return rows.slice(start, start + (args.take as number)).map(shape);
     }),
     findFirst: vi.fn(async (args: Args) => {
+      if (args.where.organizationId !== undefined) {
+        // The in-transaction look for a later mailing of the same organization.
+        const later = (args.where.customValues as { some: { value: { gt: string } } }).some.value.gt;
+        const hit = state.deals.find(
+          (d) =>
+            d.organizationId === args.where.organizationId &&
+            d.id !== (args.where.id as { not: string }).not &&
+            isOpenDeliveryCard(d) &&
+            typeof d.inHomeWeek === "string" &&
+            d.inHomeWeek > later,
+        );
+        return hit ? { id: hit.id } : null;
+      }
       if (state.failing.has(args.where.id as string)) throw new Error("connection reset");
       const row = state.deals.find((d) => d.id === args.where.id && eligible(d, args.where));
       return row ? shape(row) : null;
@@ -118,6 +143,7 @@ beforeEach(() => {
   state.audits = [];
   state.failing = new Set();
   state.hideFromBatch = false;
+  state.hideSiblingsFromBatch = false;
 });
 
 describe("inHomeWeekTrigger", () => {
@@ -327,5 +353,93 @@ describe("runDeliveryCheck", () => {
     expect(db.$transaction).toHaveBeenCalledTimes(2);
     expect(created().map((row) => row.dealId)).toEqual(["b"]);
     expect(console.error).toHaveBeenCalled();
+  });
+});
+
+describe("runDeliveryCheck: a later mailing already booked", () => {
+  // Brief item 5: a card is one mailing; later mailings are their own cards. The plan task is for a
+  // mailing with nothing booked after it. Three cards for one practice, like the go-live Lumos set.
+  const lumos = () => [
+    deal("lumos-1", { organizationId: "lumos", inHomeWeek: "2027-02-07" }),
+    deal("lumos-2", { organizationId: "lumos", inHomeWeek: "2027-03-21" }),
+    deal("lumos-3", { organizationId: "lumos", inHomeWeek: "2027-04-25" }),
+  ];
+
+  it("Feb 1: the first two cards are due but have later mailings, the third is not due yet: no task at all", async () => {
+    state.deals = lumos();
+
+    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+  });
+
+  it("Mar 1: only the last mailing (Apr 25, now inside 60 days) gets 'Build the next mailing plan'", async () => {
+    state.deals = lumos();
+
+    expect(await runDeliveryCheck(new Date("2027-03-01T15:00:00Z"), db as never)).toEqual({ planCreated: 1, flagCreated: 0 });
+    expect(created().map((row) => row.dealId)).toEqual(["lumos-3"]);
+  });
+
+  it("a card with no organization behaves as before", async () => {
+    state.deals = [deal("a", { inHomeWeek: "2027-02-07" }), deal("b", { inHomeWeek: "2027-03-21" })];
+
+    expect((await runDeliveryCheck(new Date("2027-03-01T15:00:00Z"), db as never)).planCreated).toBe(2);
+  });
+
+  it("a later sibling that is WON, LOST, archived or another organization's does not suppress the task", async () => {
+    state.deals = [
+      deal("mine", { organizationId: "lumos", inHomeWeek: "2027-02-07" }),
+      deal("won", { organizationId: "lumos", inHomeWeek: "2027-03-21", status: "WON" }),
+      deal("lost", { organizationId: "lumos", inHomeWeek: "2027-03-22", status: "LOST" }),
+      deal("gone", { organizationId: "lumos", inHomeWeek: "2027-03-23", archivedAt: new Date("2027-01-01T15:00:00Z") }),
+      deal("other", { organizationId: "elsewhere", inHomeWeek: "2027-03-24" }),
+    ];
+
+    const result = await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never);
+
+    expect(created().map((row) => row.dealId)).toContain("mine");
+    expect(result.planCreated).toBe(2);
+  });
+
+  it("a sibling on the same date, or an earlier one, is not a later mailing", async () => {
+    state.deals = [
+      deal("a", { organizationId: "lumos", inHomeWeek: "2027-02-07" }),
+      deal("b", { organizationId: "lumos", inHomeWeek: "2027-02-07" }),
+    ];
+
+    expect((await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).planCreated).toBe(2);
+  });
+
+  it("a sibling with no date yet is not a later mailing", async () => {
+    state.deals = [deal("a", { organizationId: "lumos", inHomeWeek: "2027-02-07" }), deal("b", { organizationId: "lumos", inHomeWeek: null })];
+
+    expect((await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).planCreated).toBe(1);
+  });
+
+  it("the no-date flag is unchanged by siblings", async () => {
+    state.deals = [deal("a", { organizationId: "lumos" }), deal("b", { organizationId: "lumos", inHomeWeek: "2027-04-25" })];
+
+    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 1 });
+  });
+
+  it("reads every sibling in one query for the whole page, not one per card", async () => {
+    state.deals = lumos();
+    await runDeliveryCheck(new Date("2027-03-01T15:00:00Z"), db as never);
+
+    const siblingReads = db.salesDeal.findMany.mock.calls.filter(([args]) => args.where.organizationId !== undefined);
+    expect(siblingReads).toHaveLength(1);
+    expect(siblingReads[0][0].where).toMatchObject({
+      organizationId: { in: ["lumos"] },
+      status: "OPEN",
+      archivedAt: null,
+      pipeline: { key: "client-delivery", archivedAt: null },
+    });
+  });
+
+  it("re-checks inside the transaction, so a later mailing booked since the batch read still suppresses the task", async () => {
+    state.deals = lumos();
+    state.hideSiblingsFromBatch = true;
+
+    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 });

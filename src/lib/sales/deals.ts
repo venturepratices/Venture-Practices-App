@@ -431,7 +431,7 @@ export async function setDealField(
   now: Date,
 ): Promise<SetDealFieldResult> {
   return prisma.$transaction(async (tx): Promise<SetDealFieldResult> => {
-    const found = await findDealForEdit(tx, actor, dealId, { ownerId: true, status: true, pipeline: { select: { key: true } } });
+    const found = await findDealForEdit(tx, actor, dealId, { ownerId: true, organizationId: true, status: true, pipeline: { select: { key: true } } });
     if (!found.ok) return found;
     const deal = found.deal;
 
@@ -481,7 +481,7 @@ export async function setDealField(
     if (isHold) await resetTerritoryHoldCheck(tx, dealId, deal.ownerId, openChecks, next, now);
     // In-Home Week: the next-plan rule starts over for the new date (delivery-check.ts).
     if (field.key === IN_HOME_WEEK_FIELD_KEY) {
-      await resetInHomeWeekChecks(tx, { id: dealId, ownerId: deal.ownerId, isOpen: deal.status === "OPEN" }, next, now);
+      await resetInHomeWeekChecks(tx, { id: dealId, ownerId: deal.ownerId, organizationId: deal.organizationId, isOpen: deal.status === "OPEN" }, next, now);
     }
     return { ok: true, value: next };
   });

@@ -60,11 +60,25 @@ const state = {
   values: [] as Row[],
   activities: [] as Row[],
   audits: [] as Row[],
+  /** Other cards of the same organization, for the later-mailing check. */
+  siblings: [] as Row[],
 };
 
 const db = {
   salesDeal: {
     findFirst: vi.fn(async (args: Args) => {
+      if (args.where.organizationId !== undefined) {
+        // The look for a later mailing of the same organization.
+        const later = (args.where.customValues as { some: { value: { gt: string } } }).some.value.gt;
+        const hit = state.siblings.find(
+          (d) =>
+            d.organizationId === args.where.organizationId &&
+            d.status === args.where.status &&
+            d.archivedAt === args.where.archivedAt &&
+            (d.inHomeWeek as string) > later,
+        );
+        return hit ? { id: hit.id } : null;
+      }
       const deal = state.deal;
       if (!deal || deal.id !== args.where.id || deal.archivedAt !== null) return null;
       if (args.where.ownerId !== undefined && deal.ownerId !== args.where.ownerId) return null;
@@ -143,6 +157,7 @@ beforeEach(() => {
   state.values = [];
   state.activities = [];
   state.audits = [];
+  state.siblings = [];
   requireSalesUserMock.mockReset().mockResolvedValue(owner);
 });
 
@@ -449,6 +464,40 @@ describe("setDealField: In-Home Week (the next-plan rule)", () => {
 
     expect(db.salesActivity.updateMany).toHaveBeenCalledTimes(1);
     expect(db.salesActivity.create).not.toHaveBeenCalled();
+  });
+
+  it("makes no plan task when the same organization already has a later mailing booked", async () => {
+    state.deal = { ...state.deal, organizationId: "lumos" };
+    state.siblings = [{ id: "d2", organizationId: "lumos", status: "OPEN", archivedAt: null, inHomeWeek: "2027-03-21" }];
+    await set("2026-12-01");
+
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+    expect(db.salesDeal.findFirst.mock.calls.at(-1)?.[0].where).toMatchObject({
+      organizationId: "lumos",
+      id: { not: "d1" },
+      status: "OPEN",
+      archivedAt: null,
+      pipeline: { key: "client-delivery", archivedAt: null },
+      customValues: { some: { field: { key: "in-home-week", entity: "DEAL" }, value: { gt: "2026-12-01" } } },
+    });
+  });
+
+  it("still makes the plan task when the organization's other cards are not later or not open", async () => {
+    state.deal = { ...state.deal, organizationId: "lumos" };
+    state.siblings = [
+      { id: "d2", organizationId: "lumos", status: "WON", archivedAt: null, inHomeWeek: "2027-03-21" },
+      { id: "d3", organizationId: "lumos", status: "OPEN", archivedAt: null, inHomeWeek: "2026-11-30" },
+    ];
+    await set("2026-12-01");
+
+    expect(db.salesActivity.create.mock.calls[0][0].data).toMatchObject({ subject: "Build the next mailing plan" });
+  });
+
+  it("a card with no organization makes the task without looking for siblings", async () => {
+    await set("2026-12-01");
+
+    expect(db.salesActivity.create).toHaveBeenCalledTimes(1);
+    expect(db.salesDeal.findFirst.mock.calls.some(([args]) => args.where.organizationId !== undefined)).toBe(false);
   });
 
   it("does nothing extra for another date field", async () => {

@@ -21,6 +21,10 @@ import { addDaysToDateString, dateInputValue, endOfDay } from "@/lib/utils";
 //     plan" task, due that day, for the card owner.
 //   - A card with no In-Home Week and no open next step gets an "Add the
 //     in-home date" task due in 7 days.
+//   - A card is one mailing; later mailings are their own cards. The plan task
+//     is for a mailing with nothing booked after it, so it is not made while the
+//     same organization has another open Client Delivery card with a later
+//     In-Home Week.
 //   - Never two open tasks of one kind on a card.
 // Moving or clearing the date closes the old rule tasks and starts over; that
 // lives in `resetInHomeWeekChecks`, called by setDealField. The daily
@@ -31,7 +35,8 @@ import { addDaysToDateString, dateInputValue, endOfDay } from "@/lib/utils";
 type DeliveryDb = Pick<typeof prisma, "salesDeal" | "salesActivity" | "$transaction">;
 type Kind = "plan" | "flag";
 type RuleActivity = { createdBy: string; doneAt: Date | null };
-type CardRow = { id: string; ownerId: string; customValues: { value: string; updatedAt: Date }[] };
+type CardRow = { id: string; ownerId: string; organizationId: string | null; customValues: { value: string; updatedAt: Date }[] };
+type SiblingRow = { organizationId: string | null; customValues: { value: string }[] };
 
 const RULE = { system: "rule" } as const;
 
@@ -42,20 +47,36 @@ const IN_HOME_VALUE_SELECT = {
   take: 1,
 } satisfies Prisma.SalesDeal$customValuesArgs;
 
+/** The cards that count as a booked mailing: open, unarchived, in the Client Delivery pipeline. */
+const OPEN_DELIVERY_CARD = {
+  status: "OPEN",
+  archivedAt: null,
+  pipeline: { key: DELIVERY_GATE_PIPELINE_KEY, archivedAt: null },
+} satisfies Prisma.SalesDealWhereInput;
+
 /**
  * Which task, if any, a card needs, given what it already has. `activities`
  * holds the card's live (not archived) activities that are open, plus its next
  * plan tasks of any state. `valueSetAt` is when the current In-Home Week was
  * set: a plan task finished since then was for this date, so it is not made
- * again; one finished before then belonged to an earlier date.
+ * again; one finished before then belonged to an earlier date. `laterMailing`:
+ * the organization has another open card with a strictly later In-Home Week, so
+ * this mailing is not the last one booked and needs no plan task.
  */
-function neededKind(inHomeWeek: string | null, valueSetAt: Date | null, activities: RuleActivity[], now: Date): Kind | null {
+function neededKind(
+  inHomeWeek: string | null,
+  valueSetAt: Date | null,
+  activities: RuleActivity[],
+  now: Date,
+  laterMailing: boolean,
+): Kind | null {
   const trigger = inHomeWeekTrigger(inHomeWeek, now);
   if (trigger === "none") return null;
   if (trigger === "flag") {
     // No date AND no open next step of any kind (a flag already open is a next step too).
     return activities.some((a) => a.doneAt === null) ? null : "flag";
   }
+  if (laterMailing) return null;
   const planned = activities.some(
     (a) => a.createdBy === NEXT_PLAN_RULE && (a.doneAt === null || (valueSetAt !== null && a.doneAt >= valueSetAt)),
   );
@@ -70,18 +91,32 @@ function neededKind(inHomeWeek: string | null, valueSetAt: Date | null, activiti
  */
 export async function applyDeliveryRule(
   tx: Prisma.TransactionClient,
-  deal: { id: string; ownerId: string },
+  deal: { id: string; ownerId: string; organizationId: string | null },
   inHomeWeek: string | null,
   valueSetAt: Date | null,
   now: Date,
 ): Promise<Kind | null> {
-  if (inHomeWeekTrigger(inHomeWeek, now) === "none") return null;
+  const trigger = inHomeWeekTrigger(inHomeWeek, now);
+  if (trigger === "none") return null;
   await lockNamesInTransaction(tx, [`delivery-check:${deal.id}`]);
   const activities = await tx.salesActivity.findMany({
     where: { dealId: deal.id, archivedAt: null, OR: [{ doneAt: null }, { createdBy: NEXT_PLAN_RULE }] },
     select: { createdBy: true, doneAt: true },
   });
-  const kind = neededKind(inHomeWeek, valueSetAt, activities, now);
+  // Only the plan task looks at the organization's other mailings, and only a card that has an organization and a date.
+  const laterMailing =
+    trigger === "plan" && deal.organizationId !== null && inHomeWeek !== null
+      ? (await tx.salesDeal.findFirst({
+          where: {
+            organizationId: deal.organizationId,
+            id: { not: deal.id },
+            ...OPEN_DELIVERY_CARD,
+            customValues: { some: { field: { key: IN_HOME_WEEK_FIELD_KEY, entity: "DEAL" }, value: { gt: inHomeWeek } } },
+          },
+          select: { id: true },
+        })) !== null
+      : false;
+  const kind = neededKind(inHomeWeek, valueSetAt, activities, now, laterMailing);
   if (!kind) return null;
 
   const today = dateInputValue(now);
@@ -109,7 +144,7 @@ export async function applyDeliveryRule(
  */
 export async function resetInHomeWeekChecks(
   tx: Prisma.TransactionClient,
-  deal: { id: string; ownerId: string; isOpen: boolean },
+  deal: { id: string; ownerId: string; organizationId: string | null; isOpen: boolean },
   inHomeWeek: string | null,
   now: Date,
 ): Promise<void> {
@@ -141,12 +176,10 @@ export async function resetInHomeWeekChecks(
  */
 export async function runDeliveryCheck(now: Date, db: DeliveryDb = prisma): Promise<{ planCreated: number; flagCreated: number }> {
   const cardWhere = {
-    status: "OPEN",
-    archivedAt: null,
-    pipeline: { key: DELIVERY_GATE_PIPELINE_KEY, archivedAt: null },
+    ...OPEN_DELIVERY_CARD,
     owner: SALES_MEMBER_WHERE,
   } satisfies Prisma.SalesDealWhereInput;
-  const select = { id: true, ownerId: true, customValues: IN_HOME_VALUE_SELECT } satisfies Prisma.SalesDealSelect;
+  const select = { id: true, ownerId: true, organizationId: true, customValues: IN_HOME_VALUE_SELECT } satisfies Prisma.SalesDealSelect;
 
   const result = { planCreated: 0, flagCreated: 0 };
   let cursor: string | null = null;
@@ -169,9 +202,27 @@ export async function runDeliveryCheck(now: Date, db: DeliveryDb = prisma): Prom
       if (row.dealId) byDeal.set(row.dealId, [...(byDeal.get(row.dealId) ?? []), row]);
     }
 
+    // Every open Client Delivery card of the page's organizations, in one query: the latest booked In-Home Week of each.
+    const organizationIds = [...new Set(page.flatMap((card) => (card.organizationId ? [card.organizationId] : [])))];
+    const latestByOrganization = new Map<string, string>();
+    if (organizationIds.length > 0) {
+      const siblings: SiblingRow[] = await db.salesDeal.findMany({
+        where: { organizationId: { in: organizationIds }, ...OPEN_DELIVERY_CARD },
+        select: { organizationId: true, customValues: IN_HOME_VALUE_SELECT },
+      });
+      for (const sibling of siblings) {
+        const date = sibling.customValues[0]?.value;
+        if (!sibling.organizationId || !date) continue;
+        const known = latestByOrganization.get(sibling.organizationId);
+        if (!known || date > known) latestByOrganization.set(sibling.organizationId, date);
+      }
+    }
+
     for (const card of page) {
       const value = card.customValues[0] ?? null;
-      if (!neededKind(value?.value ?? null, value?.updatedAt ?? null, byDeal.get(card.id) ?? [], now)) continue;
+      const latest = card.organizationId ? latestByOrganization.get(card.organizationId) : undefined;
+      const laterMailing = latest !== undefined && value !== null && latest > value.value;
+      if (!neededKind(value?.value ?? null, value?.updatedAt ?? null, byDeal.get(card.id) ?? [], now, laterMailing)) continue;
       try {
         const kind = await db.$transaction(async (tx) => {
           // Re-read the card: a person may have closed it, changed its owner or moved its date since the page was read.
