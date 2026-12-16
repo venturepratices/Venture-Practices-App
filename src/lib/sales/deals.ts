@@ -111,8 +111,8 @@ type CreateDealResult = { ok: true; deal: { id: string; pipelineKey: string } } 
 
 /**
  * Adds a deal (a card, in a delivery pipeline) in the pipeline's first stage, with its first activity (spec rule 1)
- * owned by the deal owner (Decision 15). A delivery card is the exception: its
- * value is forced to $0 and it gets no first activity. A new organization or person is made
+ * owned by the deal owner (Decision 15). A delivery card is the exception: it
+ * keeps its value but never a monthly value, and gets no first activity. A new organization or person is made
  * for the same owner, with its duplicate keys, and gets its own `created` history
  * row before the deal's rows (Decision 32, `contact-write.ts`). Only an admin may
  * add a deal for someone else.
@@ -138,7 +138,7 @@ export async function createDeal(
       select: { id: true, key: true, kind: true },
     });
     if (!pipeline) return fail(400, PICK_PIPELINE);
-    // A delivery card carries no money (its revenue is counted in the Sales deal it came from) and no first activity.
+    // A delivery card carries a value (the mockup's "$2,647") but no monthly value, and no first activity (F2).
     const isDelivery = pipeline.kind === "DELIVERY";
 
     const stage = await tx.salesStage.findFirst({
@@ -163,7 +163,7 @@ export async function createDeal(
       ownerId: input.ownerId,
       organizationId: organization?.id ?? null,
       personId: person?.id ?? null,
-      valueCents: isDelivery ? 0 : input.valueCents,
+      valueCents: input.valueCents,
       mrrCents: 0,
     };
     const deal = await tx.salesDeal.create({

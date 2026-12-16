@@ -20,8 +20,8 @@ import type { DealsViewer } from "@/components/sales/deal-quick-actions";
 // existing one from the search or type a new name (the shared ContactPicker).
 // It starts in the pipeline's first stage with its first activity (spec rule
 // 1), owned by you unless an admin picks someone else. On a delivery pipeline
-// it adds a card: no value (those cards carry no money; their revenue is
-// counted in the Sales deal they came from) and no first activity.
+// it adds a card: a value (as on the delivery mockup's cards) but no monthly
+// value, and no first activity.
 
 type FirstActivity = keyof typeof FIRST_ACTIVITY_PRESETS;
 
@@ -114,7 +114,7 @@ function NewDealForm({
       personRef.current?.focus();
       return;
     }
-    const valueCents = isDelivery ? 0 : parseMoneyToCents(value);
+    const valueCents = parseMoneyToCents(value);
     if (valueCents === null) {
       setError(MONEY_FORMAT);
       valueRef.current?.focus();
@@ -180,10 +180,7 @@ function NewDealForm({
             items={pipelineItems}
             value={pipelineId}
             onValueChange={(next) => {
-              if (typeof next !== "string") return;
-              setPipelineId(next);
-              // A value mistake belongs to the box that is about to disappear on a delivery pipeline.
-              if (error === MONEY_FORMAT) setError(null);
+              if (typeof next === "string") setPipelineId(next);
             }}
           >
             <SelectTrigger aria-labelledby={`${id}-pipeline`} className="w-full pointer-coarse:h-10">
@@ -222,25 +219,23 @@ function NewDealForm({
         </div>
       </div>
 
-      {isDelivery ? null : (
-        <div className="grid gap-1.5">
-          <Label htmlFor={`${id}-value`} className="text-xs text-muted-foreground">
-            Value ($)
-          </Label>
-          <Input
-            ref={valueRef}
-            id={`${id}-value`}
-            inputMode="decimal"
-            autoComplete="off"
-            placeholder="Optional until Proposal Sent"
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            aria-invalid={error === MONEY_FORMAT || undefined}
-            aria-describedby={error === MONEY_FORMAT ? errorId : undefined}
-            className="tabular-nums pointer-coarse:h-10"
-          />
-        </div>
-      )}
+      <div className="grid gap-1.5">
+        <Label htmlFor={`${id}-value`} className="text-xs text-muted-foreground">
+          Value ($)
+        </Label>
+        <Input
+          ref={valueRef}
+          id={`${id}-value`}
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder={isDelivery ? "Optional" : "Optional until Proposal Sent"}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          aria-invalid={error === MONEY_FORMAT || undefined}
+          aria-describedby={error === MONEY_FORMAT ? errorId : undefined}
+          className="tabular-nums pointer-coarse:h-10"
+        />
+      </div>
 
       {isDelivery ? null : (
         <div className="grid gap-1.5">

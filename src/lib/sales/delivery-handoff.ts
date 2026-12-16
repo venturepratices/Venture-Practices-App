@@ -48,6 +48,7 @@ const NOT_SET_UP = "The Client Delivery pipeline isn't set up.";
  * admin may; the card is owned by the deal's owner. It is named after the
  * practice (else the person, else the deal) and "Mailing 01" to "Mailing 06",
  * and keeps the deal's Product and "How would you like to start?" answers.
+ * Its value starts as the deal's value (editable on the card); never a monthly value.
  * History: a `created` row that names the deal it came from, and a
  * `field_changed` row for each value copied.
  */
@@ -64,6 +65,7 @@ export async function createDeliveryCard(
       ownerId: true,
       title: true,
       status: true,
+      valueCents: true,
       organizationId: true,
       personId: true,
       pipeline: { select: { kind: true } },
@@ -122,7 +124,7 @@ export async function createDeliveryCard(
       ownerId: source.ownerId,
       organizationId: source.organizationId,
       personId: source.personId,
-      valueCents: 0,
+      valueCents: source.valueCents,
       mrrCents: 0,
     };
     const card = await tx.salesDeal.create({ data: { ...row, stageEnteredAt: now }, select: { id: true } });

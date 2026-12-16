@@ -253,15 +253,17 @@ describe("POST /api/sales/deals", () => {
     expect(db.salesDeal.create).not.toHaveBeenCalled();
   });
 
-  it("forces a delivery card's value to $0 whatever was sent, and gives it no first activity", async () => {
-    const res = await post({ ...NEW_DEAL, pipelineId: "p3", valueCents: 5_000_000 });
+  it("keeps a delivery card's value, never a monthly value, and gives it no first activity (F2)", async () => {
+    const res = await post({ ...NEW_DEAL, pipelineId: "p3", valueCents: 264_702 });
 
     expect(res.status).toBe(201);
-    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "p3", valueCents: 0, mrrCents: 0 });
+    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "p3", valueCents: 264_702, mrrCents: 0 });
     expect(db.salesActivity.create).not.toHaveBeenCalled();
     const audits = state.audits.map((row) => row.action);
     expect(audits).not.toContain("activity_added");
-    expect(state.audits.find((row) => row.action === "created" && row.entityType === "SalesDeal")).toMatchObject({ after: { valueCents: 0, mrrCents: 0 } });
+    expect(state.audits.find((row) => row.action === "created" && row.entityType === "SalesDeal")).toMatchObject({
+      after: { valueCents: 264_702, mrrCents: 0 },
+    });
   });
 
   it("keeps the value and the first activity for a sales pipeline", async () => {

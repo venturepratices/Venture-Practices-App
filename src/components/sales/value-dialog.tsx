@@ -3,6 +3,7 @@
 import { useId, useRef, useState } from "react";
 
 import { checkDealValues, moneyInputValue } from "@/lib/sales/board-client";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -38,6 +39,7 @@ export function ValueDialog({
   requireBoth,
   initialValueCents,
   initialMrrCents,
+  showMonthly = true,
   onSave,
 }: {
   open: boolean;
@@ -49,6 +51,8 @@ export function ValueDialog({
   requireBoth: boolean;
   initialValueCents: number;
   initialMrrCents: number;
+  /** False on a delivery card: only the total is asked for, and the monthly value is sent back unchanged. */
+  showMonthly?: boolean;
   /** Saves the values; answers null when done, or the message to show under the fields. */
   onSave: (values: DealValues) => Promise<string | null>;
 }) {
@@ -65,6 +69,7 @@ export function ValueDialog({
           requireBoth={requireBoth}
           initialValueCents={initialValueCents}
           initialMrrCents={initialMrrCents}
+          showMonthly={showMonthly}
           onCancel={() => onOpenChange(false)}
           onSave={onSave}
         />
@@ -83,6 +88,7 @@ function ValueForm({
   requireBoth,
   initialValueCents,
   initialMrrCents,
+  showMonthly,
   onCancel,
   onSave,
 }: {
@@ -93,6 +99,7 @@ function ValueForm({
   requireBoth: boolean;
   initialValueCents: number;
   initialMrrCents: number;
+  showMonthly: boolean;
   onCancel: () => void;
   onSave: (values: DealValues) => Promise<string | null>;
 }) {
@@ -140,7 +147,7 @@ function ValueForm({
       </DialogHeader>
 
       <div className="grid gap-1.5">
-        <div className="grid gap-3 min-[400px]:grid-cols-2">
+        <div className={cn("grid gap-3", showMonthly && "min-[400px]:grid-cols-2")}>
           <div className="grid gap-1.5">
             <Label htmlFor={`${id}-total`} className="text-xs text-muted-foreground">
               Total value ($)
@@ -158,23 +165,25 @@ function ValueForm({
               className="tabular-nums pointer-coarse:h-10"
             />
           </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor={`${id}-monthly`} className="text-xs text-muted-foreground">
-              Monthly value ($)
-            </Label>
-            <Input
-              ref={monthlyRef}
-              id={`${id}-monthly`}
-              inputMode="decimal"
-              autoComplete="off"
-              placeholder="1200"
-              value={monthly}
-              onChange={(event) => setMonthly(event.target.value)}
-              aria-invalid={monthlyInvalid || undefined}
-              aria-describedby={monthlyInvalid ? errorId : undefined}
-              className="tabular-nums pointer-coarse:h-10"
-            />
-          </div>
+          {showMonthly ? (
+            <div className="grid gap-1.5">
+              <Label htmlFor={`${id}-monthly`} className="text-xs text-muted-foreground">
+                Monthly value ($)
+              </Label>
+              <Input
+                ref={monthlyRef}
+                id={`${id}-monthly`}
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="1200"
+                value={monthly}
+                onChange={(event) => setMonthly(event.target.value)}
+                aria-invalid={monthlyInvalid || undefined}
+                aria-describedby={monthlyInvalid ? errorId : undefined}
+                className="tabular-nums pointer-coarse:h-10"
+              />
+            </div>
+          ) : null}
         </div>
         {error ? (
           <p id={errorId} role="alert" className="text-[0.8rem] text-destructive">

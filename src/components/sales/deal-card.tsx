@@ -34,14 +34,20 @@ function inHomeText(inHomeWeek: string | null): string {
 /**
  * A delivery card (the delivery mockup's `.card`): the practice, the mailing's
  * own name under it when it differs, the In-Home Week, then its status (and the
- * gate while it applies), the next step and the owner. No money and no
- * days-in-stage: delivery stages never rot and the revenue was counted in Sales.
+ * gate while it applies), the next step and the owner. Its value sits top-right
+ * when it has one (the mockup's "$2,647", F2); no monthly value and no
+ * days-in-stage: delivery stages never rot.
  */
 function DeliveryCardFace({ card, gated, now, ownerName }: { card: BoardCard; gated: boolean; now: Date; ownerName: string }) {
   const practice = card.organizationName ?? card.title;
   return (
     <>
-      <span className="min-w-0 truncate text-[13px] font-semibold">{practice}</span>
+      <div className="flex items-baseline gap-2">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{practice}</span>
+        {card.valueCents > 0 ? (
+          <span className="shrink-0 text-[12.5px] font-semibold tabular-nums">{formatMoney(card.valueCents)}</span>
+        ) : null}
+      </div>
       {practice !== card.title ? <span className="min-w-0 truncate text-xs text-muted-foreground">{card.title}</span> : null}
       <span className={cn("flex min-w-0 items-center gap-1 text-xs", !card.inHomeWeek && "text-muted-foreground")}>
         <CalendarDays aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
@@ -155,6 +161,7 @@ export function DealCard({
     delivery
       ? [
           card.organizationName && card.organizationName !== card.title ? `${card.organizationName}, ${card.title}` : card.title,
+          card.valueCents > 0 ? formatMoney(card.valueCents) : null,
           inHomeText(card.inHomeWeek),
           status,
           delivery.gated ? "Gate: needs agreement and payment" : null,

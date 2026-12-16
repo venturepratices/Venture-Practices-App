@@ -242,11 +242,15 @@ describe("deal panel header: a delivery card (Task 7)", () => {
     expect(render(deliveryPanel())).toContain("Client Delivery › Agreement Signed");
   });
 
-  it("shows no value button and no money", () => {
+  it("shows the editable value, never a monthly value (F2)", () => {
     const html = render(deliveryPanel());
-    expect(html).not.toContain('title="Edit value"');
-    expect(html).not.toContain("$");
+    expect(html).toMatch(/<button[^>]*title="Edit value"[^>]*aria-label="\$2,647\.02, edit value"[^>]*><span class="[^"]*">\$2,647\.02<\/span><\/button>/);
     expect(html).not.toContain("/mo");
+    expect(html).not.toContain("$500");
+  });
+
+  it("keeps the value button read-only for someone who cannot edit the card", () => {
+    expect(render({ ...deliveryPanel(), canEdit: false })).toMatch(/<button[^>]*title="Edit value"[^>]*disabled=""/);
   });
 
   it("keeps Won and Lost, and the stage bar", () => {

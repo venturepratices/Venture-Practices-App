@@ -554,9 +554,26 @@ describe("Deals screen (server render)", () => {
       expect(opening).not.toMatch(/text-white/);
     });
 
-    it("shows no money anywhere: no value, no monthly value, no column totals", () => {
+    it("shows the card's value top-right on the card, never a monthly value (F2: the mockup's $2,647.02)", () => {
+      const agreement = column(render(delivery()), "Agreement Signed");
+      expect(agreement).toMatch(/<span class="[^"]*">Lumos Dental Studio<\/span><span class="[^"]*shrink-0[^"]*tabular-nums[^"]*">\$2,647\.02<\/span>/);
+      expect(agreement).toContain('aria-label="Lumos Dental Studio, Lumos Dental Studio Mailing 01, $2,647.02, In-home Feb 7, 2027,');
+      expect(agreement).not.toContain("/mo");
+    });
+
+    it("shows no value on a card worth $0", () => {
+      const agreement = column(render(delivery({ agreement: [{ ...LUMOS, valueCents: 0 }] })), "Agreement Signed");
+      expect(agreement).not.toContain("$");
+    });
+
+    it("keeps column headers and the toolbar summary count-only: money only on the cards", () => {
       const html = render(delivery());
-      expect(html).not.toContain("$");
+      const toolbar = html.slice(0, html.indexOf('aria-label="Agreement Signed,'));
+      expect(toolbar).not.toContain("$");
+      for (const name of ["Agreement Signed", "Payment Confirmed", "Creative and Approvals", "Production"]) {
+        const header = /<header[\s\S]*?<\/header>/.exec(column(html, name))![0];
+        expect(header, name).not.toContain("$");
+      }
       expect(html).not.toContain("/mo");
     });
 

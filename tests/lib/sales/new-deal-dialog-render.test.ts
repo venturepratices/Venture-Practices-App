@@ -137,8 +137,10 @@ describe("Add deal on a delivery board", () => {
     expect(render(BOTH, "p1")).toContain("Value ($)");
   });
 
-  it("hides the value on a delivery pipeline: those cards carry no money", () => {
-    expect(render(BOTH, "p3")).not.toContain("Value ($)");
+  it("asks for a value on a delivery pipeline too (F2), never a monthly value", () => {
+    const html = render(BOTH, "p3");
+    expect(html).toContain("Value ($)");
+    expect(html).not.toContain("Monthly");
   });
 
   it("asks for a first activity on a sales pipeline, and hides it on a delivery pipeline: those cards get none", () => {

@@ -103,7 +103,8 @@ describe("createDeliveryCard", () => {
       ownerId: "m-rob",
       organizationId: "o-lumos",
       personId: "pe-dana",
-      valueCents: 0,
+      // The Sales deal's value is the card's default (F2); never its monthly value.
+      valueCents: 1_440_000,
       mrrCents: 0,
       status: "OPEN",
       stageEnteredAt: NOW,

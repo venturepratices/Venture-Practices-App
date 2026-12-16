@@ -79,7 +79,7 @@ export function DealsBoard({
   columns: BoardColumn[];
   /** The shown pipeline's key: Client Delivery tags its Payment Confirmed column as a hard gate. */
   pipelineKey: string;
-  /** Delivery pipelines draw delivery cards (no money) and count-only column headers. */
+  /** Delivery pipelines draw delivery cards (value only, no monthly value) and count-only column headers. */
   pipelineKind: BoardPipeline["kind"];
   /** Client Delivery stages before Production, read among all the pipeline's stages (rules.ts stagesBeforeDeliveryGate). */
   gatedStageIds: ReadonlySet<string>;
