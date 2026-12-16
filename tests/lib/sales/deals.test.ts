@@ -253,6 +253,25 @@ describe("POST /api/sales/deals", () => {
     expect(db.salesDeal.create).not.toHaveBeenCalled();
   });
 
+  it("forces a delivery card's value to $0 whatever was sent, and gives it no first activity", async () => {
+    const res = await post({ ...NEW_DEAL, pipelineId: "p3", valueCents: 5_000_000 });
+
+    expect(res.status).toBe(201);
+    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "p3", valueCents: 0, mrrCents: 0 });
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+    const audits = state.audits.map((row) => row.action);
+    expect(audits).not.toContain("activity_added");
+    expect(state.audits.find((row) => row.action === "created" && row.entityType === "SalesDeal")).toMatchObject({ after: { valueCents: 0, mrrCents: 0 } });
+  });
+
+  it("keeps the value and the first activity for a sales pipeline", async () => {
+    const res = await post({ ...NEW_DEAL, valueCents: 5_000_000 });
+
+    expect(res.status).toBe(201);
+    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "p1", valueCents: 5_000_000 });
+    expect(db.salesActivity.create).toHaveBeenCalledTimes(1);
+  });
+
   it("caps the value at $10,000,000 and rejects unknown keys", async () => {
     const tooBig = await post({ ...NEW_DEAL, valueCents: 1_000_000_001 });
     expect(tooBig.status).toBe(400);

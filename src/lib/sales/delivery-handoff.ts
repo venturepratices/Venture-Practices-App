@@ -7,6 +7,7 @@ import { HANDOFF_STAGES, MAILING_NUMBER_MAX, TITLE_MAX } from "@/lib/sales/const
 import { findDealForEdit } from "@/lib/sales/deal-access";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { fail, type SalesFail } from "@/lib/sales/http";
+import { lockNamesInTransaction } from "@/lib/sales/lead-intake";
 
 // The handoff from a Sales deal to Client Delivery: one new card per mailing,
 // in the stage the person picks, for the same practice, person and owner. The
@@ -37,6 +38,8 @@ export type DeliveryCardInput = z.infer<typeof deliveryCardSchema>;
 export type DeliveryCardResult = { ok: true; deal: { id: string } } | SalesFail;
 
 const ALREADY_DELIVERY = "This deal is already a delivery card.";
+const LOST_SOURCE = "A lost deal can't be handed off to Client Delivery.";
+const NOT_A_SALES_DEAL = "Only a Sales deal can be handed off to Client Delivery.";
 const OWNER_LOST_ACCESS = "The deal owner no longer has Sales access. Change the owner first.";
 const NOT_SET_UP = "The Client Delivery pipeline isn't set up.";
 
@@ -60,6 +63,7 @@ export async function createDeliveryCard(
     const found = await findDealForEdit(tx, actor, sourceDealId, {
       ownerId: true,
       title: true,
+      status: true,
       organizationId: true,
       personId: true,
       pipeline: { select: { kind: true } },
@@ -69,6 +73,9 @@ export async function createDeliveryCard(
     if (!found.ok) return found;
     const source = found.deal;
     if (source.pipeline.kind === "DELIVERY") return fail(400, ALREADY_DELIVERY);
+    // A Consulting deal has no mailings. The deal need not be open: a later mailing may come from a deal that is already won.
+    if (source.pipeline.kind !== "SALES") return fail(400, NOT_A_SALES_DEAL);
+    if (source.status === "LOST") return fail(400, LOST_SOURCE);
 
     const owner = await tx.teamMember.findFirst({ where: { id: source.ownerId, ...SALES_MEMBER_WHERE }, select: { id: true } });
     if (!owner) return fail(400, OWNER_LOST_ACCESS);
@@ -100,6 +107,14 @@ export async function createDeliveryCard(
 
     const name = source.organization?.name ?? source.person?.name ?? source.title;
     const title = `${name.slice(0, TITLE_MAX - 20)} — Mailing ${String(input.mailingNumber).padStart(2, "0")}`;
+    // One card per practice and mailing. The lock makes two handoffs for the same one take turns, so the second sees the first's card.
+    await lockNamesInTransaction(tx, [`delivery-card:${source.organizationId ?? "-"}:${title}`]);
+    const existing = await tx.salesDeal.findFirst({
+      where: { pipelineId: pipeline.id, title, organizationId: source.organizationId, archivedAt: null },
+      select: { id: true },
+    });
+    if (existing) return fail(409, `${title} already exists on the Client Delivery board.`);
+
     const row = {
       title,
       pipelineId: pipeline.id,

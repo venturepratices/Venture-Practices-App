@@ -140,4 +140,9 @@ describe("Add deal on a delivery board", () => {
   it("hides the value on a delivery pipeline: those cards carry no money", () => {
     expect(render(BOTH, "p3")).not.toContain("Value ($)");
   });
+
+  it("asks for a first activity on a sales pipeline, and hides it on a delivery pipeline: those cards get none", () => {
+    expect(render(BOTH, "p1")).toContain("First activity");
+    expect(render(BOTH, "p3")).not.toContain("First activity");
+  });
 });

@@ -111,7 +111,8 @@ type CreateDealResult = { ok: true; deal: { id: string; pipelineKey: string } } 
 
 /**
  * Adds a deal (a card, in a delivery pipeline) in the pipeline's first stage, with its first activity (spec rule 1)
- * owned by the deal owner (Decision 15). A new organization or person is made
+ * owned by the deal owner (Decision 15). A delivery card is the exception: its
+ * value is forced to $0 and it gets no first activity. A new organization or person is made
  * for the same owner, with its duplicate keys, and gets its own `created` history
  * row before the deal's rows (Decision 32, `contact-write.ts`). Only an admin may
  * add a deal for someone else.
@@ -134,9 +135,11 @@ export async function createDeal(
     const pipeline = await tx.salesPipeline.findFirst({
       // A bot may only add deals to its own pipelines; any other is "pick a pipeline".
       where: { id: input.pipelineId, archivedAt: null, ...botPipelineFilter(actor) },
-      select: { id: true, key: true },
+      select: { id: true, key: true, kind: true },
     });
     if (!pipeline) return fail(400, PICK_PIPELINE);
+    // A delivery card carries no money (its revenue is counted in the Sales deal it came from) and no first activity.
+    const isDelivery = pipeline.kind === "DELIVERY";
 
     const stage = await tx.salesStage.findFirst({
       where: { pipelineId: pipeline.id, archivedAt: null },
@@ -160,7 +163,7 @@ export async function createDeal(
       ownerId: input.ownerId,
       organizationId: organization?.id ?? null,
       personId: person?.id ?? null,
-      valueCents: input.valueCents,
+      valueCents: isDelivery ? 0 : input.valueCents,
       mrrCents: 0,
     };
     const deal = await tx.salesDeal.create({
@@ -174,6 +177,8 @@ export async function createDeal(
       { action: "created", after: { ...fields, stageName: stage.name, source: HAND_MADE_SOURCE } },
       meta,
     );
+
+    if (isDelivery) return { ok: true, deal: { id: deal.id, pipelineKey: pipeline.key } };
 
     const preset = FIRST_ACTIVITY_PRESETS[input.firstActivity];
     const dueAt = activityDueAt(addDaysToDateString(dateInputValue(now), preset.offsetDays), null);

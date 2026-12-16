@@ -396,7 +396,10 @@ function StageColumn({
  */
 function HardGateTag() {
   return (
+    // A title alone is not read on touch screens or by most screen readers, so the rule is also the tag's label. The role lets a plain span carry one.
     <span
+      role="note"
+      aria-label="Hard gate: needs a signed agreement and a processed payment before Production"
       title={DELIVERY_GATE_MESSAGE}
       className="inline-flex shrink-0 items-center gap-1 rounded-full border border-secondary-accent bg-secondary-accent/15 px-[7px] py-0.5 text-[11px] leading-[1.4] font-semibold whitespace-nowrap text-red-800 dark:text-secondary-accent [&_svg]:size-3 [&_svg]:shrink-0"
     >

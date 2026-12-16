@@ -21,7 +21,7 @@ import type { DealsViewer } from "@/components/sales/deal-quick-actions";
 // It starts in the pipeline's first stage with its first activity (spec rule
 // 1), owned by you unless an admin picks someone else. On a delivery pipeline
 // it adds a card: no value (those cards carry no money; their revenue is
-// counted in the Sales deal they came from).
+// counted in the Sales deal they came from) and no first activity.
 
 type FirstActivity = keyof typeof FIRST_ACTIVITY_PRESETS;
 
@@ -62,9 +62,9 @@ export function NewDealDialog({
           members={members}
           viewer={viewer}
           onCancel={() => onOpenChange(false)}
-          onCreated={(pipelineKey) => {
+          onCreated={(pipelineKey, isDelivery) => {
             onOpenChange(false);
-            toast("Deal added with its first activity.");
+            toast(isDelivery ? "Card added." : "Deal added with its first activity.");
             onCreated(pipelineKey);
           }}
         />
@@ -88,7 +88,7 @@ function NewDealForm({
   members: SalesMemberOption[];
   viewer: DealsViewer;
   onCancel: () => void;
-  onCreated: (pipelineKey: string) => void;
+  onCreated: (pipelineKey: string, isDelivery: boolean) => void;
 }) {
   const id = useId();
   const [person, setPerson] = useState<ContactChoice | null>(null);
@@ -135,7 +135,7 @@ function NewDealForm({
       setSaving(false);
       return;
     }
-    onCreated(result.data.deal.pipelineKey);
+    onCreated(result.data.deal.pipelineKey, isDelivery);
   }
 
   return (
@@ -143,7 +143,7 @@ function NewDealForm({
       <DialogHeader>
         <DialogTitle>{isDelivery ? "Add delivery card" : "Add deal"}</DialogTitle>
         <DialogDescription className="sr-only">
-          Pick or type a person or an organization, then choose the first activity.
+          {isDelivery ? "Pick or type a person or an organization for the card." : "Pick or type a person or an organization, then choose the first activity."}
         </DialogDescription>
       </DialogHeader>
 
@@ -242,29 +242,31 @@ function NewDealForm({
         </div>
       )}
 
-      <div className="grid gap-1.5">
-        <Label id={`${id}-first`} className="text-xs text-muted-foreground">
-          First activity
-        </Label>
-        <Select
-          items={FIRST_ACTIVITY_ITEMS}
-          value={firstActivity}
-          onValueChange={(next) => {
-            if (typeof next === "string" && next in FIRST_ACTIVITY_PRESETS) setFirstActivity(next as FirstActivity);
-          }}
-        >
-          <SelectTrigger aria-labelledby={`${id}-first`} className="w-full pointer-coarse:h-10">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(Object.keys(FIRST_ACTIVITY_PRESETS) as FirstActivity[]).map((key) => (
-              <SelectItem key={key} value={key} className="pointer-coarse:min-h-10">
-                {FIRST_ACTIVITY_PRESETS[key].label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      {isDelivery ? null : (
+        <div className="grid gap-1.5">
+          <Label id={`${id}-first`} className="text-xs text-muted-foreground">
+            First activity
+          </Label>
+          <Select
+            items={FIRST_ACTIVITY_ITEMS}
+            value={firstActivity}
+            onValueChange={(next) => {
+              if (typeof next === "string" && next in FIRST_ACTIVITY_PRESETS) setFirstActivity(next as FirstActivity);
+            }}
+          >
+            <SelectTrigger aria-labelledby={`${id}-first`} className="w-full pointer-coarse:h-10">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(Object.keys(FIRST_ACTIVITY_PRESETS) as FirstActivity[]).map((key) => (
+                <SelectItem key={key} value={key} className="pointer-coarse:min-h-10">
+                  {FIRST_ACTIVITY_PRESETS[key].label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
 
       {error ? (
         <p id={errorId} role="alert" className="-mt-2 text-[0.8rem] text-destructive">

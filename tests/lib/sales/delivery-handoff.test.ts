@@ -32,6 +32,7 @@ const seedWorld = () => {
   }
 
   fake.seed("salesPipeline", { id: "p-dm", key: "direct-mail", name: "Direct Mail", kind: "SALES", position: 1, archivedAt: null });
+  fake.seed("salesPipeline", { id: "p-cons", key: "consulting", name: "Consulting", kind: "CONSULTING", position: 3, archivedAt: null });
   fake.seed("salesPipeline", { id: "p-cd", key: "client-delivery", name: "Client Delivery", kind: "DELIVERY", position: 4, archivedAt: null });
   const stage = (id: string, pipelineId: string, key: string, name: string, position: number) =>
     fake.seed("salesStage", { id, pipelineId, key, name, position, isWon: false, isLost: false, requiresValue: false, isNoShow: false, archivedAt: null });
@@ -56,7 +57,7 @@ const seedWorld = () => {
   });
   fake.seed("salesDeal", {
     id: "d-delivery",
-    title: "Lumos Dental Studio — Mailing 01",
+    title: "Lumos Dental Studio — Mailing 02",
     pipelineId: "p-cd",
     stageId: "cd-agreement",
     ownerId: "m-rob",
@@ -188,6 +189,66 @@ describe("createDeliveryCard", () => {
     expect(result).toMatchObject({ ok: false, status: 400 });
     expect(newCards()).toEqual([]);
     expect(rows("salesAuditLog")).toEqual([]);
+  });
+
+  it("refuses a lost deal (400) with a plain message, and writes nothing", async () => {
+    Object.assign(rows("salesDeal").find((row) => row.id === "d-src")!, { status: "LOST" });
+
+    const result = await run(owner);
+
+    expect(result).toEqual({ ok: false, status: 400, error: "A lost deal can't be handed off to Client Delivery." });
+    expect(newCards()).toEqual([]);
+    expect(rows("salesAuditLog")).toEqual([]);
+  });
+
+  it("allows a won deal: a later mailing may come from a deal that is already won", async () => {
+    Object.assign(rows("salesDeal").find((row) => row.id === "d-src")!, { status: "WON" });
+
+    const result = await run(owner);
+
+    expect(result.ok).toBe(true);
+    expect(newCards()).toHaveLength(1);
+  });
+
+  it("refuses a deal from the Consulting pipeline (400) with a plain message", async () => {
+    Object.assign(rows("salesDeal").find((row) => row.id === "d-src")!, { pipelineId: "p-cons" });
+
+    const result = await run(owner);
+
+    expect(result).toEqual({ ok: false, status: 400, error: "Only a Sales deal can be handed off to Client Delivery." });
+    expect(newCards()).toEqual([]);
+    expect(rows("salesAuditLog")).toEqual([]);
+  });
+
+  it("refuses a second card for the same practice and mailing (409) and writes nothing", async () => {
+    expect((await run(owner)).ok).toBe(true);
+    const cardsBefore = newCards().length;
+    const auditsBefore = rows("salesAuditLog").length;
+
+    const result = await run(owner);
+
+    expect(result).toEqual({ ok: false, status: 409, error: "Lumos Dental Studio — Mailing 01 already exists on the Client Delivery board." });
+    expect(newCards()).toHaveLength(cardsBefore);
+    expect(rows("salesAuditLog")).toHaveLength(auditsBefore);
+  });
+
+  it("does not count an archived card, and lets a different mailing number through", async () => {
+    expect((await run(owner)).ok).toBe(true);
+    Object.assign(newCards()[0], { archivedAt: new Date("2026-12-01T00:00:00Z") });
+
+    expect((await run(owner)).ok).toBe(true);
+    expect((await run(owner, "d-src", { stage: "agreement-signed", mailingNumber: 3 })).ok).toBe(true);
+    expect(newCards().map((row) => row.title)).toEqual([
+      "Lumos Dental Studio — Mailing 01",
+      "Lumos Dental Studio — Mailing 01",
+      "Lumos Dental Studio — Mailing 03",
+    ]);
+  });
+
+  it("takes a lock on the practice and mailing, so two handoffs at once take turns", async () => {
+    await run(owner);
+
+    expect(fake.locks).toEqual(["delivery-card:o-lumos:Lumos Dental Studio — Mailing 01"]);
   });
 
   it("refuses when the deal owner no longer has Sales access (400)", async () => {

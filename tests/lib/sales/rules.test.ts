@@ -57,9 +57,19 @@ describe("checkDeliveryGate", () => {
     expect(gate("production", {}, "direct-mail")).toBeNull();
   });
 
-  it("does not block when the pipeline has no production stage or the target is unknown", () => {
-    expect(checkDeliveryGate({ pipelineKey: "client-delivery", targetStageKey: "reporting", stageKeysInOrder: ["a", "reporting"], fieldValues: {} })).toBeNull();
+  it("does not block a target the stage list does not know, while Production is there to judge by", () => {
     expect(gate("somewhere-else", {})).toBeNull();
+  });
+
+  it("fails closed when the pipeline has no live production stage: every move waits for both flags", () => {
+    const noProduction = (targetStageKey: string, fieldValues: Record<string, string | null>) =>
+      checkDeliveryGate({ pipelineKey: "client-delivery", targetStageKey, stageKeysInOrder: ["agreement-signed", "reporting"], fieldValues });
+
+    for (const target of ["agreement-signed", "reporting"]) {
+      expect(noProduction(target, {})).toEqual({ code: "DELIVERY_GATE", message: MESSAGE });
+      expect(noProduction(target, { "signed-agreement": "Yes", "payment-processed": "No" })?.code).toBe("DELIVERY_GATE");
+      expect(noProduction(target, BOTH)).toBeNull();
+    }
   });
 });
 

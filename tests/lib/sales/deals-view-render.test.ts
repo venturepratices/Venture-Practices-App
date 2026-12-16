@@ -419,6 +419,12 @@ describe("Deals screen (server render)", () => {
       expect(payment).toMatch(/class="[^"]*border-secondary-accent[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Hard gate</);
     });
 
+    it("gives touch and screen-reader users the rule too: an aria-label that states it in words, besides the title", () => {
+      const payment = column(render(delivery()), "Payment Confirmed");
+      expect(payment).toContain('aria-label="Hard gate: needs a signed agreement and a processed payment before Production"');
+      expect(payment).toContain('title="Production needs a signed agreement and a processed payment. Set both to Yes first."');
+    });
+
     it("never puts white text on the coral fill (it is 3:1 on white)", () => {
       const tag = [...render(delivery()).matchAll(/class="([^"]*)"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Hard gate</g)][0][1];
       expect(tag).not.toMatch(/text-white|text-secondary-accent-foreground/);

@@ -26,7 +26,8 @@ export const DELIVERY_GATE_MESSAGE = "Production needs a signed agreement and a 
  * once the agreement is signed and the payment is processed. Judged on the
  * stage the card is going to, never the one it leaves, so a card dragged
  * straight from Agreement Signed to Reporting is stopped too. Moving to an
- * earlier stage is never blocked. `fieldValues` holds the deal's stored values
+ * earlier stage is never blocked. A pipeline with no live Production stage
+ * blocks every move until both flags say "Yes" (it fails closed). `fieldValues` holds the deal's stored values
  * by field key; a missing or blank one is not "Yes".
  */
 export function checkDeliveryGate(args: {
@@ -38,7 +39,8 @@ export function checkDeliveryGate(args: {
   if (args.pipelineKey !== DELIVERY_GATE_PIPELINE_KEY) return null;
   const gateAt = args.stageKeysInOrder.indexOf(DELIVERY_GATE_FIRST_STAGE_KEY);
   const targetAt = args.stageKeysInOrder.indexOf(args.targetStageKey);
-  if (gateAt === -1 || targetAt === -1 || targetAt < gateAt) return null;
+  // Fails closed: with no live Production stage to judge by, every move waits for both flags.
+  if (gateAt !== -1 && (targetAt === -1 || targetAt < gateAt)) return null;
   if (deliveryGateCleared(args.fieldValues)) return null;
   return { code: "DELIVERY_GATE", message: DELIVERY_GATE_MESSAGE };
 }
@@ -123,7 +125,7 @@ export function lostFollowUpDueAt(lostAt: Date): Date {
   return endOfDay(addMonthsToDateString(dateInputValue(lostAt), LOST_FOLLOW_UP_MONTHS));
 }
 
-export type InHomeWeekTrigger ="none" | "flag" | "plan";
+export type InHomeWeekTrigger = "none" | "flag" | "plan";
 
 /**
  * What the next-plan rule wants for a Client Delivery card. In-Home Week is the

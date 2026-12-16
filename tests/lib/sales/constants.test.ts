@@ -4,6 +4,7 @@ import {
   ACTIVITY_TYPE_LABELS,
   BOARD_PIPELINE_KINDS,
   FORECAST_PIPELINE_KINDS,
+  LEAD_TARGET_PIPELINE_KINDS,
   DEAL_SOURCES,
   DUE_CHOICES,
   FIRST_ACTIVITY_PRESETS,
@@ -61,6 +62,11 @@ describe("Sales constants", () => {
 
   it("counts only Sales and Consulting toward forecasts and won totals", () => {
     expect([...FORECAST_PIPELINE_KINDS]).toEqual(["SALES", "CONSULTING"]);
+  });
+
+  it("keeps the forecast kinds and the lead-target kinds the same two, so they cannot drift apart silently", () => {
+    expect([...FORECAST_PIPELINE_KINDS]).toEqual(["SALES", "CONSULTING"]);
+    expect([...LEAD_TARGET_PIPELINE_KINDS]).toEqual(["SALES", "CONSULTING"]);
   });
 
   it("keeps the mockup lists of lost reasons and deal sources", () => {
