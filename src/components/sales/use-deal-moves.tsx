@@ -84,6 +84,7 @@ export function useDealMoves(onChanged: () => void): {
         setValueRequest({ mode: "move", deal, target, hooks });
         setValueOpen(true);
       } else {
+        // Any other refusal, such as DELIVERY_GATE (Payment Confirmed): the card was put back above; say why.
         toast.error(result.error);
       }
       return;

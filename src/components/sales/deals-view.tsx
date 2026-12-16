@@ -241,6 +241,7 @@ export function DealsView({
             </p>
             <DealsBoard
               columns={data.columns}
+              pipelineKey={data.pipeline.key}
               now={now}
               viewer={viewer}
               ownerNames={ownerNames}

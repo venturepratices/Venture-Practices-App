@@ -110,6 +110,12 @@ describe("api-client", () => {
     });
   });
 
+  it("passes the delivery gate's message and code through, for the screen to toast", async () => {
+    const error = "Production needs a signed agreement and a processed payment. Set both to Yes first.";
+    fetchMock.mockResolvedValue(json(422, { error, code: "DELIVERY_GATE" }));
+    expect(await moveDealRequest("d1", { stageId: "c5" })).toEqual({ ok: false, status: 422, error, code: "DELIVERY_GATE" });
+  });
+
   it("turns a network failure into a calm message", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     expect(await setDealStatusRequest("d1", { status: "WON" })).toEqual({

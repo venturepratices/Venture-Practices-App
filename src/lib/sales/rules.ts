@@ -5,7 +5,42 @@ import { addDaysToDateString, dateInputValue, endOfDay } from "@/lib/utils";
 // server code that moves deals around can call them and tests can run them directly.
 // Owner-required is not here: the non-null `ownerId` column and zod enforce it.
 
-export type RuleViolation = { code: "PROPOSAL_NEEDS_VALUE"; message: string };
+export type RuleViolation = { code: "PROPOSAL_NEEDS_VALUE" | "DELIVERY_GATE"; message: string };
+
+/**
+ * The Payment Confirmed hard gate on the Client Delivery pipeline: a card may
+ * not reach Production (or any stage after it) until both of these deal fields
+ * say "Yes". The keys are the seeded custom field keys; the stage keys are the
+ * seeded stage keys (the kebab of the stage name).
+ */
+export const DELIVERY_GATE_PIPELINE_KEY = "client-delivery";
+export const DELIVERY_GATE_FIRST_STAGE_KEY = "production";
+export const DELIVERY_GATE_FIELD_KEYS = ["signed-agreement", "payment-processed"] as const;
+/** The stage whose column header carries the "Hard gate" tag: where the two flags get set. */
+export const DELIVERY_GATE_TAG_STAGE_KEY = "payment-confirmed";
+export const DELIVERY_GATE_MESSAGE = "Production needs a signed agreement and a processed payment. Set both to Yes first.";
+
+/**
+ * Client Delivery cards can enter Production, and every stage after it, only
+ * once the agreement is signed and the payment is processed. Judged on the
+ * stage the card is going to, never the one it leaves, so a card dragged
+ * straight from Agreement Signed to Reporting is stopped too. Moving to an
+ * earlier stage is never blocked. `fieldValues` holds the deal's stored values
+ * by field key; a missing or blank one is not "Yes".
+ */
+export function checkDeliveryGate(args: {
+  pipelineKey: string;
+  targetStageKey: string;
+  stageKeysInOrder: string[];
+  fieldValues: Record<string, string | null>;
+}): RuleViolation | null {
+  if (args.pipelineKey !== DELIVERY_GATE_PIPELINE_KEY) return null;
+  const gateAt = args.stageKeysInOrder.indexOf(DELIVERY_GATE_FIRST_STAGE_KEY);
+  const targetAt = args.stageKeysInOrder.indexOf(args.targetStageKey);
+  if (gateAt === -1 || targetAt === -1 || targetAt < gateAt) return null;
+  if (DELIVERY_GATE_FIELD_KEYS.every((key) => args.fieldValues[key] === "Yes")) return null;
+  return { code: "DELIVERY_GATE", message: DELIVERY_GATE_MESSAGE };
+}
 
 export type NewActivity = {
   type: SalesActivityType;

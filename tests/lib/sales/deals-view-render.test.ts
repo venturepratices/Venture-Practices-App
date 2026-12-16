@@ -388,6 +388,52 @@ describe("Deals screen (server render)", () => {
     expect(proposal).not.toContain("Add deal");
   });
 
+  describe("the Payment Confirmed hard gate tag", () => {
+    const AGREEMENT = stage("c1", "Agreement Signed", { key: "agreement-signed", probability: 0, rottingDays: null });
+    const PAYMENT = stage("c2", "Payment Confirmed", { key: "payment-confirmed", probability: 0, rottingDays: null });
+    const delivery = () => {
+      const pipeline = { id: "p9", key: "client-delivery", name: "Client Delivery", kind: "DELIVERY" as const };
+      return pageData({
+        query: { pipeline: "client-delivery", view: "board", scope: "everyone", status: "open", next: "any", stage: null, q: "", cursor: null },
+        pipeline,
+        pipelines: [pipeline],
+        stages: [AGREEMENT, PAYMENT],
+        columns: [
+          { stage: AGREEMENT, count: 0, totalCents: 0, cards: [] },
+          { stage: PAYMENT, count: 0, totalCents: 0, cards: [] },
+        ],
+      });
+    };
+
+    it("tags the Payment Confirmed column on the Client Delivery board, and only that one", () => {
+      const html = render(delivery());
+      expect(column(html, "Payment Confirmed")).toContain("Hard gate");
+      expect(column(html, "Agreement Signed")).not.toContain("Hard gate");
+    });
+
+    it("says in words what the gate is for, and uses the coral token", () => {
+      const payment = column(render(delivery()), "Payment Confirmed");
+      expect(payment).toContain("Production needs a signed agreement and a processed payment");
+      expect(payment).toMatch(/class="[^"]*border-secondary-accent[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Hard gate</);
+    });
+
+    it("never puts white text on the coral fill (it is 3:1 on white)", () => {
+      const tag = [...render(delivery()).matchAll(/class="([^"]*)"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Hard gate</g)][0][1];
+      expect(tag).not.toMatch(/text-white|text-secondary-accent-foreground/);
+    });
+
+    it("does not tag a stage of the same name on a Sales pipeline", () => {
+      const html = render(pageData({ stages: [PAYMENT], columns: [{ stage: PAYMENT, count: 0, totalCents: 0, cards: [] }] }));
+      expect(html).not.toContain("Hard gate");
+    });
+
+    it("does not tag Consulting Delivery", () => {
+      const data = delivery();
+      const pipeline = { id: "p8", key: "consulting-delivery", name: "Consulting Delivery", kind: "DELIVERY" as const };
+      expect(render({ ...data, pipeline, pipelines: [pipeline] })).not.toContain("Hard gate");
+    });
+  });
+
   it("renders the list view with its columns, stacked-card labels and Show more", () => {
     const html = render(
       pageData({

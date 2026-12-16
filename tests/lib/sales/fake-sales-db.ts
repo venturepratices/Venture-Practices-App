@@ -29,6 +29,7 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     convertedFromLead: { table: "salesLead", kind: "reverse-one", field: "convertedDealId" },
   },
   salesActivity: { deal: { table: "salesDeal", kind: "one", field: "dealId" } },
+  salesCustomFieldValue: { field: { table: "salesCustomField", kind: "one", field: "fieldId" } },
 };
 
 const TABLES = [

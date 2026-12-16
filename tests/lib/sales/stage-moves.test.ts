@@ -25,9 +25,12 @@ const rep: SalesActor = { userId: "r", isAdmin: false, seesAllDeals: false, via:
 const seesAll: SalesActor = { userId: "b", isAdmin: false, seesAllDeals: true, via: "user" };
 const admin: SalesActor = { userId: "z", isAdmin: true, seesAllDeals: true, via: "user" };
 
+const PIPELINE_KEYS: Record<string, string> = { p1: "direct-mail", p2: "marketing-agency", cd: "client-delivery" };
+
 const stage = (id: string, pipelineId: string, name: string, position: number, extra: Row = {}): Row => ({
   id,
   pipelineId,
+  key: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
   name,
   position,
   isWon: false,
@@ -49,6 +52,14 @@ const STAGES: Row[] = [
   stage("s7", "p1", "Contract Signed", 7, { isWon: true }),
   stage("s8", "p1", "Old Stage", 8, { archivedAt: new Date("2026-01-01T00:00:00Z") }),
   stage("x1", "p2", "Discovery Call", 1),
+  // Client Delivery (cd), the pipeline with the Payment Confirmed gate.
+  stage("c1", "cd", "Agreement Signed", 1),
+  stage("c2", "cd", "Payment Confirmed", 2),
+  stage("c3", "cd", "Onboarding", 3),
+  stage("c4", "cd", "Creative and Approvals", 4),
+  stage("c5", "cd", "Production", 5),
+  stage("c6", "cd", "First Mailing Live", 6),
+  stage("c7", "cd", "Reporting", 7, { isWon: true }),
 ];
 
 const stageName = (id: unknown) => STAGES.find((s) => s.id === id)?.name;
@@ -78,6 +89,8 @@ const state = {
   /** History rows written before the request under test, oldest first. */
   history: [] as Row[],
   audits: [] as Row[],
+  /** The deal's stored custom field values, as `{ field: { key }, value }` rows. */
+  fieldValues: [] as Row[],
 };
 
 /** Only the selected keys of a row, like Prisma's `select` (nested selects return the related row as is). */
@@ -86,7 +99,13 @@ const selected = (row: Row, select?: Row) =>
 
 /** The stored deal as Prisma returns it, with its stage relation filled in. */
 const storedDeal = (): Row | null =>
-  state.deal ? { ...state.deal, stage: { name: stageName(state.deal.stageId) } } : null;
+  state.deal
+    ? {
+        ...state.deal,
+        stage: { name: stageName(state.deal.stageId) },
+        pipeline: { key: PIPELINE_KEYS[state.deal.pipelineId as string] },
+      }
+    : null;
 
 /** A small `where` matcher for activities: plain equality, or `{ in: [...] }`. */
 const matches = (row: Row, where: Row) =>
@@ -122,6 +141,19 @@ const db = {
             (args.where.archivedAt === undefined || s.archivedAt === args.where.archivedAt),
         ) ?? null,
     ),
+    // The pipeline's live stages, in order (what the gate reads to know where Production sits).
+    findMany: vi.fn(async (args: Args) =>
+      STAGES.filter((s) => s.pipelineId === args.where.pipelineId && s.archivedAt === args.where.archivedAt)
+        .sort((a, b) => (a.position as number) - (b.position as number))
+        .map((s) => selected(s, args.select)),
+    ),
+  },
+  salesCustomFieldValue: {
+    // The deal's values for the keys asked for, like `field: { key: { in } }`.
+    findMany: vi.fn(async (args: Args) => {
+      const keys = ((args.where.field as { key: { in: string[] } }).key.in);
+      return state.fieldValues.filter((row) => args.where.dealId === "d1" && keys.includes((row.field as { key: string }).key));
+    }),
   },
   salesActivity: {
     findMany: vi.fn(async (args: Args) => state.activities.filter((a) => matches(a, args.where))),
@@ -212,6 +244,7 @@ beforeEach(() => {
   state.activities = [];
   state.history = [];
   state.audits = [];
+  state.fieldValues = [];
   requireSalesUserMock.mockReset().mockResolvedValue(rep);
 });
 
@@ -874,5 +907,92 @@ describe("POST /api/sales/deals/[dealId]/move: a bot key", () => {
 
   it("leaves people's moves as they were", async () => {
     expect((await move({ stageId: "s4", valueCents: 500 })).status).not.toBe(400);
+  });
+});
+
+describe("POST /api/sales/deals/[dealId]/move: the Payment Confirmed gate", () => {
+  const GATE = {
+    code: "DELIVERY_GATE",
+    error: "Production needs a signed agreement and a processed payment. Set both to Yes first.",
+  };
+  const flag = (key: string, value: string): Row => ({ field: { key }, value });
+  const BOTH = [flag("signed-agreement", "Yes"), flag("payment-processed", "Yes")];
+
+  beforeEach(() => {
+    state.deal = baseDeal({ pipelineId: "cd", stageId: "c1" });
+  });
+
+  it("refuses Agreement Signed straight to Production without the flags, and writes nothing", async () => {
+    const res = await move({ stageId: "c5" });
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual(GATE);
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([["c6", "First Mailing Live"], ["c7", "Reporting"]])("refuses a jump straight to %s (%s) without the flags", async (stageId) => {
+    const res = await move({ stageId });
+
+    expect(res.status).toBe(422);
+    expect((await res.json()).code).toBe("DELIVERY_GATE");
+    expect(writes()).toEqual([]);
+  });
+
+  it("refuses Production when only one flag is Yes", async () => {
+    state.fieldValues = [flag("signed-agreement", "Yes"), flag("payment-processed", "No")];
+    const res = await move({ stageId: "c5" });
+
+    expect(res.status).toBe(422);
+    expect((await res.json()).code).toBe("DELIVERY_GATE");
+    expect(writes()).toEqual([]);
+  });
+
+  it("moves to Production when both flags are Yes", async () => {
+    state.fieldValues = BOTH;
+    const res = await move({ stageId: "c5" });
+
+    expect(res.status).toBe(200);
+    expect(state.deal?.stageId).toBe("c5");
+    expect(actions()).toEqual(["stage_changed"]);
+  });
+
+  it("reads the two values and the stage keys once each, inside the one transaction", async () => {
+    state.fieldValues = BOTH;
+    await move({ stageId: "c5" });
+
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(db.salesCustomFieldValue.findMany).toHaveBeenCalledTimes(1);
+    expect(db.salesStage.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["c2"], ["c3"], ["c4"]])("never blocks a move to the earlier stage %s", async (stageId) => {
+    const res = await move({ stageId });
+
+    expect(res.status).toBe(200);
+    expect(state.deal?.stageId).toBe(stageId);
+  });
+
+  it("never blocks moving a card back from Production to an earlier stage", async () => {
+    state.deal = baseDeal({ pipelineId: "cd", stageId: "c5" });
+    const res = await move({ stageId: "c2" });
+
+    expect(res.status).toBe(200);
+    expect(state.deal?.stageId).toBe("c2");
+  });
+
+  it("does not look at the flags on other pipelines", async () => {
+    state.deal = baseDeal();
+    const res = await move({ stageId: "s5", valueCents: 1_440_000, mrrCents: 120_000 });
+
+    expect(res.status).toBe(200);
+    expect(db.salesCustomFieldValue.findMany).not.toHaveBeenCalled();
+  });
+
+  it("still gates a bot's move", async () => {
+    asActor({ userId: "r", isAdmin: false, seesAllDeals: false, via: "bot", botTokenId: "b1", scopes: ["move"], allPipelines: true });
+    const res = await move({ stageId: "c5" });
+
+    expect(res.status).toBe(422);
+    expect(writes()).toEqual([]);
   });
 });

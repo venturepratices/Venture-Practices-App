@@ -8,7 +8,14 @@ import { LOST_COMMENT_MAX, LOST_REASONS, MAX_DEAL_CENTS } from "@/lib/sales/cons
 import { findDealForEdit } from "@/lib/sales/deal-access";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { fail, type SalesFail } from "@/lib/sales/http";
-import { activitiesOnStageEntry, checkStageMove } from "@/lib/sales/rules";
+import {
+  activitiesOnStageEntry,
+  checkDeliveryGate,
+  checkStageMove,
+  DELIVERY_GATE_FIELD_KEYS,
+  DELIVERY_GATE_PIPELINE_KEY,
+  type RuleViolation,
+} from "@/lib/sales/rules";
 
 // Moving a deal between stages, and marking it won, lost or open again. Each
 // change runs in one transaction with its history rows, and every check that
@@ -154,10 +161,12 @@ const MOVE_DEAL_SELECT = {
   valueCents: true,
   mrrCents: true,
   stage: { select: { name: true } },
+  pipeline: { select: { key: true } },
 } satisfies Prisma.SalesDealSelect;
 
 const TARGET_STAGE_SELECT = {
   id: true,
+  key: true,
   name: true,
   isWon: true,
   isLost: true,
@@ -184,6 +193,40 @@ export async function moveDealStage(
   now: Date,
 ): Promise<MoveResult | SalesFail> {
   return prisma.$transaction((tx) => retryIfRaced(() => attemptMove(tx, actor, dealId, input, meta, now)));
+}
+
+/**
+ * The Payment Confirmed gate for a deal about to enter `target` of the pipeline
+ * `pipeline` (the one it is in now, or the one it is moving to). Reads, inside
+ * the caller's transaction, the deal's two flag values in one query and the
+ * pipeline's live stage keys in order; any other pipeline answers null without
+ * reading anything. Shared by the stage move and the move to another pipeline,
+ * so both refuse in the same words.
+ */
+export async function deliveryGateViolation(
+  tx: Prisma.TransactionClient,
+  dealId: string,
+  pipeline: { id: string; key: string },
+  target: { key: string },
+): Promise<RuleViolation | null> {
+  if (pipeline.key !== DELIVERY_GATE_PIPELINE_KEY) return null;
+  const [stages, values] = await Promise.all([
+    tx.salesStage.findMany({
+      where: { pipelineId: pipeline.id, archivedAt: null },
+      orderBy: { position: "asc" },
+      select: { key: true },
+    }),
+    tx.salesCustomFieldValue.findMany({
+      where: { dealId, field: { key: { in: [...DELIVERY_GATE_FIELD_KEYS] } } },
+      select: { value: true, field: { select: { key: true } } },
+    }),
+  ]);
+  return checkDeliveryGate({
+    pipelineKey: pipeline.key,
+    targetStageKey: target.key,
+    stageKeysInOrder: stages.map((stage) => stage.key),
+    fieldValues: Object.fromEntries(values.map((row) => [row.field.key, row.value])),
+  });
 }
 
 /** One try at a move: every check on a fresh read, then the guarded write, its history and the rule's follow-ups. */
@@ -235,6 +278,9 @@ async function attemptMove(
   const value = { valueCents: input.valueCents ?? deal.valueCents, mrrCents: input.mrrCents ?? deal.mrrCents };
   const violation = checkStageMove(value, target);
   if (violation) return fail(422, violation.message, violation.code);
+  // The Client Delivery gate, on the stage the card is going to, before anything is written.
+  const gate = await deliveryGateViolation(tx, deal.id, { id: deal.pipelineId, key: deal.pipeline.key }, target);
+  if (gate) return fail(422, gate.message, gate.code);
 
   // Only a time the server read back from the move being undone; null means an ordinary move.
   const restoredEnteredAt = input.undo ? await undoneStageEnteredAt(tx, deal, target.id, now) : null;

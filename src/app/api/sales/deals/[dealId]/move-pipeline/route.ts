@@ -9,7 +9,7 @@ import { BOARD_PIPELINE_KINDS } from "@/lib/sales/constants";
 import { findDealForEdit, visibleDealWhere } from "@/lib/sales/deal-access";
 import { fail, failResponse, readJson, respondOk } from "@/lib/sales/http";
 import { checkStageMove } from "@/lib/sales/rules";
-import { isMoveTargetStage, movePipelineSchema, pipelineChangedAudit } from "@/lib/sales/stage-moves";
+import { deliveryGateViolation, isMoveTargetStage, movePipelineSchema, pipelineChangedAudit } from "@/lib/sales/stage-moves";
 
 type Context = { params: Promise<{ dealId: string }> };
 
@@ -80,12 +80,15 @@ export async function POST(request: Request, { params }: Context) {
 
       const target = await tx.salesStage.findFirst({
         where: { id: stageId, pipelineId, archivedAt: null, pipeline: { archivedAt: null, kind: { in: [...BOARD_PIPELINE_KINDS] } } },
-        select: { id: true, name: true, isWon: true, isLost: true, requiresValue: true, pipeline: { select: { id: true, name: true } } },
+        select: { id: true, key: true, name: true, isWon: true, isLost: true, requiresValue: true, pipeline: { select: { id: true, key: true, name: true } } },
       });
       if (!target) return fail(400, "That stage is not part of that pipeline.");
       if (!isMoveTargetStage(target)) return fail(400, "Pick an open stage. Use Won or Lost to close a deal.");
       const violation = checkStageMove(deal, target);
       if (violation) return fail(422, violation.message, violation.code);
+      // Moving into Client Delivery at or after Production meets the same gate as a drag inside it.
+      const gate = await deliveryGateViolation(tx, deal.id, target.pipeline, target);
+      if (gate) return fail(422, gate.message, gate.code);
 
       const { count } = await tx.salesDeal.updateMany({
         where: { id: deal.id, archivedAt: null, ownerId: deal.ownerId, status: "OPEN", pipelineId: deal.pipelineId, stageId: deal.stageId },

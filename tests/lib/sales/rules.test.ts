@@ -2,11 +2,65 @@ import { describe, expect, it } from "vitest";
 import { dateInputValue, endOfDay } from "@/lib/utils";
 import {
   activitiesOnStageEntry,
+  checkDeliveryGate,
   checkStageMove,
   isStalled,
   territoryHoldCheckDate,
   territoryHoldCheckDueAt,
 } from "@/lib/sales/rules";
+
+describe("checkDeliveryGate", () => {
+  const stageKeysInOrder = [
+    "agreement-signed",
+    "payment-confirmed",
+    "onboarding",
+    "creative-and-approvals",
+    "production",
+    "first-mailing-live",
+    "reporting",
+  ];
+  const BOTH = { "signed-agreement": "Yes", "payment-processed": "Yes" };
+  const gate = (targetStageKey: string, fieldValues: Record<string, string | null>, pipelineKey = "client-delivery") =>
+    checkDeliveryGate({ pipelineKey, targetStageKey, stageKeysInOrder, fieldValues });
+  const MESSAGE = "Production needs a signed agreement and a processed payment. Set both to Yes first.";
+
+  it.each(["production", "first-mailing-live", "reporting"])("blocks %s without both flags", (target) => {
+    expect(gate(target, {})).toEqual({ code: "DELIVERY_GATE", message: MESSAGE });
+    expect(gate(target, { "signed-agreement": null, "payment-processed": null })?.code).toBe("DELIVERY_GATE");
+  });
+
+  it.each([
+    [{ "signed-agreement": "Yes" }],
+    [{ "payment-processed": "Yes" }],
+    [{ "signed-agreement": "Yes", "payment-processed": "No" }],
+    [{ "signed-agreement": "No", "payment-processed": "Yes" }],
+    [{ "signed-agreement": "yes", "payment-processed": "Yes" }],
+  ])("blocks Production when only one flag is Yes (%j)", (values) => {
+    expect(gate("production", values)?.code).toBe("DELIVERY_GATE");
+  });
+
+  it.each(["production", "first-mailing-live", "reporting"])("allows %s with both flags Yes", (target) => {
+    expect(gate(target, BOTH)).toBeNull();
+  });
+
+  it.each(["agreement-signed", "payment-confirmed", "onboarding", "creative-and-approvals"])(
+    "never blocks %s, whatever the flags",
+    (target) => {
+      expect(gate(target, {})).toBeNull();
+      expect(gate(target, { "signed-agreement": "No", "payment-processed": "No" })).toBeNull();
+    },
+  );
+
+  it("never blocks another pipeline, even into a stage named production", () => {
+    expect(gate("production", {}, "consulting-delivery")).toBeNull();
+    expect(gate("production", {}, "direct-mail")).toBeNull();
+  });
+
+  it("does not block when the pipeline has no production stage or the target is unknown", () => {
+    expect(checkDeliveryGate({ pipelineKey: "client-delivery", targetStageKey: "reporting", stageKeysInOrder: ["a", "reporting"], fieldValues: {} })).toBeNull();
+    expect(gate("somewhere-else", {})).toBeNull();
+  });
+});
 
 describe("checkStageMove", () => {
   const needsValue = { requiresValue: true };

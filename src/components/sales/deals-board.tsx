@@ -20,7 +20,7 @@ import {
   type KeyboardCoordinateGetter,
   type UniqueIdentifier,
 } from "@dnd-kit/core";
-import { Check, Plus, X } from "lucide-react";
+import { Check, Lock, Plus, X } from "lucide-react";
 
 import type { BoardCard, BoardColumn, BoardStage } from "@/lib/sales/board";
 import {
@@ -33,6 +33,7 @@ import {
   nextColumnIndex,
 } from "@/lib/sales/board-client";
 import { daysInStage, isRotting } from "@/lib/sales/format";
+import { DELIVERY_GATE_MESSAGE, DELIVERY_GATE_PIPELINE_KEY, DELIVERY_GATE_TAG_STAGE_KEY } from "@/lib/sales/rules";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { CARD_CLASS, DealCard, DealCardFace } from "@/components/sales/deal-card";
@@ -59,6 +60,7 @@ const isZone = (id: UniqueIdentifier): id is ZoneId => id in STATUS_ZONES;
 
 export function DealsBoard({
   columns: serverColumns,
+  pipelineKey,
   now,
   viewer,
   ownerNames,
@@ -72,6 +74,8 @@ export function DealsBoard({
   onNewDeal,
 }: {
   columns: BoardColumn[];
+  /** The shown pipeline's key: Client Delivery tags its Payment Confirmed column as a hard gate. */
+  pipelineKey: string;
   now: Date;
   viewer: DealsViewer;
   ownerNames: Map<string, string>;
@@ -260,6 +264,7 @@ export function DealsBoard({
           <StageColumn
             key={column.stage.id}
             column={column}
+            hardGate={pipelineKey === DELIVERY_GATE_PIPELINE_KEY && column.stage.key === DELIVERY_GATE_TAG_STAGE_KEY}
             highlight={activeCard !== null && activeCard.stageId !== column.stage.id}
             onOpenList={onOpenList}
             empty={emptyColumn(index, column.stage.name)}
@@ -302,12 +307,15 @@ export function DealsBoard({
 
 function StageColumn({
   column,
+  hardGate,
   highlight,
   onOpenList,
   empty,
   children,
 }: {
   column: BoardColumn;
+  /** Payment Confirmed on Client Delivery: cards cannot go past it until the agreement and payment are set. */
+  hardGate: boolean;
   /** A card from another column is being dragged: show this one can take it. */
   highlight: boolean;
   onOpenList: () => void;
@@ -329,7 +337,10 @@ function StageColumn({
       )}
     >
       <header className="relative border-b-2 px-[11px] pt-[9px] pb-2" title={`Win chance ${stage.probability}%`}>
-        <h2 className="truncate text-[13px] font-semibold">{stage.name}</h2>
+        <div className="flex items-center justify-between gap-1.5">
+          <h2 className="min-w-0 truncate text-[13px] font-semibold">{stage.name}</h2>
+          {hardGate ? <HardGateTag /> : null}
+        </div>
         <p className={cn("text-xs tabular-nums", MUTED_TEXT)}>{dealsSummary(totalCents, count)}</p>
         <span
           aria-hidden="true"
@@ -355,6 +366,23 @@ function StageColumn({
         </footer>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * "Hard gate" on the Payment Confirmed column (the delivery mockup's coral `.gate`): coral outline
+ * and tint, the words in dark red (white on coral is only 3:1) in light and in
+ * coral on the dark fill. The lock icon and the words carry it, not the colour.
+ */
+function HardGateTag() {
+  return (
+    <span
+      title={DELIVERY_GATE_MESSAGE}
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-secondary-accent bg-secondary-accent/15 px-[7px] py-0.5 text-[11px] leading-[1.4] font-semibold whitespace-nowrap text-red-800 dark:text-secondary-accent [&_svg]:size-3 [&_svg]:shrink-0"
+    >
+      <Lock aria-hidden="true" />
+      Hard gate
+    </span>
   );
 }
 
