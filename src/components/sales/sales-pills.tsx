@@ -117,7 +117,7 @@ export function GatePill({ title, className }: { title: string; className?: stri
   );
 }
 
-const AVATAR_TONES =["bg-amber-300", "bg-teal-300", "bg-blue-300", "bg-violet-300"] as const;
+const AVATAR_TONES = ["bg-amber-300", "bg-teal-300", "bg-blue-300", "bg-violet-300"] as const;
 
 /** The owner's initials in a 22px circle, coloured the same for the same person everywhere. */
 export function OwnerAvatar({ id, name, className }: { id: string; name: string; className?: string }) {

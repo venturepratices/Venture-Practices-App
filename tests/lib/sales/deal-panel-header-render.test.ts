@@ -129,31 +129,30 @@ describe("deal panel header: the stage bar on phones (C4)", () => {
     }
   });
 
-  // The readable bar (whole names, scrolling sideways inside itself) is for every
-  // screen under the md breakpoint and for every touch screen, tablets included:
-  // a touch can never show the `title` that holds a cut-off name (M11).
-  const READABLE_WHEN = ["max-md", "pointer-coarse"];
+  // Since #39 the bar is the readable one on every screen (C4, M11): whole names
+  // at 12px, scrolling sideways inside itself. The panel is narrower than the
+  // viewport everywhere, so no breakpoint or pointer variant switches it off.
 
-  it.each(READABLE_WHEN)("scrolls sideways inside itself (%s)", (when) => {
+  it("scrolls sideways inside itself on every screen", () => {
     const { classes } = stageBar(render(panel()));
-    // Its own scroller: the page itself never scrolls sideways.
-    expect(classes).toEqual(expect.arrayContaining(["relative", `${when}:overflow-x-auto`, `${when}:overscroll-x-contain`]));
+    // Its own scroller (and a positioned one): the page itself never scrolls sideways.
+    expect(classes).toEqual(expect.arrayContaining(["relative", "overflow-x-auto", "overscroll-x-contain"]));
   });
 
-  it.each(READABLE_WHEN)("gives each chevron its whole name at 12px (%s)", (when) => {
+  it("gives each chevron its whole name at 12px on every screen", () => {
     for (const { button, name } of stageBar(render(panel())).chevrons) {
       // A chevron that grows but never shrinks keeps its whole name, and a short pipeline still fills the bar.
-      expect(button, name).toEqual(
-        expect.arrayContaining([`${when}:flex-[1_0_auto]`, `${when}:min-w-20`, `${when}:px-3.5`, `${when}:text-xs`]),
-      );
+      expect(button, name).toEqual(expect.arrayContaining(["flex-[1_0_auto]", "min-w-20", "px-3.5", "text-xs"]));
     }
   });
 
-  it("shares the width out as the mockup does for a mouse on a wider screen", () => {
+  it("never switches back to the squeezed bar by screen size or pointer", () => {
     const { classes, chevrons } = stageBar(render(panel()));
-    expect(classes.filter((className) => className.startsWith("overflow-"))).toEqual([]);
+    const sized = /^(?:max-md|md|pointer-coarse|pointer-fine):(?:overflow|overscroll|flex|min-w|px|text)/;
+    expect(classes.filter((className) => sized.test(className))).toEqual([]);
     for (const { button, name } of chevrons) {
-      expect(button, name).toEqual(expect.arrayContaining(["flex-1", "min-w-0", "px-2.5", "text-[10.5px]"]));
+      expect(button.filter((className) => sized.test(className)), name).toEqual([]);
+      expect(button, name).not.toEqual(expect.arrayContaining(["text-[10.5px]"]));
     }
   });
 });

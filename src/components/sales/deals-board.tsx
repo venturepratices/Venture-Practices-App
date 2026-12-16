@@ -353,17 +353,20 @@ function StageColumn({
         highlight && isOver && "bg-accent outline-2 -outline-offset-2 outline-primary outline-dashed",
       )}
     >
-      <header className="relative border-b-2 px-[11px] pt-[9px] pb-2" title={`Win chance ${stage.probability}%`}>
+      {/* Delivery stages carry no win chance (all 0%): no tooltip and no underline bar for them. */}
+      <header className="relative border-b-2 px-[11px] pt-[9px] pb-2" title={delivery ? undefined : `Win chance ${stage.probability}%`}>
         <div className="flex items-center justify-between gap-1.5">
           <h2 className="min-w-0 truncate text-[13px] font-semibold">{stage.name}</h2>
           {hardGate ? <HardGateTag /> : null}
         </div>
         <p className={cn("text-xs tabular-nums", MUTED_TEXT)}>{delivery ? cardsSummary(count) : dealsSummary(totalCents, count)}</p>
-        <span
-          aria-hidden="true"
-          className="absolute -bottom-0.5 left-0 h-0.5 bg-primary"
-          style={{ width: `${stage.probability}%` }}
-        />
+        {delivery ? null : (
+          <span
+            aria-hidden="true"
+            className="absolute -bottom-0.5 left-0 h-0.5 bg-primary"
+            style={{ width: `${stage.probability}%` }}
+          />
+        )}
       </header>
       <div className="relative flex min-h-[120px] flex-1 flex-col overflow-y-auto overscroll-y-contain p-2">
         {cards.length > 0 ? (

@@ -560,6 +560,16 @@ describe("Deals screen (server render)", () => {
       expect(column(html, "Payment Confirmed")).toMatch(/<p class="[^"]*">0 cards<\/p>/);
     });
 
+    it("drops the win-chance tooltip and underline from delivery column headers (all stages are 0%)", () => {
+      const html = render(delivery());
+      expect(html).not.toContain("Win chance");
+      expect(column(html, "Agreement Signed")).not.toMatch(/<span aria-hidden="true"[^>]*bg-primary[^>]*style="width:/);
+      // Sales keeps both.
+      const sales = render(pageData());
+      expect(sales).toContain('title="Win chance 30%"');
+      expect(column(sales, "Demo Complete")).toMatch(/<span aria-hidden="true"[^>]*bg-primary[^>]*style="width:30%"/);
+    });
+
     it("shows no days-in-stage or idle pill on a delivery card", () => {
       const html = render(delivery());
       expect(html).not.toContain("in this stage");
