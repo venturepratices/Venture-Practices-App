@@ -240,15 +240,17 @@ describe("POST /api/sales/deals", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("refuses a delivery pipeline, and a pipeline that does not exist", async () => {
+  it("adds a card to a delivery pipeline, in its first stage, and refuses a pipeline that does not exist", async () => {
     const delivery = await post({ ...NEW_DEAL, pipelineId: "p3" });
-    expect(delivery.status).toBe(400);
-    expect(await delivery.json()).toEqual({ error: "Deals can't be added to a delivery pipeline yet." });
+    expect(delivery.status).toBe(201);
+    expect(await delivery.json()).toEqual({ deal: { id: "deal-new", pipelineKey: "client-delivery" } });
+    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "p3", stageId: "s9", valueCents: 0 });
 
+    db.salesDeal.create.mockClear();
     const missing = await post({ ...NEW_DEAL, pipelineId: "gone" });
     expect(missing.status).toBe(400);
     expect(await missing.json()).toEqual({ error: "Pick a pipeline." });
-    expect(writes()).toEqual([]);
+    expect(db.salesDeal.create).not.toHaveBeenCalled();
   });
 
   it("caps the value at $10,000,000 and rejects unknown keys", async () => {

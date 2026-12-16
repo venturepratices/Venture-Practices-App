@@ -533,7 +533,7 @@ describe("POST /api/sales/leads/[leadId]/convert", () => {
 
     const delivery = await convert("l1", { pipelineId: "pd", stageId: "d1" });
     expect(delivery.status).toBe(400);
-    expect(await delivery.json()).toEqual({ error: "Deals can't be added to a delivery pipeline yet." });
+    expect(await delivery.json()).toEqual({ error: "A lead can't be converted into a delivery pipeline." });
 
     for (const pipelineId of ["pmx", "nope"]) {
       const gone = await convert("l1", { pipelineId, stageId: "s1" });
@@ -677,7 +677,7 @@ describe("POST /api/sales/leads/convert", () => {
     expect(await won.json()).toEqual({ error: "Pick a stage from the list." });
     const delivery = await convertMany({ ids: ["l1"], pipelineId: "pd", stageId: "d1" });
     expect(delivery.status).toBe(400);
-    expect(await delivery.json()).toEqual({ error: "Deals can't be added to a delivery pipeline yet." });
+    expect(await delivery.json()).toEqual({ error: "A lead can't be converted into a delivery pipeline." });
     expect(db.$transaction).not.toHaveBeenCalled();
     expect(writeLog()).toEqual([]);
 

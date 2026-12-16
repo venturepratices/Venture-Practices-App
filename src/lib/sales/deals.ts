@@ -4,7 +4,6 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { botPipelineFilter, canDeleteSalesRecords, SALES_MEMBER_WHERE, type SalesActor } from "@/lib/sales/access";
 import { auditDiff, type SalesRequestMeta } from "@/lib/sales/audit";
-import { isForecastPipeline } from "@/lib/sales/board";
 import {
   DEAL_SOURCES,
   FIRST_ACTIVITY_PRESETS,
@@ -41,7 +40,6 @@ const ONLY_YOURSELF = "You can only add deals for yourself.";
 const CHOOSE_OWNER = "Choose a team member with Sales access.";
 const NEED_CONTACT = "Add a person or an organization.";
 const PICK_PIPELINE = "Pick a pipeline.";
-const NO_DELIVERY = "Deals can't be added to a delivery pipeline yet.";
 const VALUE_TOO_BIG = "Values can be up to $10,000,000.";
 const PROPOSAL_NEEDS_VALUE = "A deal in Proposal Sent needs a total value and a monthly value above $0.";
 const ONLY_ADMIN_DELETES = "Only an admin can delete deals.";
@@ -110,7 +108,7 @@ export type UpdateDealInput = z.infer<typeof updateDealSchema>;
 type CreateDealResult = { ok: true; deal: { id: string; pipelineKey: string } } | SalesFail;
 
 /**
- * Adds a deal in the pipeline's first stage, with its first activity (spec rule 1)
+ * Adds a deal (a card, in a delivery pipeline) in the pipeline's first stage, with its first activity (spec rule 1)
  * owned by the deal owner (Decision 15). A new organization or person is made
  * for the same owner, with its duplicate keys, and gets its own `created` history
  * row before the deal's rows (Decision 32, `contact-write.ts`). Only an admin may
@@ -134,10 +132,9 @@ export async function createDeal(
     const pipeline = await tx.salesPipeline.findFirst({
       // A bot may only add deals to its own pipelines; any other is "pick a pipeline".
       where: { id: input.pipelineId, archivedAt: null, ...botPipelineFilter(actor) },
-      select: { id: true, key: true, kind: true },
+      select: { id: true, key: true },
     });
     if (!pipeline) return fail(400, PICK_PIPELINE);
-    if (!isForecastPipeline(pipeline)) return fail(400, NO_DELIVERY);
 
     const stage = await tx.salesStage.findFirst({
       where: { pipelineId: pipeline.id, archivedAt: null },

@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SheetClose } from "@/components/ui/sheet";
 import { DealMovePipelineDialog } from "@/components/sales/deal-move-pipeline-dialog";
+import { DeliveryHandoffButton } from "@/components/sales/delivery-handoff-button";
 import { HotHundredAddButton } from "@/components/sales/hot-100-add-button";
 import { MUTED_TONE, OwnerAvatar } from "@/components/sales/sales-pills";
 import type { MoveHooks, MovableDeal, useDealMoves } from "@/components/sales/use-deal-moves";
@@ -129,6 +130,8 @@ export function DealPanelHeader({
         <OwnerPicker data={data} onChanged={onChanged} />
 
         <span className="ml-auto flex gap-1.5 max-sm:ml-0 max-sm:w-full">
+          {/* Hands a Sales deal off to Client Delivery: shown to everyone, pressable by the owner or an admin. */}
+          {open && pipeline.kind === "SALES" ? <DeliveryHandoffButton dealId={deal.id} canEdit={canEdit} /> : null}
           {open && canEdit ? <HotHundredAddButton dealId={deal.id} /> : null}
           {open && canEdit ? (
             <Button

@@ -134,6 +134,7 @@ describe("describeAuditRow", () => {
     ["deal converted from a lead", describeFor("SalesDeal", "created", { title: "Crestview Dental", source: "Referral", fromLeadId: "l1" }), "converted", "Converted from lead (Referral)"],
     ["deal converted from a lead with no source", describeFor("SalesDeal", "created", { title: "Crestview Dental", source: null, fromLeadId: "l1" }), "converted", "Converted from a lead"],
     ["no entity, converted from a lead", describeFor(undefined, "created", { source: "Outbound", fromLeadId: "l1" }), "converted", "Converted from lead (Outbound)"],
+    ["delivery card handed off from a deal", describeFor("SalesDeal", "created", { title: "Lumos Dental Studio — Mailing 01", fromDealId: "d1" }), "created", "Delivery card created from a sales deal"],
     ["lead created, a stray lead id ignored", describeFor("SalesLead", "created", { title: "Oak", fromLeadId: "l1" }), "created", "Lead created"],
   ])("words lead history: %s", (_name, result, icon, text) => {
     expect(result).toEqual({ icon, text });

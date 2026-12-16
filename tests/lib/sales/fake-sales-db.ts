@@ -42,6 +42,7 @@ const TABLES = [
   "salesActivity",
   "salesNote",
   "salesCustomField",
+  "salesCustomFieldValue",
   "salesAuditLog",
 ] as const;
 type TableName = (typeof TABLES)[number];

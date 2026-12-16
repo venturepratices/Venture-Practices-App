@@ -71,6 +71,8 @@ export type DealAuditEvent =
         fromLeadId?: string;
         movedActivityIds?: string[];
         movedNoteIds?: string[];
+        /** A delivery card handed off from a Sales deal (delivery-handoff.ts): the deal it came from. */
+        fromDealId?: string;
       };
     }
   /** Only the keys that changed. */

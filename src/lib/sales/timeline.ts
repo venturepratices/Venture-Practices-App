@@ -236,6 +236,8 @@ export function describeAuditRow(
         const source = str(after, "source");
         return { icon: "converted", text: source ? `Converted from lead (${source})` : "Converted from a lead" };
       }
+      // A delivery card handed off from a Sales deal (delivery-handoff.ts).
+      if (str(after, "fromDealId")) return { icon: "created", text: "Delivery card created from a sales deal" };
       return { icon: "created", text: "Deal created" };
     }
     case "stage_changed": {

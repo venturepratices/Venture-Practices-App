@@ -100,9 +100,29 @@ export const BOARD_PIPELINE_KINDS = ["SALES", "CONSULTING", "DELIVERY"] as const
  * The kinds that count toward the dashboard forecast, "Expected to close" and
  * the won totals on Insights. Delivery cards are deals already won in a Sales
  * pipeline (their revenue is counted there), so they stay out of every sum.
- * Also the kinds a new deal or a converted lead may be added to.
+ * This says nothing about where deals may be added: see LEAD_TARGET_PIPELINE_KINDS.
  */
 export const FORECAST_PIPELINE_KINDS = ["SALES", "CONSULTING"] as const;
+
+/**
+ * The kinds a converted lead may become a deal in. Delivery is left out: a
+ * lead is not yet a client, so only "Add deal" and the handoff from a Sales
+ * deal (delivery-handoff.ts) create delivery cards.
+ */
+export const LEAD_TARGET_PIPELINE_KINDS = ["SALES", "CONSULTING"] as const;
+
+/**
+ * The stages a Client Delivery card may start in when handed off from a Sales
+ * deal (delivery-handoff.ts), by stage key, with the name the dialog shows. A
+ * first mailing starts at Agreement Signed, a later one at Creative and Approvals.
+ */
+export const HANDOFF_STAGES = [
+  { key: "agreement-signed", name: "Agreement Signed" },
+  { key: "creative-and-approvals", name: "Creative and Approvals" },
+] as const;
+
+/** The most mailings one client has cards for: the handoff dialog offers 1 to this. */
+export const MAILING_NUMBER_MAX = 6;
 
 // --- Activities ---
 

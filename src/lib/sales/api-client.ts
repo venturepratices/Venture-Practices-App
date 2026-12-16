@@ -20,6 +20,7 @@ import type { ContactResult } from "@/lib/sales/contacts";
 import type { DealPanelData, PanelActivity, PanelFile } from "@/lib/sales/deal-panel";
 import type { addDealNote, editNote, NoteInput } from "@/lib/sales/notes";
 import type { CreateDealInput, updateDeal, UpdateDealInput } from "@/lib/sales/deals";
+import type { DeliveryCardInput } from "@/lib/sales/delivery-handoff";
 import type { BulkLeadInput, BulkLeadResult } from "@/lib/sales/lead-bulk";
 import type { BulkConvertInput, BulkConvertResult, ConvertLeadInput, ConvertTarget, convertLead } from "@/lib/sales/lead-convert";
 import type { LeadPanelData } from "@/lib/sales/lead-panel";
@@ -174,6 +175,11 @@ export function removeDealFileRequest(fileId: string): Promise<ApiResult<{ ok: t
 
 export function setDealStatusRequest(dealId: string, body: DealStatusInput): Promise<ApiResult<Answer<typeof setDealStatus>>> {
   return send("POST", `${dealUrl(dealId)}/status`, body);
+}
+
+/** Hands a Sales deal off to Client Delivery: one new card (201 `{ deal: { id } }`). */
+export function createDeliveryCardRequest(dealId: string, body: DeliveryCardInput): Promise<ApiResult<{ deal: { id: string } }>> {
+  return send("POST", `${dealUrl(dealId)}/delivery-card`, body);
 }
 
 // --- Leads ---

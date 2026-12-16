@@ -19,7 +19,9 @@ import type { DealsViewer } from "@/components/sales/deal-quick-actions";
 // /sales/deals?new=1. A deal needs a person or an organization: pick an
 // existing one from the search or type a new name (the shared ContactPicker).
 // It starts in the pipeline's first stage with its first activity (spec rule
-// 1), owned by you unless an admin picks someone else.
+// 1), owned by you unless an admin picks someone else. On a delivery pipeline
+// it adds a card: no value (those cards carry no money; their revenue is
+// counted in the Sales deal they came from).
 
 type FirstActivity = keyof typeof FIRST_ACTIVITY_PRESETS;
 
@@ -100,6 +102,7 @@ function NewDealForm({
   const valueRef = useRef<HTMLInputElement>(null);
   const errorId = `${id}-error`;
 
+  const isDelivery = pipelines.find((pipeline) => pipeline.id === pipelineId)?.kind === "DELIVERY";
   const pipelineItems = Object.fromEntries(pipelines.map((pipeline) => [pipeline.id, pipeline.name]));
   const ownerItems = Object.fromEntries(members.map((member) => [member.id, shortName(member.name)]));
 
@@ -111,7 +114,7 @@ function NewDealForm({
       personRef.current?.focus();
       return;
     }
-    const valueCents = parseMoneyToCents(value);
+    const valueCents = isDelivery ? 0 : parseMoneyToCents(value);
     if (valueCents === null) {
       setError(MONEY_FORMAT);
       valueRef.current?.focus();
@@ -138,7 +141,7 @@ function NewDealForm({
   return (
     <form onSubmit={submit} className="grid gap-4" noValidate>
       <DialogHeader>
-        <DialogTitle>Add deal</DialogTitle>
+        <DialogTitle>{isDelivery ? "Add delivery card" : "Add deal"}</DialogTitle>
         <DialogDescription className="sr-only">
           Pick or type a person or an organization, then choose the first activity.
         </DialogDescription>
@@ -173,7 +176,16 @@ function NewDealForm({
           <Label id={`${id}-pipeline`} className="text-xs text-muted-foreground">
             Pipeline
           </Label>
-          <Select items={pipelineItems} value={pipelineId} onValueChange={(next) => typeof next === "string" && setPipelineId(next)}>
+          <Select
+            items={pipelineItems}
+            value={pipelineId}
+            onValueChange={(next) => {
+              if (typeof next !== "string") return;
+              setPipelineId(next);
+              // A value mistake belongs to the box that is about to disappear on a delivery pipeline.
+              if (error === MONEY_FORMAT) setError(null);
+            }}
+          >
             <SelectTrigger aria-labelledby={`${id}-pipeline`} className="w-full pointer-coarse:h-10">
               <SelectValue className="truncate" />
             </SelectTrigger>
@@ -210,23 +222,25 @@ function NewDealForm({
         </div>
       </div>
 
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-value`} className="text-xs text-muted-foreground">
-          Value ($)
-        </Label>
-        <Input
-          ref={valueRef}
-          id={`${id}-value`}
-          inputMode="decimal"
-          autoComplete="off"
-          placeholder="Optional until Proposal Sent"
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          aria-invalid={error === MONEY_FORMAT || undefined}
-          aria-describedby={error === MONEY_FORMAT ? errorId : undefined}
-          className="tabular-nums pointer-coarse:h-10"
-        />
-      </div>
+      {isDelivery ? null : (
+        <div className="grid gap-1.5">
+          <Label htmlFor={`${id}-value`} className="text-xs text-muted-foreground">
+            Value ($)
+          </Label>
+          <Input
+            ref={valueRef}
+            id={`${id}-value`}
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder="Optional until Proposal Sent"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            aria-invalid={error === MONEY_FORMAT || undefined}
+            aria-describedby={error === MONEY_FORMAT ? errorId : undefined}
+            className="tabular-nums pointer-coarse:h-10"
+          />
+        </div>
+      )}
 
       <div className="grid gap-1.5">
         <Label id={`${id}-first`} className="text-xs text-muted-foreground">

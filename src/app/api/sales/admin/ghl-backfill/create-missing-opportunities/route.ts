@@ -1,11 +1,12 @@
 import { requireAdmin, toErrorResponse } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import { FORECAST_PIPELINE_KINDS } from "@/lib/sales/constants";
 import { assertSameOrigin, failResponse, respondOk } from "@/lib/sales/http";
 
 export const maxDuration = 60;
 
 /**
- * Admin: queue a deal.created push for every open deal with no HighLevel
+ * Admin: queue a deal.created push for every open Sales or Consulting deal with no HighLevel
  * opportunity. No person made these changes, so the rows are written straight
  * to the outbox. The key is fixed per deal, so running it twice queues each
  * deal once.
@@ -17,7 +18,8 @@ export async function POST(request: Request) {
     if (blocked) return failResponse(blocked);
 
     const deals = await prisma.salesDeal.findMany({
-      where: { status: "OPEN", ghlOpportunityId: null, archivedAt: null },
+      // Delivery cards are never sent to HighLevel (the sender skips them), so they would stay "without an opportunity" forever.
+      where: { status: "OPEN", ghlOpportunityId: null, archivedAt: null, pipeline: { kind: { in: [...FORECAST_PIPELINE_KINDS] } } },
       select: { id: true, title: true },
     });
 

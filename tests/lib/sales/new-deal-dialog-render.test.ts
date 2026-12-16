@@ -53,7 +53,10 @@ vi.mock("@/components/ui/combobox", async () => {
 
 const { NewDealDialog } = await import("@/components/sales/new-deal-dialog");
 
-function render() {
+type TestPipeline = { id: string; key: string; name: string; kind: "SALES" | "CONSULTING" | "DELIVERY" };
+const SALES_ONLY: TestPipeline[] = [{ id: "p1", key: "direct-mail", name: "Direct Mail", kind: "SALES" }];
+
+function render(pipelines: TestPipeline[] = SALES_ONLY, currentPipelineId = "p1") {
   return renderToString(
     createElement(
       Fragment,
@@ -61,8 +64,8 @@ function render() {
       createElement(NewDealDialog, {
         open: true,
         onOpenChange: vi.fn(),
-        pipelines: [{ id: "p1", key: "direct-mail", name: "Direct Mail", kind: "SALES" }],
-        currentPipelineId: "p1",
+        pipelines,
+        currentPipelineId,
         members: [{ id: "u1", name: "Ben S." }],
         viewer: { userId: "u1", isAdmin: false },
         onCreated: vi.fn(),
@@ -124,5 +127,17 @@ describe("Add deal's Person and Organization pickers (server render)", () => {
         expect(classList(classes), text).toContain("[overflow-wrap:anywhere]");
       }
     }
+  });
+});
+
+describe("Add deal on a delivery board", () => {
+  const BOTH: TestPipeline[] = [...SALES_ONLY, { id: "p3", key: "client-delivery", name: "Client Delivery", kind: "DELIVERY" }];
+
+  it("asks for a value on a sales pipeline", () => {
+    expect(render(BOTH, "p1")).toContain("Value ($)");
+  });
+
+  it("hides the value on a delivery pipeline: those cards carry no money", () => {
+    expect(render(BOTH, "p3")).not.toContain("Value ($)");
   });
 });
