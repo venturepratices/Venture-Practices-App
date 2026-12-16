@@ -163,6 +163,7 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
     canEdit: true,
     territoryHold: null,
     files: [],
+    links: [],
     notes: [],
     ...overrides,
   };
@@ -243,6 +244,31 @@ describe("Deal panel Files section (Task 24)", () => {
     const html = renderContent(makePanel({ canEdit: false, files: [] }));
     expect(html).toContain("No files yet. Add the signed contract or the final proposal once the client has it.");
     expect(html).not.toContain("Add a file");
+  });
+});
+
+describe("Deal panel Documents section", () => {
+  const pinned = [{ id: "l1", label: "Buyer notes", url: "https://drive.google.com/drive/folders/abc" }];
+
+  it("sits directly above Files and after Next steps, for a Sales deal and a delivery deal alike", () => {
+    for (const kind of ["SALES", "DELIVERY"] as const) {
+      const base = makePanel();
+      const html = renderContent(makePanel({ links: pinned, pipeline: { ...base.pipeline, kind } }));
+      const nextSteps = html.indexOf("Next steps");
+      const documents = html.indexOf(">Documents<");
+      const files = html.indexOf(">Files<");
+      expect(nextSteps).toBeGreaterThan(-1);
+      expect(documents).toBeGreaterThan(nextSteps);
+      expect(files).toBeGreaterThan(documents);
+      expect(html).toContain("Buyer notes");
+    }
+  });
+
+  it("is read-only for someone who cannot edit the deal", () => {
+    const html = renderContent(makePanel({ canEdit: false, links: pinned }));
+
+    expect(html).toContain("Buyer notes");
+    expect(html).not.toContain("Pin document");
   });
 });
 

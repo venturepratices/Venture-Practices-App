@@ -97,6 +97,8 @@ async function main() {
         await tx.salesCustomFieldValue.deleteMany();
         await tx.salesCustomField.deleteMany();
         await tx.salesFile.deleteMany();
+        // Pinned document links point at deals, so they go before them.
+        await tx.salesDealLink.deleteMany();
         await tx.salesNote.deleteMany();
         await tx.salesActivity.deleteMany();
         await tx.salesLead.deleteMany();
@@ -275,6 +277,8 @@ async function main() {
         if (t.salesActivities?.length) await tx.salesActivity.createMany({ data: t.salesActivities as never });
         if (t.salesNotes?.length) await tx.salesNote.createMany({ data: t.salesNotes as never });
         if (t.salesFiles?.length) await tx.salesFile.createMany({ data: t.salesFiles as never });
+        // An older snapshot has no pinned links; the field is just absent.
+        if (t.salesDealLinks?.length) await tx.salesDealLink.createMany({ data: t.salesDealLinks as never });
         if (t.salesCustomFields?.length) await tx.salesCustomField.createMany({ data: t.salesCustomFields as never });
         if (t.salesCustomFieldValues?.length) await tx.salesCustomFieldValue.createMany({ data: t.salesCustomFieldValues as never });
         if (t.salesHistoryEntries?.length) await tx.salesHistoryEntry.createMany({ data: t.salesHistoryEntries as never });
@@ -369,6 +373,7 @@ async function main() {
       salesActivities: await prisma.salesActivity.count(),
       salesNotes: await prisma.salesNote.count(),
       salesFiles: await prisma.salesFile.count(),
+      salesDealLinks: await prisma.salesDealLink.count(),
       salesCustomFields: await prisma.salesCustomField.count(),
       salesCustomFieldValues: await prisma.salesCustomFieldValue.count(),
       salesAuditLogs: await prisma.salesAuditLog.count(),

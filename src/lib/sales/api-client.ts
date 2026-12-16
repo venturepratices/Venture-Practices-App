@@ -17,7 +17,8 @@ import type { ContactRowsPage } from "@/lib/sales/contacts-page";
 import type { ContactKind, ContactsQuery } from "@/lib/sales/contacts-query";
 import { CONTACT_PATHS, contactsQueryToSearch } from "@/lib/sales/contacts-query";
 import type { ContactResult } from "@/lib/sales/contacts";
-import type { DealPanelData, PanelActivity, PanelFile } from "@/lib/sales/deal-panel";
+import type { DealLinkInput } from "@/lib/sales/deal-links";
+import type { DealPanelData, PanelActivity, PanelFile, PanelLink } from "@/lib/sales/deal-panel";
 import type { addDealNote, editNote, NoteInput } from "@/lib/sales/notes";
 import type { CreateDealInput, updateDeal, UpdateDealInput } from "@/lib/sales/deals";
 import type { DeliveryCardInput } from "@/lib/sales/delivery-handoff";
@@ -171,6 +172,16 @@ export function uploadDealFileRequest(dealId: string, file: File): Promise<ApiRe
 /** Soft-removes a file from a deal (Decision 24). `changed` is false when it was already removed. */
 export function removeDealFileRequest(fileId: string): Promise<ApiResult<{ ok: true; changed: boolean }>> {
   return request(`/api/sales/files/${encodeURIComponent(fileId)}`, { method: "DELETE" });
+}
+
+/** Pins a document link on a deal (201 `{ link }`). The server refuses anything but an https address. */
+export function addDealLinkRequest(dealId: string, body: DealLinkInput): Promise<ApiResult<{ link: PanelLink }>> {
+  return send("POST", `${dealUrl(dealId)}/links`, body);
+}
+
+/** Removes a pinned document link from a deal. */
+export function removeDealLinkRequest(dealId: string, linkId: string): Promise<ApiResult<{ ok: true }>> {
+  return request(`${dealUrl(dealId)}/links/${encodeURIComponent(linkId)}`, { method: "DELETE" });
 }
 
 export function setDealStatusRequest(dealId: string, body: DealStatusInput): Promise<ApiResult<Answer<typeof setDealStatus>>> {

@@ -102,8 +102,9 @@ const signedContract = {
   uploadedBy: { name: "Sarah K." },
 };
 
-function fakeDb(opts: { deal?: Row | null; values?: Row[]; activities?: Row[]; files?: Row[]; notes?: Row[] } = {}) {
+function fakeDb(opts: { deal?: Row | null; values?: Row[]; activities?: Row[]; files?: Row[]; links?: Row[]; notes?: Row[] } = {}) {
   return {
+    salesDealLink: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.links ?? []) },
     salesNote: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.notes ?? []) },
     salesFile: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.files ?? []) },
     salesDeal: { findFirst: vi.fn<(args: Args) => Promise<unknown>>(async () => (opts.deal === undefined ? deal() : opts.deal)) },
@@ -295,5 +296,23 @@ describe("loadDealPanel", () => {
     expect((await loadDealPanel(admin, "d1", fakeDb(othersDeal) as never))?.files).toEqual([
       expect.objectContaining({ id: "f1", canRemove: true }),
     ]);
+  });
+
+  it("gives the pinned document links, oldest first and capped, to everyone who can see the deal", async () => {
+    const pinned = [{ id: "l1", label: "Deck", url: "https://docs.google.com/presentation/d/x" }];
+    const db = fakeDb({ deal: deal({ ownerId: "b" }), links: pinned });
+
+    const panel = await loadDealPanel(seesAll, "d1", db as never);
+
+    expect(panel?.links).toEqual(pinned);
+    expect(db.salesDealLink.findMany.mock.calls[0][0]).toMatchObject({
+      where: { dealId: "d1" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: 20,
+    });
+  });
+
+  it("gives an empty link list when none are pinned", async () => {
+    expect((await loadDealPanel(rep, "d1", fakeDb() as never))?.links).toEqual([]);
   });
 });

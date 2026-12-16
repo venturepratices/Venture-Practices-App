@@ -66,6 +66,9 @@ describe("describeAuditRow", () => {
     ["file removed", describe_("file_removed", undefined, { fileId: "f1", name: "Signed contract.pdf" }), "file", "File removed: Signed contract.pdf"],
     ["file added, name unreadable", describe_("file_added", { fileId: "f1" }), "file", "File added"],
     ["file removed, name unreadable", describe_("file_removed", undefined, "junk"), "file", "File removed"],
+    ["link added", describe_("link_added", { linkId: "l1", label: "Deck", url: "https://example.com/d" }), "file", "Document linked: Deck"],
+    ["link removed", describe_("link_removed", undefined, { linkId: "l1", label: "Deck", url: "https://example.com/d" }), "file", "Document unlinked: Deck"],
+    ["link added, label unreadable", describe_("link_added", { linkId: "l1" }), "file", "Document linked"],
   ])("%s", (_name, result, icon, text) => {
     expect(result).toEqual({ icon, text });
     // No em dash (U+2014) in any History line.

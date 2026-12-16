@@ -320,6 +320,14 @@ export function describeAuditRow(
       const name = str(before, "name");
       return { icon: "file", text: name ? `File removed: ${name}` : "File removed" };
     }
+    case "link_added": {
+      const label = str(after, "label");
+      return { icon: "file", text: label ? `Document linked: ${label}` : "Document linked" };
+    }
+    case "link_removed": {
+      const label = str(before, "label");
+      return { icon: "file", text: label ? `Document unlinked: ${label}` : "Document unlinked" };
+    }
     default:
       return fallback;
   }

@@ -12,7 +12,7 @@ import {
   type BoardStage,
   type SalesMemberOption,
 } from "@/lib/sales/board";
-import { ACTIVITIES_PAGE_SIZE, FILES_PER_DEAL_MAX, TERRITORY_HOLD_FIELD_KEY } from "@/lib/sales/constants";
+import { ACTIVITIES_PAGE_SIZE, DEAL_LINKS_MAX, FILES_PER_DEAL_MAX, TERRITORY_HOLD_FIELD_KEY } from "@/lib/sales/constants";
 import { visibleDealWhere } from "@/lib/sales/deal-access";
 import { shortName } from "@/lib/sales/format";
 import { loadRelatedNotes, type RelatedNote } from "@/lib/sales/related-notes";
@@ -25,7 +25,7 @@ import { dateInputValue } from "@/lib/utils";
 
 type PanelDb = Pick<
   typeof prisma,
-  "salesDeal" | "salesStage" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesFile" | "salesNote"
+  "salesDeal" | "salesStage" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesFile" | "salesNote" | "salesDealLink"
 >;
 
 export type PanelActivity = {
@@ -83,6 +83,9 @@ export function toPanelFile(row: Prisma.SalesFileGetPayload<{ select: typeof PAN
   };
 }
 
+/** One pinned document link in the Documents section (deal-links.ts adds and removes them). */
+export type PanelLink = { id: string; label: string; url: string };
+
 export type PanelField = {
   key: string;
   label: string;
@@ -123,6 +126,8 @@ export type DealPanelData = {
   territoryHold: { expiry: string; checkDueAt: string | null } | null;
   /** The live final-version files, newest first, at most FILES_PER_DEAL_MAX. */
   files: PanelFile[];
+  /** The pinned document links, oldest first, at most DEAL_LINKS_MAX. */
+  links: PanelLink[];
   /** Notes on the deal, its person and its organization, newest first (read-only). */
   notes: RelatedNote[];
 };
@@ -166,7 +171,7 @@ export async function loadDealPanel(
   const pipeline = deal.pipeline;
   if (!isBoardPipeline(pipeline)) return null;
 
-  const [stages, activities, customFields, values, members, files, notes] = await Promise.all([
+  const [stages, activities, customFields, values, members, files, links, notes] = await Promise.all([
     loadBoardStages(pipeline.id, db),
     db.salesActivity.findMany({
       where: { dealId, doneAt: null, archivedAt: null },
@@ -186,6 +191,12 @@ export async function loadDealPanel(
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: FILES_PER_DEAL_MAX,
       select: PANEL_FILE_SELECT,
+    }),
+    db.salesDealLink.findMany({
+      where: { dealId },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: DEAL_LINKS_MAX,
+      select: { id: true, label: true, url: true },
     }),
     loadRelatedNotes(db, { dealId, personId: deal.personId, organizationId: deal.organizationId }),
   ]);
@@ -244,6 +255,7 @@ export async function loadDealPanel(
     canEdit,
     territoryHold: holdExpiry ? { expiry: holdExpiry, checkDueAt: holdCheck?.dueAt ?? null } : null,
     files: files.map((file) => toPanelFile(file, canEdit)),
+    links,
     notes,
   };
 }

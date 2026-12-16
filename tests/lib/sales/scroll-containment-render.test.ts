@@ -144,6 +144,7 @@ const PANEL: DealPanelData = {
   canEdit: true,
   territoryHold: null,
   files: [],
+  links: [],
   notes: [],
 };
 

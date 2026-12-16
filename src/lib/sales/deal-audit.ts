@@ -98,6 +98,10 @@ export type DealAuditEvent =
   | { action: "file_added"; after: { fileId: string; name: string; sizeBytes: number; stageName: string | null } }
   /** A file removed from the deal's Files list; the stored bytes stay. */
   | { action: "file_removed"; before: { fileId: string; name: string } }
+  /** A pinned document link added to the deal (deal-links.ts). */
+  | { action: "link_added"; after: { linkId: string; label: string; url: string } }
+  /** A pinned document link removed from the deal; the row is gone, so this keeps what it was. */
+  | { action: "link_removed"; before: { linkId: string; label: string; url: string } }
   /** No payload: the row itself (who, when, from where) is the record of the attempt. */
   | { action: "delete_refused" }
   | ChildAuditEvent;

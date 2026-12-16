@@ -54,6 +54,19 @@ export const FILE_MAX_BYTES = 4 * 1024 * 1024;
 export const FORM_OVERHEAD_BYTES = 64 * 1024;
 /** Live (not removed) files one deal may hold; the panel lists at most this many. */
 export const FILES_PER_DEAL_MAX = 50;
+/** Pinned document links one deal card may carry (deal-links.ts). */
+export const DEAL_LINKS_MAX = 20;
+export const DEAL_LINK_LABEL_MAX = 80;
+export const DEAL_LINK_URL_MAX = 2000;
+/** The labels the Documents section offers first; a link may also carry any free label. */
+export const DEAL_LINK_PRESET_LABELS = [
+  "Drive client folder",
+  "Buyer notes",
+  "Deck",
+  "Talk track",
+  "Analysis",
+  "Signed agreement",
+] as const;
 /** Files one person may add per app-time day, removed ones included. */
 export const FILES_PER_PERSON_DAY = 30;
 /** Bytes one person may add per app-time day, removed ones included. */

@@ -20,6 +20,7 @@ import { ActivityComposer, type ComposerHandle } from "@/components/sales/activi
 import { RecordContactCard } from "@/components/sales/contact-card";
 import { DealDetails } from "@/components/sales/deal-details";
 import { DealFiles } from "@/components/sales/deal-files";
+import { DealLinks } from "@/components/sales/deal-links";
 import { DealNotes } from "@/components/sales/deal-notes";
 import { ConversationsSection } from "@/components/sales/conversations-section";
 import { DealPanelHeader, PanelCloseButton } from "@/components/sales/deal-panel-header";
@@ -237,7 +238,7 @@ function DealPanelBody({ dealId, titleId, startInComposer }: { dealId: string; t
  * The deal panel once the deal has loaded (Task 24: pulled out of
  * `DealPanelBody` as its own component so render tests can mount a loaded
  * panel directly). Carries the header, the lost and no-next-step bars, the
- * composer, Next steps, Files, Details and History, plus the move and done
+ * composer, Next steps, Documents, Files, Details and History, plus the move and done
  * dialogs. `useDealMoves` and `useActivityDone` live here so the dialogs they
  * draw stack on top of the panel and reload the data when they settle.
  */
@@ -328,6 +329,8 @@ export function DealPanelContent({
           canEdit={canEdit}
           onMarkDone={(activity) => done.markDone(activity, { kind: "deal", id: deal.id, title: deal.title })}
         />
+
+        <DealLinks dealId={deal.id} links={data.links} canEdit={canEdit} onChanged={onChanged} />
 
         <DealFiles
           files={data.files}
