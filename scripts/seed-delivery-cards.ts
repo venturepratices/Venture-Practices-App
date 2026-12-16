@@ -14,8 +14,10 @@ import {
   chooseOwner,
   dryRunOrganizationNote,
   planCards,
+  seedGateValues,
   seedProblems,
   SEED_LOCK_NAME,
+  SEED_REQUIRED_FIELD_KEYS,
   SEED_OWNER_EMAIL,
   SEED_TRANSACTION_OPTIONS,
   type DeliveryCardSeed,
@@ -32,7 +34,10 @@ import { endOfDay } from "@/lib/utils";
 //
 // Safe to re-run: a card is skipped when an open Client Delivery card with the
 // same title already exists, and an organization is found by its name key before
-// one is made. Every row is written as the "import" system actor, so history
+// one is made. Piedmont and Landmark (at Reporting, past Production) are
+// existing, paid clients: they get Signed agreement and Payment processed =
+// "Yes" (seedGateValues); the cards before Production get neither. Every row is
+// written as the "import" system actor, so history
 // says it was seeded and nothing is queued for HighLevel. The connection comes
 // from DATABASE_URL via @/lib/prisma; nothing here prints it.
 
@@ -74,7 +79,14 @@ async function findOrCreateOrganization(tx: Tx, name: string, ownerId: string): 
 
 async function writeCard(
   card: DeliveryCardSeed,
-  ctx: { ownerId: string; pipelineId: string; stages: Map<string, { id: string; name: string }>; inHomeFieldId: string | null; now: Date },
+  ctx: {
+    ownerId: string;
+    pipelineId: string;
+    stages: Map<string, { id: string; name: string }>;
+    /** The deal fields the seed writes, by key (In-Home Week and the two gate flags). */
+    fields: Map<string, { id: string; label: string }>;
+    now: Date;
+  },
 ): Promise<"created" | "skipped"> {
   const stage = ctx.stages.get(card.stageKey);
   if (!stage) throw new Error(`Client Delivery has no stage "${card.stageKey}".`);
@@ -101,12 +113,16 @@ async function writeCard(
     const deal = await tx.salesDeal.create({ data: { ...row, stageEnteredAt: ctx.now }, select: { id: true } });
     await recordDealAudit(tx, SYSTEM, deal.id, { action: "created", after: { ...row, stageName: stage.name, source: null } });
 
-    if (card.inHomeWeek && ctx.inHomeFieldId) {
-      await tx.salesCustomFieldValue.create({ data: { fieldId: ctx.inHomeFieldId, dealId: deal.id, value: card.inHomeWeek } });
+    const values = [...(card.inHomeWeek ? [{ fieldKey: IN_HOME_WEEK_FIELD_KEY, value: card.inHomeWeek }] : []), ...seedGateValues(card)];
+    for (const { fieldKey, value } of values) {
+      // seedProblems stopped the run before any write if one of these fields is missing.
+      const field = ctx.fields.get(fieldKey);
+      if (!field) throw new Error(`The "${fieldKey}" field is not set up. Run scripts/seed-sales.ts first.`);
+      await tx.salesCustomFieldValue.create({ data: { fieldId: field.id, dealId: deal.id, value } });
       await recordDealAudit(tx, SYSTEM, deal.id, {
         action: "field_changed",
-        before: { fieldKey: IN_HOME_WEEK_FIELD_KEY, label: "In-Home Week", value: null },
-        after: { fieldKey: IN_HOME_WEEK_FIELD_KEY, label: "In-Home Week", value: card.inHomeWeek },
+        before: { fieldKey, label: field.label, value: null },
+        after: { fieldKey, label: field.label, value },
       });
     }
 
@@ -150,10 +166,11 @@ async function main() {
   console.log(owner.note);
   if (!owner.member) throw new Error("No owner could be chosen. Nothing was written.");
 
-  const inHomeField = await prisma.salesCustomField.findFirst({
-    where: { key: IN_HOME_WEEK_FIELD_KEY, entity: "DEAL", archivedAt: null },
-    select: { id: true },
+  const fieldRows = await prisma.salesCustomField.findMany({
+    where: { key: { in: [IN_HOME_WEEK_FIELD_KEY, ...SEED_REQUIRED_FIELD_KEYS] }, entity: "DEAL", archivedAt: null },
+    select: { id: true, key: true, label: true },
   });
+  const fields = new Map(fieldRows.map((field) => [field.key, { id: field.id, label: field.label }]));
 
   const titles = planCards([]).map((entry) => entry.card.title);
   const existing = await prisma.salesDeal.findMany({
@@ -162,8 +179,8 @@ async function main() {
   });
   const plan = planCards(existing.map((deal) => deal.title));
 
-  // Stop before writing anything when the setup cannot hold a card (a missing stage or the In-Home Week field).
-  const problems = seedProblems(plan, new Set(stages.keys()), inHomeField !== null);
+  // Stop before writing anything when the setup cannot hold a card (a missing stage, or a field: In-Home Week, the gate flags, Product).
+  const problems = seedProblems(plan, new Set(stages.keys()), new Set(fields.keys()));
   if (problems.length > 0) throw new Error(`Cannot continue, nothing was written:\n${problems.join("\n")}`);
 
   console.log(`\nOwner used: ${owner.member.email}${owner.fallback ? " (FALLBACK)" : ""}`);
@@ -192,6 +209,7 @@ async function main() {
         card.title,
         `stage: ${stageName}`,
         `in-home: ${card.inHomeWeek ?? "none"}`,
+        ...(seedGateValues(card).length > 0 ? ["signed agreement: Yes, payment processed: Yes"] : []),
         ...(card.artDue ? [`art due: ${card.artDue}`] : []),
         ...(card.revisitAt ? [`revisit: ${card.revisitAt}`] : []),
         `organization: ${dryRunOrganizationNote(plan, index, existingOrganizationKeys)}`,
@@ -207,7 +225,7 @@ async function main() {
 
   console.log(CHECK_IS_APP_WIDE_NOTE);
   const now = new Date();
-  const ctx = { ownerId: owner.member.id, pipelineId: pipeline.id, stages, inHomeFieldId: inHomeField?.id ?? null, now };
+  const ctx = { ownerId: owner.member.id, pipelineId: pipeline.id, stages, fields, now };
   let created = 0;
   let skipped = 0;
   for (const { card, action } of plan) {

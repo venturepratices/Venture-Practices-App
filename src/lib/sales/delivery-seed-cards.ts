@@ -3,7 +3,9 @@
 // writes these (scripts/seed-delivery-cards.ts) is run by DJ against the real
 // database, dry-run first.
 
+import { IN_HOME_WEEK_FIELD_KEY } from "@/lib/sales/constants";
 import { nameKey } from "@/lib/sales/contact-keys";
+import { DELIVERY_GATE_FIELD_KEYS } from "@/lib/sales/rules";
 
 /** The Sales member who owns every seeded card. */
 export const SEED_OWNER_EMAIL = "rortiz@venturepractices.com";
@@ -82,19 +84,47 @@ export const CHECK_IS_APP_WIDE_NOTE =
 /** Printed when the check throws after the cards were written. */
 export const CHECK_FAILED_NOTE = "The cards are saved. The daily check will catch up.";
 
+/** Client Delivery stages at or after Production (seed-data.ts order): a card there has passed the gate. */
+const PAST_GATE_STAGE_KEYS: ReadonlySet<string> = new Set(["production", "first-mailing-live", "reporting"]);
+
 /**
- * What stops the run before anything is written: a stage the pipeline lacks, or
- * the In-Home Week field not being set up, for a card that would be created.
+ * The deal fields every run needs set up (by scripts/seed-sales.ts): the two
+ * gate flags the seed writes, and Product, which Create delivery card copies.
  */
-export function seedProblems(plan: PlannedCard[], stageKeys: ReadonlySet<string>, hasInHomeField: boolean): string[] {
-  return plan
-    .filter((entry) => entry.action === "create")
-    .flatMap((entry) => [
+export const SEED_REQUIRED_FIELD_KEYS = [...DELIVERY_GATE_FIELD_KEYS, "product"] as const;
+
+/**
+ * The gate flags a seeded card starts with. A card placed at or after
+ * Production (Piedmont and Landmark, at Reporting) belongs to an existing, paid
+ * client: its agreement is signed and its payment processed, so both flags say
+ * "Yes", as if it had passed the Payment Confirmed gate in the app. A card
+ * before Production gets none: the team sets them as the client signs and pays.
+ */
+export function seedGateValues(card: DeliveryCardSeed): { fieldKey: string; value: string }[] {
+  return PAST_GATE_STAGE_KEYS.has(card.stageKey) ? DELIVERY_GATE_FIELD_KEYS.map((fieldKey) => ({ fieldKey, value: "Yes" })) : [];
+}
+
+/**
+ * What stops the run before anything is written, when at least one card would
+ * be created: a deal field every run needs (the gate flags and Product) not set
+ * up, named once; a stage the pipeline lacks, or the In-Home Week field not set
+ * up, named for each card that would be created. `fieldKeys` holds the keys of
+ * the deal fields that exist and are not archived.
+ */
+export function seedProblems(plan: PlannedCard[], stageKeys: ReadonlySet<string>, fieldKeys: ReadonlySet<string>): string[] {
+  const creating = plan.filter((entry) => entry.action === "create");
+  if (creating.length === 0) return [];
+  return [
+    ...SEED_REQUIRED_FIELD_KEYS.filter((key) => !fieldKeys.has(key)).map(
+      (key) => `The "${key}" field is not set up. Run scripts/seed-sales.ts first.`,
+    ),
+    ...creating.flatMap((entry) => [
       ...(stageKeys.has(entry.card.stageKey) ? [] : [`${entry.card.title}: no stage "${entry.card.stageKey}"`]),
-      ...(entry.card.inHomeWeek && !hasInHomeField
+      ...(entry.card.inHomeWeek && !fieldKeys.has(IN_HOME_WEEK_FIELD_KEY)
         ? [`${entry.card.title}: the In-Home Week field is not set up. Run scripts/seed-sales.ts first.`]
         : []),
-    ]);
+    ]),
+  ];
 }
 
 /**

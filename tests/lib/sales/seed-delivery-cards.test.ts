@@ -9,6 +9,7 @@ import {
   CHECK_FAILED_NOTE,
   dryRunOrganizationNote,
   planCards,
+  seedGateValues,
   seedProblems,
   SEED_LOCK_NAME,
   SEED_OWNER_EMAIL,
@@ -170,14 +171,16 @@ describe("planCards", () => {
 
 describe("seedProblems (E2)", () => {
   const STAGES = new Set(["agreement-signed", "creative-and-approvals", "reporting"]);
+  const FIELDS = new Set(["in-home-week", "signed-agreement", "payment-processed", "product"]);
+  const without = (key: string) => new Set([...FIELDS].filter((field) => field !== key));
   const plan = planCards([]);
 
-  it("finds nothing wrong when every stage and the In-Home Week field are there", () => {
-    expect(seedProblems(plan, STAGES, true)).toEqual([]);
+  it("finds nothing wrong when every stage and field are there", () => {
+    expect(seedProblems(plan, STAGES, FIELDS)).toEqual([]);
   });
 
   it("says to run scripts/seed-sales.ts first when the In-Home Week field is not set up, once for each card that needs it", () => {
-    const problems = seedProblems(plan, STAGES, false);
+    const problems = seedProblems(plan, STAGES, without("in-home-week"));
     expect(problems).toHaveLength(5);
     expect(problems[0]).toBe("Piedmont — Mailing 01: the In-Home Week field is not set up. Run scripts/seed-sales.ts first.");
     expect(problems.every((line) => line.endsWith("Run scripts/seed-sales.ts first."))).toBe(true);
@@ -187,11 +190,52 @@ describe("seedProblems (E2)", () => {
 
   it("names a missing stage, and only for a card that would be created", () => {
     const withoutReporting = new Set(["agreement-signed", "creative-and-approvals"]);
-    expect(seedProblems(plan, withoutReporting, true)).toEqual([
+    expect(seedProblems(plan, withoutReporting, FIELDS)).toEqual([
       'Piedmont — Mailing 01: no stage "reporting"',
       'Landmark — Mailing 01: no stage "reporting"',
     ]);
-    expect(seedProblems(planCards(["Piedmont — Mailing 01", "Landmark — Mailing 01"]), withoutReporting, true)).toEqual([]);
+    expect(seedProblems(planCards(["Piedmont — Mailing 01", "Landmark — Mailing 01"]), withoutReporting, FIELDS)).toEqual([]);
+  });
+
+  it.each(["signed-agreement", "payment-processed", "product"])("stops when the %s field is not set up (M2)", (key) => {
+    expect(seedProblems(plan, STAGES, without(key))).toEqual([`The "${key}" field is not set up. Run scripts/seed-sales.ts first.`]);
+  });
+
+  it("names every missing field once, not once per card", () => {
+    expect(seedProblems(plan, STAGES, new Set(["in-home-week"]))).toEqual([
+      'The "signed-agreement" field is not set up. Run scripts/seed-sales.ts first.',
+      'The "payment-processed" field is not set up. Run scripts/seed-sales.ts first.',
+      'The "product" field is not set up. Run scripts/seed-sales.ts first.',
+    ]);
+  });
+
+  it("has nothing to stop when every card already exists", () => {
+    const done = planCards(buildDeliveryCards().map((card) => card.title));
+    expect(seedProblems(done, STAGES, new Set())).toEqual([]);
+  });
+});
+
+describe("seedGateValues (M1)", () => {
+  const YES = [
+    { fieldKey: "signed-agreement", value: "Yes" },
+    { fieldKey: "payment-processed", value: "Yes" },
+  ];
+
+  it("marks the agreement signed and the payment processed on the cards at or past Production: Piedmont and Landmark", () => {
+    expect(seedGateValues(byTitle("Piedmont — Mailing 01"))).toEqual(YES);
+    expect(seedGateValues(byTitle("Landmark — Mailing 01"))).toEqual(YES);
+  });
+
+  it("gives the cards before Production no gate values", () => {
+    for (const title of ["Kings Mountain — Mailing 01", "Lumos Dental Studio — Mailing 01", "Lumos Dental Studio — Mailing 02", "Lumos Dental Studio — Mailing 03"]) {
+      expect(seedGateValues(byTitle(title)), title).toEqual([]);
+    }
+  });
+
+  it("treats every stage from Production on as past the gate, and every stage before it as not", () => {
+    const at = (stageKey: string) => seedGateValues({ ...byTitle("Piedmont — Mailing 01"), stageKey } as Parameters<typeof seedGateValues>[0]);
+    for (const key of ["production", "first-mailing-live", "reporting"]) expect(at(key), key).toEqual(YES);
+    for (const key of ["agreement-signed", "payment-confirmed", "onboarding", "creative-and-approvals"]) expect(at(key), key).toEqual([]);
   });
 });
 
