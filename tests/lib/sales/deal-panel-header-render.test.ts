@@ -303,3 +303,40 @@ describe("deal details: a delivery card (Task 7)", () => {
     expect(html).not.toContain(">Address</dt>");
   });
 });
+
+// --- Final fix wave: F1 (handoff button on won deals) and F4 (no cross-family moves from a delivery card) ---
+
+describe("deal panel header: Create delivery card (F1)", () => {
+  it.each(["OPEN", "WON"] as const)("shows it on a %s Sales deal", (status) => {
+    expect(render(panel({ status, stageId: status === "WON" ? "s5" : "s3" }))).toMatch(/>Create delivery card<\/button>/);
+  });
+
+  it("hides it on a lost Sales deal", () => {
+    expect(render(panel({ status: "LOST", stageId: "s3", lostReason: "Price" }))).not.toContain("Create delivery card");
+  });
+
+  it("keeps it disabled for someone who cannot edit the deal", () => {
+    const html = render({ ...panel({ status: "WON", stageId: "s5" }), canEdit: false });
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Create delivery card<\/button>/);
+  });
+
+  it("hides it on a Consulting deal and on a delivery card", () => {
+    const consulting = { ...panel(), pipeline: { id: "p2", key: "consulting", name: "Consulting", kind: "CONSULTING" as const } };
+    expect(render(consulting)).not.toContain("Create delivery card");
+    expect(render(deliveryPanel())).not.toContain("Create delivery card");
+  });
+});
+
+describe("deal panel header: Move pipeline and Hot 100 (F4)", () => {
+  it("shows both on an open Sales deal", () => {
+    const html = render(panel());
+    expect(html).toMatch(/>Move pipeline<\/button>/);
+    expect(html).toContain("Hot 100");
+  });
+
+  it("hides both on an open delivery card", () => {
+    const html = render(deliveryPanel());
+    expect(html).not.toContain("Move pipeline");
+    expect(html).not.toContain("Hot 100");
+  });
+});

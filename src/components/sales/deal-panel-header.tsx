@@ -140,10 +140,14 @@ export function DealPanelHeader({
         <OwnerPicker data={data} onChanged={onChanged} />
 
         <span className="ml-auto flex gap-1.5 max-sm:ml-0 max-sm:w-full">
-          {/* Hands a Sales deal off to Client Delivery: shown to everyone, pressable by the owner or an admin. */}
-          {open && pipeline.kind === "SALES" ? <DeliveryHandoffButton dealId={deal.id} canEdit={canEdit} /> : null}
-          {open && canEdit ? <HotHundredAddButton dealId={deal.id} /> : null}
-          {open && canEdit ? (
+          {/* Hands a Sales deal off to Client Delivery: shown to everyone, pressable by the owner or an admin.
+              Won deals too (Contract Signed and Sent to Onboarding are won stages); never a lost one (F1). */}
+          {pipeline.kind === "SALES" && deal.status !== "LOST" ? (
+            <DeliveryHandoffButton dealId={deal.id} canEdit={canEdit} />
+          ) : null}
+          {/* A delivery card reaches delivery only through Create delivery card and is not a Hot 100 prospect (F4). */}
+          {open && canEdit && !delivery ? <HotHundredAddButton dealId={deal.id} /> : null}
+          {open && canEdit && !delivery ? (
             <Button
               size="sm"
               variant="outline"
