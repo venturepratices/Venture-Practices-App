@@ -32,7 +32,7 @@ export async function GET(request: Request) {
   const now = new Date();
   let failed = false;
   let missed = { moved: 0, meetingsMarked: 0 };
-  let delivery = { planCreated: 0, flagCreated: 0 };
+  let delivery = { planCreated: 0, flagCreated: 0, failed: 0 };
 
   try {
     missed = await applyMissedMeetingRule(now);
@@ -43,6 +43,14 @@ export async function GET(request: Request) {
   }
   try {
     delivery = await runDeliveryCheck(now);
+    // A card that failed was logged and skipped (tomorrow's run tries it again), but it must not stay silent.
+    if (delivery.failed > 0) {
+      failed = true;
+      await reportCronFailure(
+        "sales-delivery-check",
+        new Error(`${delivery.failed} Client Delivery ${delivery.failed === 1 ? "card" : "cards"} failed the in-home-week check.`),
+      );
+    }
   } catch (error) {
     failed = true;
     console.error("Sales in-home-week check failed:", error instanceof Error ? error.message : "unknown error");
@@ -50,5 +58,6 @@ export async function GET(request: Request) {
   }
 
   scheduleGhlDrain();
-  return NextResponse.json({ ok: !failed, ...missed, ...delivery }, { status: failed ? 500 : 200 });
+  const { failed: deliveryCardsFailed, ...deliveryCounts } = delivery;
+  return NextResponse.json({ ok: !failed, ...missed, ...deliveryCounts, deliveryCardsFailed }, { status: failed ? 500 : 200 });
 }

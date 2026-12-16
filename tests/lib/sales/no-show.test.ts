@@ -64,6 +64,8 @@ const state = {
   /** Makes one of the route's two jobs throw, to prove a failure in one never hides the other's result. */
   noShowFails: false,
   deliveryFails: false,
+  /** Open Client Delivery cards the in-home-week check finds (none by default). */
+  deliveryCards: [] as Row[],
 };
 
 /** Applies the rule's imported-meeting exclusion the way Postgres would. */
@@ -89,6 +91,8 @@ const db = {
         return state.missed.filter((m) => ids.includes(m.id as string) && m.doneAt === null && m.archivedAt === null);
       }
       if (args.where.type === "MEETING") return state.missed.filter((m) => keptByImportBoundary(m, args.where));
+      // The in-home-week check's read of its cards' rule tasks: none here.
+      if (args.where.OR) return [];
       const createdBy = (args.where.createdBy as { in: string[] }).in;
       return state.open.filter(
         (a) => a.dealId === args.where.dealId && createdBy.includes(a.createdBy as string) && a.doneAt === null && a.archivedAt === null,
@@ -107,7 +111,7 @@ const db = {
     // The daily in-home-week check's read of open Client Delivery cards: none here, so it makes nothing.
     findMany: vi.fn<(args: Args) => Promise<Row[]>>(async () => {
       if (state.deliveryFails) throw new Error("database unreachable");
-      return [];
+      return state.deliveryCards;
     }),
     findFirst: vi.fn(async (args: Args) => {
       if (state.failing.has(args.where.id as string)) throw new Error("connection reset");
@@ -137,6 +141,7 @@ const db = {
     }),
   },
   salesAuditLog: { create: vi.fn(async (args: { data: Row }) => state.audits.push(args.data)) },
+  $executeRaw: vi.fn(async () => 0),
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -173,6 +178,7 @@ beforeEach(() => {
   state.importRuns = [];
   state.noShowFails = false;
   state.deliveryFails = false;
+  state.deliveryCards = [];
   reportCronFailure.mockClear();
 });
 
@@ -458,7 +464,7 @@ describe("GET /api/cron/sales-no-show", () => {
     const res = await get({ authorization: "Bearer s3cret" });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, moved: 1, meetingsMarked: 1, planCreated: 0, flagCreated: 0 });
+    expect(await res.json()).toEqual({ ok: true, moved: 1, meetingsMarked: 1, planCreated: 0, flagCreated: 0, deliveryCardsFailed: 0 });
     expect(db.salesDeal.updateMany.mock.calls[0][0].data).toEqual({ stageId: "s3", stageEnteredAt: now });
     expect(cronRoute.runtime).toBe("nodejs");
     expect(cronRoute.dynamic).toBe("force-dynamic");
@@ -480,6 +486,30 @@ describe("GET /api/cron/sales-no-show", () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toMatchObject({ ok: false, moved: 1, meetingsMarked: 1 });
     expect(reportCronFailure).toHaveBeenCalledWith("sales-delivery-check", expect.any(Error));
+  });
+
+  it("a card that fails its check is counted, reported to Sentry once, and answers 500 (the others still ran)", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    state.deliveryCards = [
+      { id: "c1", ownerId: "r", organizationId: null, customValues: [] },
+      { id: "c2", ownerId: "r", organizationId: null, customValues: [] },
+    ];
+    state.failing = new Set(["c1", "c2"]);
+    const res = await get({ authorization: "Bearer s3cret" });
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ ok: false, moved: 1, meetingsMarked: 1, deliveryCardsFailed: 2 });
+    expect(reportCronFailure).toHaveBeenCalledTimes(1);
+    expect(reportCronFailure).toHaveBeenCalledWith("sales-delivery-check", expect.objectContaining({ message: "2 Client Delivery cards failed the in-home-week check." }));
+  });
+
+  it("reports nothing when every card was checked", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    state.deliveryCards = [{ id: "c1", ownerId: "r", organizationId: null, customValues: [] }];
+    const res = await get({ authorization: "Bearer s3cret" });
+
+    expect(res.status).toBe(200);
+    expect(reportCronFailure).not.toHaveBeenCalled();
   });
 
   it("a failed missed-meeting rule is reported and answers 500, yet the in-home-week check still runs", async () => {

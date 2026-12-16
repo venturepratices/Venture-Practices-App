@@ -126,7 +126,7 @@ const db = {
     }),
   },
   salesAuditLog: { create: vi.fn(async (args: { data: Row }) => state.audits.push(args.data)) },
-  $executeRaw: vi.fn(async () => 0),
+  $executeRaw: vi.fn(async (..._args: unknown[]) => 0),
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -451,10 +451,31 @@ describe("setDealField: In-Home Week (the next-plan rule)", () => {
     expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 
-  it("takes the card's lock before checking again, so a simultaneous daily check cannot double the task", async () => {
+  it("takes the card's lock before it reads anything that decides what to close or make, so a simultaneous daily check cannot double the task", async () => {
+    state.activities = [PLAN_TASK];
     await set("2026-12-01");
 
-    expect(db.$executeRaw).toHaveBeenCalled();
+    // The lock is named for the card, and it is the first thing the rule does: before the read of the old tasks.
+    expect(db.$executeRaw.mock.calls[0].slice(1)).toEqual(["delivery-check:d1"]);
+    const lockedAt = db.$executeRaw.mock.invocationCallOrder[0];
+    expect(lockedAt).toBeLessThan(db.salesActivity.findMany.mock.invocationCallOrder[0]);
+    expect(lockedAt).toBeLessThan(db.salesActivity.updateMany.mock.invocationCallOrder[0]);
+  });
+
+  it("a plan task finished earlier does not stop the new date from getting a fresh one (the value counts as set now)", async () => {
+    // Done on Nov 1, before this edit: it belonged to the old date, so the new date within 60 days needs its own task.
+    state.activities = [{ ...PLAN_TASK, doneAt: new Date("2026-11-01T15:00:00Z") }];
+    await set("2026-12-20");
+
+    expect(db.salesActivity.create).toHaveBeenCalledTimes(1);
+    expect(db.salesActivity.create.mock.calls[0][0].data).toMatchObject({
+      subject: "Build the next mailing plan",
+      createdBy: "rule:next-plan",
+      dealId: "d1",
+      ownerId: "r",
+    });
+    expect(open().filter((a) => a.createdBy === "rule:next-plan")).toHaveLength(1);
+    expect(state.audits.map((row) => row.action)).toEqual(["field_changed", "activity_added"]);
   });
 
   it("closes the rule tasks of a card that is no longer open, without making a new one", async () => {
@@ -494,6 +515,8 @@ describe("setDealField: In-Home Week (the next-plan rule)", () => {
   });
 
   it("a card with no organization makes the task without looking for siblings", async () => {
+    state.deal = { ...state.deal, organizationId: null };
+    state.siblings = [{ id: "d2", organizationId: null, status: "OPEN", archivedAt: null, inHomeWeek: "2027-03-21" }];
     await set("2026-12-01");
 
     expect(db.salesActivity.create).toHaveBeenCalledTimes(1);

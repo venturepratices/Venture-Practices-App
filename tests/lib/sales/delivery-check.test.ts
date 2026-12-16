@@ -26,6 +26,9 @@ const state = {
   hideFromBatch: false,
   /** Hides sibling cards from the batched read, so only the in-transaction re-check can see them. */
   hideSiblingsFromBatch: false,
+  /** How many page reads of the cards so far, and what happens just before the second one. */
+  pageReads: 0,
+  betweenPages: null as (() => void) | null,
 };
 
 const SET_ON = new Date("2026-12-01T15:00:00Z");
@@ -75,10 +78,13 @@ const db = {
         const orgs = (args.where.organizationId as { in: string[] }).in;
         return state.deals.filter((d) => orgs.includes(d.organizationId as string) && isOpenDeliveryCard(d)).map(shape);
       }
-      const rows = state.deals.filter((d) => eligible(d, args.where)).sort((a, b) => String(a.id).localeCompare(String(b.id)));
-      const cursor = args.cursor as { id: string } | undefined;
-      const start = cursor ? rows.findIndex((d) => d.id === cursor.id) + (args.skip as number) : 0;
-      return rows.slice(start, start + (args.take as number)).map(shape);
+      state.pageReads += 1;
+      if (state.pageReads > 20) throw new Error("The check kept reading the same page: paging does not advance.");
+      if (state.pageReads === 2) state.betweenPages?.();
+      // Keyset paging: the next page is every matching card after the last id seen.
+      const after = (args.where.id as { gt: string } | undefined)?.gt;
+      const live = state.deals.filter((d) => eligible(d, args.where)).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      return live.filter((d) => after === undefined || String(d.id) > after).slice(0, args.take as number).map(shape);
     }),
     findFirst: vi.fn(async (args: Args) => {
       if (args.where.organizationId !== undefined) {
@@ -120,7 +126,7 @@ const db = {
     }),
   },
   salesAuditLog: { create: vi.fn(async (args: { data: Row }) => state.audits.push(args.data)) },
-  $executeRaw: vi.fn(async () => 0),
+  $executeRaw: vi.fn(async (..._args: unknown[]) => 0),
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -144,6 +150,8 @@ beforeEach(() => {
   state.failing = new Set();
   state.hideFromBatch = false;
   state.hideSiblingsFromBatch = false;
+  state.pageReads = 0;
+  state.betweenPages = null;
 });
 
 describe("inHomeWeekTrigger", () => {
@@ -189,7 +197,7 @@ describe("runDeliveryCheck", () => {
   it("makes one 'Build the next mailing plan' task due today for the card owner when the date is within 60 days", async () => {
     state.deals = [deal("d1", { inHomeWeek: "2027-02-14" })];
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 1, flagCreated: 0 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 1, flagCreated: 0, failed: 0 });
 
     expect(db.salesActivity.create.mock.calls[0][0].data).toEqual({
       type: "TASK",
@@ -227,7 +235,7 @@ describe("runDeliveryCheck", () => {
   it("leaves a card alone when the date is more than 60 days away", async () => {
     state.deals = [deal("d1", { inHomeWeek: "2027-02-15" })];
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0, failed: 0 });
     expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 
@@ -235,7 +243,7 @@ describe("runDeliveryCheck", () => {
     state.deals = [deal("d1", { inHomeWeek: "2027-02-14" })];
     state.activities = [activity("a1", "d1", { subject: "Build the next mailing plan", createdBy: "rule:next-plan" })];
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0, failed: 0 });
     expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 
@@ -267,7 +275,7 @@ describe("runDeliveryCheck", () => {
   it("flags a card with no date: 'Add the in-home date' due in 7 days", async () => {
     state.deals = [deal("d1")];
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 1 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 1, failed: 0 });
 
     expect(db.salesActivity.create.mock.calls[0][0].data).toEqual({
       type: "TASK",
@@ -285,7 +293,7 @@ describe("runDeliveryCheck", () => {
     state.deals = [deal("d1")];
     state.activities = [activity("a1", "d1", { type: "CALL", subject: "Call the practice" })];
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0, failed: 0 });
   });
 
   it("flags a card whose only activities are finished or archived", async () => {
@@ -314,15 +322,15 @@ describe("runDeliveryCheck", () => {
       deal("left", { ownerIsMember: false }),
     ];
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0, failed: 0 });
     expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 
   it("is idempotent: a second run creates nothing", async () => {
     state.deals = [deal("plan", { inHomeWeek: "2027-02-14" }), deal("flag")];
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 1, flagCreated: 1 });
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 1, flagCreated: 1, failed: 0 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0, failed: 0 });
     expect(created()).toHaveLength(2);
   });
 
@@ -331,7 +339,7 @@ describe("runDeliveryCheck", () => {
     state.activities = [activity("a1", "d1", { createdBy: "rule:next-plan" })];
     state.hideFromBatch = true;
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 0, failed: 0 });
     expect(db.salesActivity.create).not.toHaveBeenCalled();
     expect(db.$executeRaw).toHaveBeenCalled();
   });
@@ -349,10 +357,57 @@ describe("runDeliveryCheck", () => {
     state.deals = [deal("a"), deal("b")];
     state.failing = new Set(["a"]);
 
-    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 1 });
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 1, failed: 1 });
     expect(db.$transaction).toHaveBeenCalledTimes(2);
     expect(created().map((row) => row.dealId)).toEqual(["b"]);
     expect(console.error).toHaveBeenCalled();
+  });
+
+  it("logs only the failure's message for a card that fails, never the whole error", async () => {
+    state.deals = [deal("a")];
+    state.failing = new Set(["a"]);
+
+    vi.mocked(console.error).mockClear();
+    await runDeliveryCheck(now, db as never);
+
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith("Sales delivery check failed for card a:", "connection reset");
+  });
+
+  it("counts every card that fails, so the cron can report it", async () => {
+    state.deals = [deal("a"), deal("b"), deal("c")];
+    state.failing = new Set(["a", "c"]);
+
+    expect(await runDeliveryCheck(now, db as never)).toEqual({ planCreated: 0, flagCreated: 1, failed: 2 });
+  });
+
+  it("takes the card's lock before it re-reads the card, so the re-read cannot be stale", async () => {
+    state.deals = [deal("d1")];
+
+    await runDeliveryCheck(now, db as never);
+
+    // (The rule asks for the same lock again; holding it twice in one transaction is harmless.)
+    expect(db.$executeRaw.mock.calls[0].slice(1)).toEqual(["delivery-check:d1"]);
+    const cardRead = db.salesDeal.findFirst.mock.invocationCallOrder[0];
+    expect(db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(cardRead);
+  });
+
+  it("pages by id, so a card that stops matching between pages cannot make the next card be skipped", async () => {
+    // 201 cards: page one is c000 to c199 and ends on c199. That card is closed before page two is read.
+    state.deals = Array.from({ length: 201 }, (_, index) => deal(`c${String(index).padStart(3, "0")}`));
+    state.betweenPages = () => {
+      Object.assign(state.deals[199], { status: "WON" });
+    };
+
+    const result = await runDeliveryCheck(now, db as never);
+
+    // c199 was done with page one already; the point is that c200, the first card of page two, is not skipped.
+    expect(result).toEqual({ planCreated: 0, flagCreated: 201, failed: 0 });
+    expect(created().map((row) => row.dealId)).toContain("c200");
+    const secondPage = db.salesDeal.findMany.mock.calls.filter(([args]) => args.where.organizationId === undefined)[1][0];
+    expect(secondPage.where.id).toEqual({ gt: "c199" });
+    expect(secondPage).not.toHaveProperty("cursor");
+    expect(secondPage).not.toHaveProperty("skip");
   });
 });
 
@@ -368,14 +423,14 @@ describe("runDeliveryCheck: a later mailing already booked", () => {
   it("Feb 1: the first two cards are due but have later mailings, the third is not due yet: no task at all", async () => {
     state.deals = lumos();
 
-    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 0, failed: 0 });
     expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 
   it("Mar 1: only the last mailing (Apr 25, now inside 60 days) gets 'Build the next mailing plan'", async () => {
     state.deals = lumos();
 
-    expect(await runDeliveryCheck(new Date("2027-03-01T15:00:00Z"), db as never)).toEqual({ planCreated: 1, flagCreated: 0 });
+    expect(await runDeliveryCheck(new Date("2027-03-01T15:00:00Z"), db as never)).toEqual({ planCreated: 1, flagCreated: 0, failed: 0 });
     expect(created().map((row) => row.dealId)).toEqual(["lumos-3"]);
   });
 
@@ -418,7 +473,7 @@ describe("runDeliveryCheck: a later mailing already booked", () => {
   it("the no-date flag is unchanged by siblings", async () => {
     state.deals = [deal("a", { organizationId: "lumos" }), deal("b", { organizationId: "lumos", inHomeWeek: "2027-04-25" })];
 
-    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 1 });
+    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 1, failed: 0 });
   });
 
   it("reads every sibling in one query for the whole page, not one per card", async () => {
@@ -439,7 +494,7 @@ describe("runDeliveryCheck: a later mailing already booked", () => {
     state.deals = lumos();
     state.hideSiblingsFromBatch = true;
 
-    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 0 });
+    expect(await runDeliveryCheck(new Date("2027-02-01T15:00:00Z"), db as never)).toEqual({ planCreated: 0, flagCreated: 0, failed: 0 });
     expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 });

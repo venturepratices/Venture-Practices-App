@@ -148,6 +148,9 @@ export async function resetInHomeWeekChecks(
   inHomeWeek: string | null,
   now: Date,
 ): Promise<void> {
+  // The card's lock comes first, before any read that decides what to archive or make, so a daily
+  // run at the same moment cannot act on a read that is already out of date. No other lock is taken before it.
+  await lockNamesInTransaction(tx, [`delivery-check:${deal.id}`]);
   const stale = await tx.salesActivity.findMany({
     where: { dealId: deal.id, createdBy: { in: [NEXT_PLAN_RULE, NO_DATE_RULE] }, doneAt: null, archivedAt: null },
     select: { id: true, type: true, subject: true },
@@ -172,24 +175,28 @@ export async function resetInHomeWeekChecks(
  * their In-Home Week and one for their activities; only cards that need a task
  * get a transaction (their own, so one bad card rolls back alone and is tried
  * again tomorrow), which re-reads the card and its activities before writing.
- * Safe to run twice: the second run finds the first's tasks.
+ * Safe to run twice: the second run finds the first's tasks. `failed` counts the
+ * cards whose own transaction threw.
  */
-export async function runDeliveryCheck(now: Date, db: DeliveryDb = prisma): Promise<{ planCreated: number; flagCreated: number }> {
+export async function runDeliveryCheck(
+  now: Date,
+  db: DeliveryDb = prisma,
+): Promise<{ planCreated: number; flagCreated: number; failed: number }> {
   const cardWhere = {
     ...OPEN_DELIVERY_CARD,
     owner: SALES_MEMBER_WHERE,
   } satisfies Prisma.SalesDealWhereInput;
   const select = { id: true, ownerId: true, organizationId: true, customValues: IN_HOME_VALUE_SELECT } satisfies Prisma.SalesDealSelect;
 
-  const result = { planCreated: 0, flagCreated: 0 };
+  const result = { planCreated: 0, flagCreated: 0, failed: 0 };
   let cursor: string | null = null;
   for (;;) {
     const page: CardRow[] = await db.salesDeal.findMany({
-      where: cardWhere,
+      // Paged by id ("after the last one seen"), so a card that stops matching between pages cannot make the next one be skipped.
+      where: cursor ? { ...cardWhere, id: { gt: cursor } } : cardWhere,
       select,
       orderBy: { id: "asc" },
       take: DELIVERY_CHECK_PAGE,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
     if (page.length === 0) break;
 
@@ -225,7 +232,9 @@ export async function runDeliveryCheck(now: Date, db: DeliveryDb = prisma): Prom
       if (!neededKind(value?.value ?? null, value?.updatedAt ?? null, byDeal.get(card.id) ?? [], now, laterMailing)) continue;
       try {
         const kind = await db.$transaction(async (tx) => {
-          // Re-read the card: a person may have closed it, changed its owner or moved its date since the page was read.
+          // The card's lock first, then the re-read: a person may have closed it, changed its owner or moved
+          // its date since the page was read, and once the lock is held nobody can change that under us.
+          await lockNamesInTransaction(tx, [`delivery-check:${card.id}`]);
           const fresh = await tx.salesDeal.findFirst({ where: { id: card.id, ...cardWhere }, select });
           if (!fresh) return null;
           const current = fresh.customValues[0] ?? null;
@@ -234,8 +243,9 @@ export async function runDeliveryCheck(now: Date, db: DeliveryDb = prisma): Prom
         if (kind === "plan") result.planCreated += 1;
         if (kind === "flag") result.flagCreated += 1;
       } catch (error) {
-        // Logged and skipped; the card still needs its task, so tomorrow's run tries it again.
-        console.error(`Sales delivery check failed for card ${card.id}:`, error);
+        // Counted (the cron reports it), logged by message only and skipped; the card still needs its task, so tomorrow's run tries it again.
+        result.failed += 1;
+        console.error(`Sales delivery check failed for card ${card.id}:`, error instanceof Error ? error.message : "unknown error");
       }
     }
 
