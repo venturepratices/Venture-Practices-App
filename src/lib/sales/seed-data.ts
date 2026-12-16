@@ -49,7 +49,8 @@ export function kebab(text: string): string {
 
 type StageSpec = [name: string, probability: number, flag?: "won" | "lost" | "noShow"];
 
-function buildStages(specs: StageSpec[]): SeedStage[] {
+/** Delivery stages never rot: a delivery card waits on the client, not on a sales follow-up. */
+function buildStages(specs: StageSpec[], kind: SeedPipeline["kind"] = "SALES"): SeedStage[] {
   return specs.map(([name, probability, flag], index) => ({
     key: kebab(name),
     name,
@@ -59,7 +60,7 @@ function buildStages(specs: StageSpec[]): SeedStage[] {
     isLost: flag === "lost",
     requiresValue: name === "Proposal Sent",
     isNoShow: flag === "noShow",
-    rottingDays: flag === "won" || flag === "lost" ? null : DEFAULT_ROTTING_DAYS,
+    rottingDays: kind === "DELIVERY" || flag === "won" || flag === "lost" ? null : DEFAULT_ROTTING_DAYS,
   }));
 }
 
@@ -126,7 +127,7 @@ export const SALES_SEED_PIPELINES: SeedPipeline[] = [
       ["Production", DELIVERY_PROBABILITY],
       ["First Mailing Live", DELIVERY_PROBABILITY],
       ["Reporting", DELIVERY_PROBABILITY, "won"],
-    ]),
+    ], "DELIVERY"),
   },
   {
     key: "consulting-delivery",
@@ -139,12 +140,13 @@ export const SALES_SEED_PIPELINES: SeedPipeline[] = [
       ["Milestone Review", DELIVERY_PROBABILITY],
       ["Ongoing Advisory", DELIVERY_PROBABILITY],
       ["Renewal or Completion", DELIVERY_PROBABILITY, "won"],
-    ]),
+    ], "DELIVERY"),
   },
 ];
 
 const MAIL_PIPELINES = ["direct-mail", "new-mover-mail"];
 const CONSULTING_PIPELINES = ["marketing-agency"];
+const CLIENT_DELIVERY_PIPELINES = ["client-delivery"];
 
 type FieldSpec = Omit<SeedField, "key" | "position" | "options" | "pipelineKeys"> &
   Partial<Pick<SeedField, "options" | "pipelineKeys">>;
@@ -168,12 +170,18 @@ export const SALES_SEED_FIELDS: SeedField[] = buildFields([
     label: "How would you like to start?",
     entity: "DEAL",
     fieldType: "SELECT",
-    options: ["90-day trial", "Full program", "Not sure yet"],
+    // "Not sure yet" stays so deals that already say it are not orphaned.
+    options: ["Build My Annual Plan", "Start My 90-Day Trial", "Not sure yet"],
   },
   // 6.2 Direct Mail and New Mover Mail deals
   { label: "Territory Hold Expiry", entity: "DEAL", fieldType: "DATE", pipelineKeys: MAIL_PIPELINES },
   { label: "Mailing Count", entity: "DEAL", fieldType: "NUMBER", pipelineKeys: MAIL_PIPELINES },
-  { label: "Mailing Number", entity: "DEAL", fieldType: "NUMBER", pipelineKeys: MAIL_PIPELINES },
+  {
+    label: "Mailing Number",
+    entity: "DEAL",
+    fieldType: "NUMBER",
+    pipelineKeys: [...MAIL_PIPELINES, ...CLIENT_DELIVERY_PIPELINES],
+  },
   // 6.3 Consulting deals
   {
     label: "Engagement Type",
@@ -199,4 +207,27 @@ export const SALES_SEED_FIELDS: SeedField[] = buildFields([
   },
   { label: "Practice ZIP", entity: "LEAD", fieldType: "TEXT" },
   { label: "Practice Name", entity: "LEAD", fieldType: "TEXT" },
+  // 6.5 Delivery. "Product" is copied from the sales deal to the delivery card by key (delivery-handoff.ts).
+  {
+    label: "Product",
+    entity: "DEAL",
+    fieldType: "SELECT",
+    options: ["New Mover Market Lock", "Saturation", "Variable Data"],
+    pipelineKeys: [...MAIL_PIPELINES, ...CLIENT_DELIVERY_PIPELINES],
+  },
+  { label: "In-Home Week", entity: "DEAL", fieldType: "DATE", pipelineKeys: CLIENT_DELIVERY_PIPELINES },
+  {
+    label: "Signed agreement",
+    entity: "DEAL",
+    fieldType: "SELECT",
+    options: ["Yes", "No"],
+    pipelineKeys: CLIENT_DELIVERY_PIPELINES,
+  },
+  {
+    label: "Payment processed",
+    entity: "DEAL",
+    fieldType: "SELECT",
+    options: ["Yes", "No"],
+    pipelineKeys: CLIENT_DELIVERY_PIPELINES,
+  },
 ]);

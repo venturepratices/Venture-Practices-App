@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 // ensureSalesSeed takes the database as an argument, so no real database is used.
@@ -75,7 +78,7 @@ describe("seed data", () => {
       ["consulting-delivery", "DELIVERY"],
     ]);
     expect(SALES_SEED_PIPELINES.reduce((n, p) => n + p.stages.length, 0)).toBe(33);
-    expect(SALES_SEED_FIELDS).toHaveLength(11);
+    expect(SALES_SEED_FIELDS).toHaveLength(15);
   });
 
   it("gives Direct Mail 8 stages in order with the spec probabilities", () => {
@@ -120,15 +123,17 @@ describe("seed data", () => {
     ]);
   });
 
-  it("rots every open stage after 14 days and never a won or lost stage", () => {
+  it("rots every open sales and consulting stage after 14 days, and never a won, lost or delivery stage", () => {
     for (const p of SALES_SEED_PIPELINES) {
       for (const s of p.stages) {
-        expect(s.rottingDays, `${p.key}:${s.name}`).toBe(s.isWon || s.isLost ? null : 14);
+        const expected = p.kind === "DELIVERY" || s.isWon || s.isLost ? null : 14;
+        expect(s.rottingDays, `${p.key}:${s.name}`).toBe(expected);
       }
     }
     expect(byKey("direct-mail").stages.find((s) => s.name === "Contract Signed")!.rottingDays).toBeNull();
     expect(byKey("direct-mail").stages.find((s) => s.name === "Follow-Up")!.rottingDays).toBe(14);
     expect(byKey("marketing-agency").stages.find((s) => s.name === "Deal Lost Nurture")!.rottingDays).toBeNull();
+    expect(byKey("client-delivery").stages.find((s) => s.name === "Onboarding")!.rottingDays).toBeNull();
   });
 
   it("uses kebab-case stage keys that are unique within a pipeline", () => {
@@ -155,12 +160,13 @@ describe("seed data", () => {
     expect(f("how-would-you-like-to-start")).toMatchObject({
       label: "How would you like to start?",
       fieldType: "SELECT",
-      options: ["90-day trial", "Full program", "Not sure yet"],
+      options: ["Build My Annual Plan", "Start My 90-Day Trial", "Not sure yet"],
       pipelineKeys: [],
     });
-    for (const key of ["territory-hold-expiry", "mailing-count", "mailing-number"]) {
+    for (const key of ["territory-hold-expiry", "mailing-count"]) {
       expect(f(key).pipelineKeys).toEqual(["direct-mail", "new-mover-mail"]);
     }
+    expect(f("mailing-number").pipelineKeys).toEqual(["direct-mail", "new-mover-mail", "client-delivery"]);
     expect(f("mailing-count").fieldType).toBe("NUMBER");
     expect(f("mailing-number").fieldType).toBe("NUMBER");
     expect(f("territory-hold-expiry").fieldType).toBe("DATE");
@@ -182,14 +188,85 @@ describe("seed data", () => {
   });
 });
 
+describe("delivery fields", () => {
+  const f = (key: string) => SALES_SEED_FIELDS.find((x) => x.key === key)!;
+
+  it("adds Product, In-Home Week, Signed agreement and Payment processed", () => {
+    expect(f("product")).toMatchObject({
+      label: "Product",
+      entity: "DEAL",
+      fieldType: "SELECT",
+      options: ["New Mover Market Lock", "Saturation", "Variable Data"],
+      pipelineKeys: ["direct-mail", "new-mover-mail", "client-delivery"],
+    });
+    expect(f("in-home-week")).toMatchObject({
+      label: "In-Home Week",
+      entity: "DEAL",
+      fieldType: "DATE",
+      options: [],
+      pipelineKeys: ["client-delivery"],
+    });
+    for (const key of ["signed-agreement", "payment-processed"]) {
+      expect(f(key)).toMatchObject({
+        entity: "DEAL",
+        fieldType: "SELECT",
+        options: ["Yes", "No"],
+        pipelineKeys: ["client-delivery"],
+      });
+    }
+  });
+
+  it("keeps every field key unique and does not reuse the lead practice fields", () => {
+    const keys = SALES_SEED_FIELDS.map((x) => x.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    const dealKeys = SALES_SEED_FIELDS.filter((x) => x.entity === "DEAL").map((x) => x.key);
+    expect(dealKeys).not.toContain("practice-zip");
+    expect(dealKeys).not.toContain("practice-name");
+  });
+
+  it("carries the fields the delivery handoff copies", () => {
+    for (const key of ["product", "how-would-you-like-to-start"]) expect(f(key)).toBeDefined();
+  });
+});
+
+describe("delivery_fields migration", () => {
+  const sql = readFileSync(
+    join(process.cwd(), "prisma/migrations/20261216000001_delivery_fields/migration.sql"),
+    "utf8",
+  )
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("--"))
+    .join("\n");
+
+  it("only updates existing rows: it never deletes, drops or truncates", () => {
+    expect(sql).not.toMatch(/\b(DELETE|DROP|TRUNCATE|INSERT|ALTER)\b/i);
+    expect([...sql.matchAll(/^UPDATE "(\w+)"/gm)].map((m) => m[1])).toEqual([
+      "SalesCustomField",
+      "SalesCustomField",
+      "SalesCustomFieldValue",
+      "SalesCustomFieldValue",
+      "SalesStage",
+    ]);
+  });
+
+  it("remaps the old start answers to the seed's new options and clears delivery rotting", () => {
+    const start = SALES_SEED_FIELDS.find((x) => x.key === "how-would-you-like-to-start")!;
+    for (const option of start.options) expect(sql).toContain(option);
+    expect(sql).toContain("'Full program'");
+    expect(sql).toContain("'90-day trial'");
+    expect(sql).toMatch(/"rottingDays" = NULL[\s\S]*"kind" = 'DELIVERY'/);
+    expect(sql).toMatch(/NOT \('client-delivery' = ANY\("pipelineKeys"\)\)/);
+  });
+});
+
 describe("ensureSalesSeed", () => {
   it("creates everything on a fresh database, upserting by key and [pipelineId, key]", async () => {
     const { db, upserts, pipelines, stages, fields } = fakeDb();
     const result = await ensureSalesSeed(db as never);
-    expect(result).toEqual({ pipelines: 5, stages: 33, fields: 11 });
+    expect(result).toEqual({ pipelines: 5, stages: 33, fields: 15 });
     expect(pipelines).toHaveLength(5);
     expect(stages).toHaveLength(33);
-    expect(fields).toHaveLength(11);
+    expect(fields).toHaveLength(15);
 
     expect(upserts.pipelines[0]).toMatchObject({ where: { key: "direct-mail" } });
     expect(upserts.stages[0]).toMatchObject({
