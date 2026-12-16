@@ -1,14 +1,16 @@
 "use client";
 
 import { useDraggable } from "@dnd-kit/core";
+import { CalendarDays } from "lucide-react";
 
 import type { BoardCard, BoardStage } from "@/lib/sales/board";
 import { canChangeDeal } from "@/lib/sales/board-client";
 import { ACTIVITY_TYPE_LABELS } from "@/lib/sales/constants";
-import { daysInStage, formatMoney, isRotting, nextStepPill } from "@/lib/sales/format";
+import { daysInStage, formatDay, formatMoney, isRotting, nextStepPill } from "@/lib/sales/format";
+import { DELIVERY_GATE_MESSAGE } from "@/lib/sales/rules";
 import { cn } from "@/lib/utils";
 import { DealQuickActions, type CardActions, type DealsViewer } from "@/components/sales/deal-quick-actions";
-import { DaysPill, NextStepPill, OwnerAvatar } from "@/components/sales/sales-pills";
+import { DaysPill, GatePill, NextStepPill, OwnerAvatar, StatusPill } from "@/components/sales/sales-pills";
 
 // One deal on the board (mockup `.dcard`): name and value, person and monthly
 // value, then the next step, days in stage and the owner. Click or Enter opens
@@ -17,6 +19,44 @@ import { DaysPill, NextStepPill, OwnerAvatar } from "@/components/sales/sales-pi
 // menu (right-click, long-press, Shift+F10). Touch never drags, so swiping the
 // board sideways never picks a card up (Decision 11).
 
+/**
+ * How a card on a Delivery pipeline is drawn (null on Sales and Consulting):
+ * `gated` is a Client Delivery card before Production whose two gate flags are
+ * not both "Yes" yet.
+ */
+export type DeliveryFace = { gated: boolean } | null;
+
+/** "In-home Feb 7, 2027", or "No in-home date" when the card has none. */
+function inHomeText(inHomeWeek: string | null): string {
+  return inHomeWeek ? `In-home ${formatDay(inHomeWeek)}` : "No in-home date";
+}
+
+/**
+ * A delivery card (the delivery mockup's `.card`): the practice, the mailing's
+ * own name under it when it differs, the In-Home Week, then its status (and the
+ * gate while it applies), the next step and the owner. No money and no
+ * days-in-stage: delivery stages never rot and the revenue was counted in Sales.
+ */
+function DeliveryCardFace({ card, gated, now, ownerName }: { card: BoardCard; gated: boolean; now: Date; ownerName: string }) {
+  const practice = card.organizationName ?? card.title;
+  return (
+    <>
+      <span className="min-w-0 truncate text-[13px] font-semibold">{practice}</span>
+      {practice !== card.title ? <span className="min-w-0 truncate text-xs text-muted-foreground">{card.title}</span> : null}
+      <span className={cn("flex min-w-0 items-center gap-1 text-xs", !card.inHomeWeek && "text-muted-foreground")}>
+        <CalendarDays aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+        <span className="truncate tabular-nums">{inHomeText(card.inHomeWeek)}</span>
+      </span>
+      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+        <StatusPill status={card.status} />
+        {gated ? <GatePill title={DELIVERY_GATE_MESSAGE} /> : null}
+        <NextStepPill next={card.next} now={now} />
+        <OwnerAvatar id={card.ownerId} name={ownerName} className="ml-auto" />
+      </div>
+    </>
+  );
+}
+
 /** What the card shows; also drawn under the pointer while dragging. */
 export function DealCardFace({
   card,
@@ -24,13 +64,16 @@ export function DealCardFace({
   days,
   now,
   ownerName,
+  delivery,
 }: {
   card: BoardCard;
   rotting: boolean;
   days: number;
   now: Date;
   ownerName: string;
+  delivery: DeliveryFace;
 }) {
+  if (delivery) return <DeliveryCardFace card={card} gated={delivery.gated} now={now} ownerName={ownerName} />;
   const subtitle = card.personName ?? card.organizationName;
   return (
     <>
@@ -83,6 +126,7 @@ export function DealCard({
   ownerName,
   viewer,
   actions,
+  delivery,
 }: {
   card: BoardCard;
   stage: BoardStage;
@@ -91,6 +135,7 @@ export function DealCard({
   ownerName: string;
   viewer: DealsViewer;
   actions: CardActions;
+  delivery: DeliveryFace;
 }) {
   const canMove = card.status === "OPEN" && canChangeDeal(viewer, card);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -105,13 +150,27 @@ export function DealCard({
   const next = card.next
     ? `${ACTIVITY_TYPE_LABELS[card.next.type]} ${nextStepPill(new Date(card.next.dueAt), now, card.next.hasTime).label}`
     : "No next step";
-  const label = [
-    card.title,
-    formatMoney(card.valueCents),
-    next,
-    `${days} ${days === 1 ? "day" : "days"} in this stage${rotting ? ", idle too long" : ""}`,
-    `Owner ${ownerName}`,
-  ].join(", ");
+  const status = { OPEN: "Open", WON: "Won", LOST: "Lost" }[card.status];
+  const label = (
+    delivery
+      ? [
+          card.organizationName && card.organizationName !== card.title ? `${card.organizationName}, ${card.title}` : card.title,
+          inHomeText(card.inHomeWeek),
+          status,
+          delivery.gated ? "Gate: needs agreement and payment" : null,
+          next,
+          `Owner ${ownerName}`,
+        ]
+      : [
+          card.title,
+          formatMoney(card.valueCents),
+          next,
+          `${days} ${days === 1 ? "day" : "days"} in this stage${rotting ? ", idle too long" : ""}`,
+          `Owner ${ownerName}`,
+        ]
+  )
+    .filter((part) => part !== null)
+    .join(", ");
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget) return;
@@ -146,7 +205,7 @@ export function DealCard({
           isDragging && "opacity-40",
         )}
       >
-        <DealCardFace card={card} rotting={rotting} days={days} now={now} ownerName={ownerName} />
+        <DealCardFace card={card} rotting={rotting} days={days} now={now} ownerName={ownerName} delivery={delivery} />
       </div>
     </DealQuickActions>
   );

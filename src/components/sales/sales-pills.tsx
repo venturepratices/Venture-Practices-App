@@ -1,4 +1,4 @@
-import { Clock, Coffee, Flag, Mail, Phone, SquareCheck, TriangleAlert, Users, type LucideIcon } from "lucide-react";
+import { Clock, Coffee, Flag, Lock, Mail, Phone, SquareCheck, TriangleAlert, Users, type LucideIcon } from "lucide-react";
 
 import type { SalesActivityType } from "@/generated/prisma/enums";
 import { initials } from "@/lib/sales/board-client";
@@ -91,7 +91,33 @@ export function DaysPill({ days, rotting, className }: { days: number; rotting: 
   );
 }
 
-const AVATAR_TONES = ["bg-amber-300", "bg-teal-300", "bg-blue-300", "bg-violet-300"] as const;
+const STATUS_PILLS = {
+  OPEN: { label: "Open", tone: MUTED_TONE },
+  WON: { label: "Won", tone: "bg-status-success text-status-success-foreground" },
+  LOST: { label: "Lost", tone: "bg-status-danger text-status-danger-foreground" },
+} as const;
+
+/** A delivery card's status in words (mockup `.pill`): Open grey, Won green, Lost red. The word carries it, not the colour. */
+export function StatusPill({ status, className }: { status: "OPEN" | "WON" | "LOST"; className?: string }) {
+  const pill = STATUS_PILLS[status];
+  return <span className={cn(PILL, pill.tone, className)}>{pill.label}</span>;
+}
+
+/**
+ * Amber, with a lock: a Client Delivery card before Production whose signed
+ * agreement and processed payment are not both set yet (the Payment Confirmed
+ * hard gate). Says it in words; the title carries the full rule.
+ */
+export function GatePill({ title, className }: { title: string; className?: string }) {
+  return (
+    <span title={title} className={cn(PILL, "bg-status-warning text-status-warning-foreground", className)}>
+      <Lock aria-hidden="true" />
+      Gate: needs agreement + payment
+    </span>
+  );
+}
+
+const AVATAR_TONES =["bg-amber-300", "bg-teal-300", "bg-blue-300", "bg-violet-300"] as const;
 
 /** The owner's initials in a 22px circle, coloured the same for the same person everywhere. */
 export function OwnerAvatar({ id, name, className }: { id: string; name: string; className?: string }) {

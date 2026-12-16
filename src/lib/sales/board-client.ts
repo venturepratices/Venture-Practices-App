@@ -281,6 +281,11 @@ export function dealsSummary(totalCents: number, count: number): string {
   return `${formatMoney(totalCents)} · ${count} ${count === 1 ? "deal" : "deals"}`;
 }
 
+/** A Delivery pipeline's column or board summary: the card count alone ("1 card", "12 cards"), never money. */
+export function cardsSummary(count: number): string {
+  return `${count} ${count === 1 ? "card" : "cards"}`;
+}
+
 /** What a money box starts with: the stored value in dollars ("14400", "14400.50"), or blank for $0. */
 export function moneyInputValue(cents: number): string {
   if (cents <= 0) return "";

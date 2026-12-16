@@ -10,6 +10,7 @@ import {
   LEAD_TARGET_PIPELINE_KINDS,
   LIST_PAGE_SIZE,
 } from "@/lib/sales/constants";
+import { DELIVERY_GATE_FIELD_KEYS, deliveryGateCleared } from "@/lib/sales/rules";
 import { dateInputValue, endOfDay, startOfDay } from "@/lib/utils";
 
 // What the Deals page shows: the pipeline picker, the board's columns (or a
@@ -46,6 +47,8 @@ export type BoardCard = {
   ownerId: string;
   /** The card's In-Home Week ("YYYY-MM-DD"), set on Client Delivery cards; null when there is none. */
   inHomeWeek: string | null;
+  /** Both delivery gate flags (signed agreement, payment processed) say "Yes". Only Client Delivery cards read it. */
+  gateCleared: boolean;
   personName: string | null;
   organizationName: string | null;
   /** The earliest open activity, or null when nothing is scheduled (a stalled deal). `hasTime`: a clock time was chosen, so the pill shows it. */
@@ -88,6 +91,9 @@ export const BOARD_STAGE_SELECT = {
   rottingDays: true,
 } satisfies Prisma.SalesStageSelect;
 
+/** The deal fields a card face reads: In-Home Week and the Payment Confirmed gate's two flags. */
+const CARD_FIELD_KEYS = [IN_HOME_WEEK_FIELD_KEY, ...DELIVERY_GATE_FIELD_KEYS];
+
 const CARD_SELECT = {
   id: true,
   title: true,
@@ -97,8 +103,12 @@ const CARD_SELECT = {
   status: true,
   stageEnteredAt: true,
   ownerId: true,
-  // The In-Home Week value rides along in the same query (at most one row per card), never a read per card.
-  customValues: { where: { field: { key: IN_HOME_WEEK_FIELD_KEY, entity: "DEAL" } }, select: { value: true }, take: 1 },
+  // The In-Home Week value and the two gate flags ride along in the same query (at most three rows per card), never a read per card.
+  customValues: {
+    where: { field: { key: { in: CARD_FIELD_KEYS }, entity: "DEAL" } },
+    select: { value: true, field: { select: { key: true } } },
+    take: CARD_FIELD_KEYS.length,
+  },
   person: { select: { name: true } },
   organization: { select: { name: true } },
 } satisfies Prisma.SalesDealSelect;
@@ -229,6 +239,9 @@ async function loadNextSteps(db: BoardDb, dealIds: string[]): Promise<Map<string
 }
 
 function toCard(row: CardRow, nextSteps: Map<string, NextStep>): BoardCard {
+  const values: Record<string, string | null> = Object.fromEntries(
+    (row.customValues ?? []).map((stored) => [stored.field.key, stored.value]),
+  );
   return {
     id: row.id,
     title: row.title,
@@ -238,7 +251,8 @@ function toCard(row: CardRow, nextSteps: Map<string, NextStep>): BoardCard {
     status: row.status,
     stageEnteredAt: row.stageEnteredAt.toISOString(),
     ownerId: row.ownerId,
-    inHomeWeek: row.customValues?.[0]?.value ?? null,
+    inHomeWeek: values[IN_HOME_WEEK_FIELD_KEY] ?? null,
+    gateCleared: deliveryGateCleared(values),
     personName: row.person?.name ?? null,
     organizationName: row.organization?.name ?? null,
     next: nextSteps.get(row.id) ?? null,

@@ -10,6 +10,7 @@ import { hasActiveFilters, nextBoardQuery, savedViewPatch, savedViewSummary } fr
 import type { SavedBoardView } from "@/lib/sales/board-query";
 import { boardQueryToSearch } from "@/lib/sales/board-query";
 import { changePanelUrl, pageRendered, refreshAfterWrite } from "@/lib/sales/panel-url";
+import { stagesBeforeDeliveryGate } from "@/lib/sales/rules";
 import type { SavedViewItem } from "@/lib/sales/view-preference";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -62,6 +63,8 @@ export function DealsView({
   // during the load builds on the first instead of undoing it.
   const [controls, setControls] = useOptimistic({ ...query, pipeline: data.pipeline.key });
   const ownerNames = new Map(data.members.map((member) => [member.id, member.name]));
+  // Read among every live stage, so a Stage filter showing one column still knows where Production sits.
+  const gatedStageIds = stagesBeforeDeliveryGate(data.pipeline.key, data.stages);
   const filtered = hasActiveFilters(query);
   const empty = data.totals.count === 0;
 
@@ -242,6 +245,8 @@ export function DealsView({
             <DealsBoard
               columns={data.columns}
               pipelineKey={data.pipeline.key}
+              pipelineKind={data.pipeline.kind}
+              gatedStageIds={gatedStageIds}
               now={now}
               viewer={viewer}
               ownerNames={ownerNames}
@@ -265,6 +270,7 @@ export function DealsView({
                 list={data.list}
                 query={query}
                 pipelineKey={data.pipeline.key}
+                delivery={data.pipeline.kind === "DELIVERY"}
                 now={now}
                 ownerNames={ownerNames}
                 dealHref={dealHref}

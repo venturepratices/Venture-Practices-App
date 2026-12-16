@@ -5,7 +5,7 @@ import Link from "next/link";
 import { List, ListFilter, Plus, Search, Settings, SquareKanban } from "lucide-react";
 
 import type { BoardPageData } from "@/lib/sales/board";
-import { activeFilterCount, dealsSummary, hasActiveFilters } from "@/lib/sales/board-client";
+import { activeFilterCount, cardsSummary, dealsSummary, hasActiveFilters } from "@/lib/sales/board-client";
 import { parseBoardQuery, type BoardQuery } from "@/lib/sales/board-query";
 import { Button } from "@/components/ui/button";
 import {
@@ -280,7 +280,7 @@ export function DealsToolbar({
         aria-live="polite"
         className="text-[13px] whitespace-nowrap text-muted-foreground tabular-nums max-sm:basis-full sm:ml-auto"
       >
-        {dealsSummary(data.totals.valueCents, data.totals.count)}
+        {data.pipeline.kind === "DELIVERY" ? cardsSummary(data.totals.count) : dealsSummary(data.totals.valueCents, data.totals.count)}
       </p>
 
       {isAdmin ? (

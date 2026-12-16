@@ -11,6 +11,13 @@ import { contrast, shown, utilityColour } from "./theme-colours";
 // canned data. Node has no browser, so this cannot tap a stage; it proves the
 // caption under the stage bar and the stage bar's markup on every screen size.
 
+// The header's Hot 100 button reads the router; Node has no app router mounted.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/sales/deals",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
 const { DealPanelHeader } = await import("@/components/sales/deal-panel-header");
 const { Sheet } = await import("@/components/ui/sheet");
 
@@ -59,7 +66,7 @@ function panel(deal: Partial<DealPanelData["deal"]> = {}): DealPanelData {
       lostComment: null,
       source: null,
       owner: MEMBERS[0],
-      organization: { id: "o1", name: "Bright Smile Dental", phone: null },
+      organization: { id: "o1", name: "Bright Smile Dental", phone: null, address: null, zip: null },
       person: { id: "pe1", name: "Sarah K.", email: null, phone: null, canEdit: true },
       expectedCloseDate: null,
       ...deal,
@@ -201,5 +208,99 @@ describe("deal panel header: the monthly value on the value's hover fill (K3, sp
 
   it("keeps the muted grey while the value is not pointed at", () => {
     expect(valueButton(render(panel())).monthly).toContain("text-muted-foreground");
+  });
+});
+
+// --- Delivery cards (Task 7): breadcrumb, no money, practice address and ZIP ---
+
+const DELIVERY_STAGES = [
+  stage("c1", "Agreement Signed", 0, 0, { key: "agreement-signed", rottingDays: null }),
+  stage("c2", "Payment Confirmed", 1, 0, { key: "payment-confirmed", rottingDays: null }),
+  stage("c5", "Production", 4, 0, { key: "production", rottingDays: null }),
+];
+
+function deliveryPanel(deal: Partial<DealPanelData["deal"]> = {}): DealPanelData {
+  const data = panel({
+    title: "Lumos Dental Studio Mailing 01",
+    stageId: "c1",
+    valueCents: 264_702,
+    mrrCents: 50_000,
+    expectedCloseDate: "2027-01-15",
+    person: null,
+    organization: { id: "o9", name: "Lumos Dental Studio", phone: null, address: "100 Test Lane, Charlotte NC", zip: "28270" },
+    ...deal,
+  });
+  return {
+    ...data,
+    pipeline: { id: "p9", key: "client-delivery", name: "Client Delivery", kind: "DELIVERY" },
+    stages: DELIVERY_STAGES,
+    fields: [{ key: "in-home-week", label: "In-Home Week", fieldType: "DATE", options: [], value: "2027-02-07" }],
+  };
+}
+
+describe("deal panel header: a delivery card (Task 7)", () => {
+  it("opens with a Pipeline › Stage breadcrumb", () => {
+    expect(render(deliveryPanel())).toContain("Client Delivery › Agreement Signed");
+  });
+
+  it("shows no value button and no money", () => {
+    const html = render(deliveryPanel());
+    expect(html).not.toContain('title="Edit value"');
+    expect(html).not.toContain("$");
+    expect(html).not.toContain("/mo");
+  });
+
+  it("keeps Won and Lost, and the stage bar", () => {
+    const html = render(deliveryPanel());
+    expect(html).toMatch(/>Won<\/button>/);
+    expect(html).toMatch(/>Lost<\/button>/);
+    expect(stageBar(html).chevrons.map((chevron) => chevron.name)).toEqual(DELIVERY_STAGES.map((s) => s.name));
+  });
+
+  it("keeps Reopen on a closed delivery card", () => {
+    expect(render(deliveryPanel({ status: "WON" }))).toMatch(/>Reopen<\/button>/);
+  });
+
+  it("leaves a Sales deal's header as it was: value button, arrow, no breadcrumb text", () => {
+    const html = render(panel());
+    expect(html).toContain('title="Edit value"');
+    expect(html).toContain("$1,200/mo");
+    expect(html).not.toContain("Direct Mail › ");
+  });
+});
+
+describe("deal details: a delivery card (Task 7)", () => {
+  async function details(data: DealPanelData) {
+    const { DealDetails } = await import("@/components/sales/deal-details");
+    return renderToString(createElement(DealDetails, { data, onSaved: vi.fn(), onEditValue: vi.fn() })).replaceAll("<!-- -->", "");
+  }
+
+  it("shows the practice's address and ZIP read-only, above the delivery fields", async () => {
+    const html = await details(deliveryPanel());
+    expect(html).toContain(">Address</dt>");
+    expect(html).toContain("100 Test Lane, Charlotte NC");
+    expect(html).toContain(">ZIP</dt>");
+    expect(html).toContain("28270");
+    expect(html.indexOf("28270")).toBeLessThan(html.indexOf("In-Home Week"));
+  });
+
+  it("says Not set when the practice has no address or ZIP", async () => {
+    const html = await details(deliveryPanel({ organization: { id: "o9", name: "Lumos Dental Studio", phone: null, address: null, zip: null } }));
+    expect(html).toContain(">Address</dt>");
+    expect(html).toContain("Not set");
+  });
+
+  it("hides Monthly value and Expected close", async () => {
+    const html = await details(deliveryPanel());
+    expect(html).not.toContain("Monthly value");
+    expect(html).not.toContain("Expected close");
+    expect(html).not.toContain("$");
+  });
+
+  it("leaves a Sales deal's details as they were", async () => {
+    const html = await details(panel());
+    expect(html).toContain("Monthly value");
+    expect(html).toContain("Expected close");
+    expect(html).not.toContain(">Address</dt>");
   });
 });

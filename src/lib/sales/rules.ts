@@ -39,8 +39,26 @@ export function checkDeliveryGate(args: {
   const gateAt = args.stageKeysInOrder.indexOf(DELIVERY_GATE_FIRST_STAGE_KEY);
   const targetAt = args.stageKeysInOrder.indexOf(args.targetStageKey);
   if (gateAt === -1 || targetAt === -1 || targetAt < gateAt) return null;
-  if (DELIVERY_GATE_FIELD_KEYS.every((key) => args.fieldValues[key] === "Yes")) return null;
+  if (deliveryGateCleared(args.fieldValues)) return null;
   return { code: "DELIVERY_GATE", message: DELIVERY_GATE_MESSAGE };
+}
+
+/**
+ * The ids of the Client Delivery stages before Production, in board order:
+ * where a card still waits on the gate, so its card face warns while the two
+ * flags are not both "Yes". Empty for any other pipeline, or when the pipeline
+ * has no Production stage.
+ */
+export function stagesBeforeDeliveryGate(pipelineKey: string, stagesInOrder: { id: string; key: string }[]): Set<string> {
+  if (pipelineKey !== DELIVERY_GATE_PIPELINE_KEY) return new Set();
+  const gateAt = stagesInOrder.findIndex((stage) => stage.key === DELIVERY_GATE_FIRST_STAGE_KEY);
+  if (gateAt === -1) return new Set();
+  return new Set(stagesInOrder.slice(0, gateAt).map((stage) => stage.id));
+}
+
+/** Both gate flags say "Yes": the card may enter Production. */
+export function deliveryGateCleared(fieldValues: Record<string, string | null>): boolean {
+  return DELIVERY_GATE_FIELD_KEYS.every((key) => fieldValues[key] === "Yes");
 }
 
 export type NewActivity = {

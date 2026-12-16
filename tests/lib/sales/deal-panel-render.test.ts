@@ -151,7 +151,7 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
       lostComment: null,
       source: null,
       owner: MEMBERS_T24[0],
-      organization: { id: "o1", name: "Oak Creek Dental", phone: null },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: null, address: null, zip: null },
       person: { id: "pe1", name: "Sarah K.", email: null, phone: null, canEdit: true },
       expectedCloseDate: null,
     },
@@ -315,7 +315,7 @@ describe("Deal panel Contact card", () => {
       deal: {
         ...base.deal,
         person: { id: "pe1", name: "Sarah K.", email: "sarah@oak.example", phone: "(512) 555-0142", canEdit: true, ...person },
-        organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+        organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", address: null, zip: null },
       },
     });
   };

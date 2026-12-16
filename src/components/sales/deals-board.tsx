@@ -22,10 +22,11 @@ import {
 } from "@dnd-kit/core";
 import { Check, Lock, Plus, X } from "lucide-react";
 
-import type { BoardCard, BoardColumn, BoardStage } from "@/lib/sales/board";
+import type { BoardCard, BoardColumn, BoardPipeline, BoardStage } from "@/lib/sales/board";
 import {
   applyOptimisticMove,
   applyOptimisticRemove,
+  cardsSummary,
   dealsSummary,
   DRAG_INSTRUCTIONS,
   dragAnnouncements,
@@ -36,7 +37,7 @@ import { daysInStage, isRotting } from "@/lib/sales/format";
 import { DELIVERY_GATE_MESSAGE, DELIVERY_GATE_PIPELINE_KEY, DELIVERY_GATE_TAG_STAGE_KEY } from "@/lib/sales/rules";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { CARD_CLASS, DealCard, DealCardFace } from "@/components/sales/deal-card";
+import { CARD_CLASS, DealCard, DealCardFace, type DeliveryFace } from "@/components/sales/deal-card";
 import { MUTED_TEXT } from "@/components/sales/sales-pills";
 import type { CardActions, DealsViewer } from "@/components/sales/deal-quick-actions";
 import type { MoveHooks } from "@/components/sales/use-deal-moves";
@@ -61,6 +62,8 @@ const isZone = (id: UniqueIdentifier): id is ZoneId => id in STATUS_ZONES;
 export function DealsBoard({
   columns: serverColumns,
   pipelineKey,
+  pipelineKind,
+  gatedStageIds,
   now,
   viewer,
   ownerNames,
@@ -76,6 +79,10 @@ export function DealsBoard({
   columns: BoardColumn[];
   /** The shown pipeline's key: Client Delivery tags its Payment Confirmed column as a hard gate. */
   pipelineKey: string;
+  /** Delivery pipelines draw delivery cards (no money) and count-only column headers. */
+  pipelineKind: BoardPipeline["kind"];
+  /** Client Delivery stages before Production, read among all the pipeline's stages (rules.ts stagesBeforeDeliveryGate). */
+  gatedStageIds: ReadonlySet<string>;
   now: Date;
   viewer: DealsViewer;
   ownerNames: Map<string, string>;
@@ -114,6 +121,10 @@ export function DealsBoard({
   };
   const stageById = (id: UniqueIdentifier) => stages.find((stage) => stage.id === id) ?? null;
   const ownerName = (ownerId: string) => ownerNames.get(ownerId) ?? "No longer in Sales";
+  const isDelivery = pipelineKind === "DELIVERY";
+  /** How a card is drawn: delivery cards before Production warn while the gate is not cleared. */
+  const deliveryFace = (card: BoardCard): DeliveryFace =>
+    isDelivery ? { gated: card.status === "OPEN" && !card.gateCleared && gatedStageIds.has(card.stageId) } : null;
 
   /** What an empty column says (Decision 20, spec 7.12). Add deal starts every deal in the first stage (spec rule 1). */
   function emptyColumn(index: number, stageName: string): React.ReactNode {
@@ -265,6 +276,7 @@ export function DealsBoard({
             key={column.stage.id}
             column={column}
             hardGate={pipelineKey === DELIVERY_GATE_PIPELINE_KEY && column.stage.key === DELIVERY_GATE_TAG_STAGE_KEY}
+            delivery={isDelivery}
             highlight={activeCard !== null && activeCard.stageId !== column.stage.id}
             onOpenList={onOpenList}
             empty={emptyColumn(index, column.stage.name)}
@@ -279,6 +291,7 @@ export function DealsBoard({
                   ownerName={ownerName(card.ownerId)}
                   viewer={viewer}
                   actions={actions}
+                  delivery={deliveryFace(card)}
                 />
               </li>
             ))}
@@ -295,6 +308,7 @@ export function DealsBoard({
               rotting={activeRotting}
               now={now}
               ownerName={ownerName(activeCard.ownerId)}
+              delivery={deliveryFace(activeCard)}
             />
           </div>
         ) : null}
@@ -308,6 +322,7 @@ export function DealsBoard({
 function StageColumn({
   column,
   hardGate,
+  delivery,
   highlight,
   onOpenList,
   empty,
@@ -316,6 +331,8 @@ function StageColumn({
   column: BoardColumn;
   /** Payment Confirmed on Client Delivery: cards cannot go past it until the agreement and payment are set. */
   hardGate: boolean;
+  /** A Delivery pipeline: the header counts cards and shows no money. */
+  delivery: boolean;
   /** A card from another column is being dragged: show this one can take it. */
   highlight: boolean;
   onOpenList: () => void;
@@ -341,7 +358,7 @@ function StageColumn({
           <h2 className="min-w-0 truncate text-[13px] font-semibold">{stage.name}</h2>
           {hardGate ? <HardGateTag /> : null}
         </div>
-        <p className={cn("text-xs tabular-nums", MUTED_TEXT)}>{dealsSummary(totalCents, count)}</p>
+        <p className={cn("text-xs tabular-nums", MUTED_TEXT)}>{delivery ? cardsSummary(count) : dealsSummary(totalCents, count)}</p>
         <span
           aria-hidden="true"
           className="absolute -bottom-0.5 left-0 h-0.5 bg-primary"

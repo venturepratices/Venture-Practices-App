@@ -312,6 +312,7 @@ describe("board view", () => {
         personName: "Sarah K.",
         organizationName: "Oak Creek Dental",
         inHomeWeek: null,
+        gateCleared: false,
         next: { type: "CALL", subject: "First call", dueAt: endOfDay("2026-11-06").toISOString(), hasTime: false },
       },
       expect.objectContaining({ id: "d2", personName: null, organizationName: null, next: null }),
@@ -322,14 +323,30 @@ describe("board view", () => {
     const db = fakeDb({
       stagesByPipeline: { p1: [stage("s1", "Lead In", 1)] },
       dealsByStage: {
-        s1: [deal("d1", { customValues: [{ value: "2027-02-14" }] }), deal("d2", { customValues: [] }), deal("d3")],
+        s1: [
+          deal("d1", {
+            customValues: [
+              { value: "2027-02-14", field: { key: "in-home-week" } },
+              { value: "Yes", field: { key: "signed-agreement" } },
+              { value: "Yes", field: { key: "payment-processed" } },
+            ],
+          }),
+          deal("d2", { customValues: [{ value: "Yes", field: { key: "signed-agreement" } }, { value: "No", field: { key: "payment-processed" } }] }),
+          deal("d3"),
+        ],
       },
     });
     const page = await loadBoardPage(rep, query(), now, db as never);
 
     expect(page?.columns?.[0].cards.map((card) => card.inHomeWeek)).toEqual(["2027-02-14", null, null]);
+    // The gate is cleared only when both flags say Yes (Task 7's card face reads it).
+    expect(page?.columns?.[0].cards.map((card) => card.gateCleared)).toEqual([true, false, false]);
     const select = db.salesDeal.findMany.mock.calls[0][0].select as Row;
-    expect(select.customValues).toEqual({ where: { field: { key: "in-home-week", entity: "DEAL" } }, select: { value: true }, take: 1 });
+    expect(select.customValues).toEqual({
+      where: { field: { key: { in: ["in-home-week", "signed-agreement", "payment-processed"] }, entity: "DEAL" } },
+      select: { value: true, field: { select: { key: true } } },
+      take: 3,
+    });
     // Still one deal query per column and one activity query: nothing per card.
     expect(db.salesDeal.findMany).toHaveBeenCalledTimes(1);
     expect(db.salesActivity.findMany).toHaveBeenCalledTimes(1);

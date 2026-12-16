@@ -52,6 +52,7 @@ function card(id: string, valueCents: number): BoardCard {
     stageEnteredAt: "2026-11-01T15:00:00.000Z",
     ownerId: "u1",
     inHomeWeek: null,
+    gateCleared: false,
     personName: "Sarah K.",
     organizationName: null,
     next: null,

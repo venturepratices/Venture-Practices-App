@@ -108,8 +108,8 @@ export type DealPanelData = {
     lostComment: string | null;
     source: string | null;
     owner: SalesMemberOption;
-    /** The practice, with its phone for the Contact card. */
-    organization: { id: string; name: string; phone: string | null } | null;
+    /** The practice, with its phone for the Contact card, and its address and ZIP (shown read-only on a delivery card). */
+    organization: { id: string; name: string; phone: string | null; address: string | null; zip: string | null } | null;
     /** The person, with the email and phone the Contact card shows. `canEdit`: the contact's owner or an admin may fill them in from the card. */
     person: { id: string; name: string; email: string | null; phone: string | null; canEdit: boolean } | null;
     /** The app-time day the deal should close, "YYYY-MM-DD", or null when none is set (the forecast counts it under "No close date"). */
@@ -147,7 +147,7 @@ const PANEL_DEAL_SELECT = {
   personId: true,
   organizationId: true,
   owner: { select: { id: true, name: true } },
-  organization: { select: { id: true, name: true, phone: true } },
+  organization: { select: { id: true, name: true, phone: true, address: true, zip: true } },
   // ownerId only decides `canEdit`; it is never sent on.
   person: { select: { id: true, name: true, email: true, phone: true, ownerId: true } },
   expectedCloseDate: true,

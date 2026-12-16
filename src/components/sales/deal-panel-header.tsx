@@ -62,6 +62,8 @@ export function DealPanelHeader({
     mrrCents: deal.mrrCents,
   };
   const open = deal.status === "OPEN";
+  // A delivery card shows no money (its revenue was counted in Sales) and a "Pipeline › Stage" breadcrumb.
+  const delivery = pipeline.kind === "DELIVERY";
 
   async function setStatus(status: "WON" | "LOST" | "OPEN") {
     if (statusBusy) return;
@@ -78,12 +80,18 @@ export function DealPanelHeader({
   return (
     <header className="flex-none border-b px-4 pt-3 pb-3 sm:px-[18px] sm:pt-3.5">
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <p className="m-0 flex min-w-0 items-center gap-1.5">
-          <span className="truncate">{pipeline.name}</span>
-          <ArrowRight aria-hidden="true" className="size-3 shrink-0" />
-          <span className="sr-only">, stage </span>
-          <span className="truncate">{stage?.name}</span>
-        </p>
+        {delivery ? (
+          <nav aria-label="Breadcrumb" className="min-w-0">
+            <p className="m-0 truncate">{`${pipeline.name} › ${stage?.name ?? ""}`}</p>
+          </nav>
+        ) : (
+          <p className="m-0 flex min-w-0 items-center gap-1.5">
+            <span className="truncate">{pipeline.name}</span>
+            <ArrowRight aria-hidden="true" className="size-3 shrink-0" />
+            <span className="sr-only">, stage </span>
+            <span className="truncate">{stage?.name}</span>
+          </p>
+        )}
         {deal.status === "WON" ? (
           <span className={cn(PILL, "bg-status-success text-status-success-foreground")}>Won</span>
         ) : deal.status === "LOST" ? (
@@ -104,20 +112,22 @@ export function DealPanelHeader({
       <TitleInput dealId={deal.id} title={deal.title} canEdit={canEdit} onSaved={onChanged} />
 
       <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-2 text-[13px]">
-        <button
-          type="button"
-          title="Edit value"
-          aria-label={`${formatMoney(deal.valueCents)}${deal.mrrCents > 0 ? ` · ${formatMoney(deal.mrrCents)}/mo` : ""}, edit value`}
-          disabled={!canEdit || !stage}
-          aria-disabled={!canEdit || undefined}
-          onClick={() => stage && moves.editValue(movable, stage)}
-          className="group/value -mx-1 rounded-md px-1 text-left tabular-nums outline-none transition-colors enabled:hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default pointer-coarse:min-h-10"
-        >
-          <span className="text-[15px] font-[650]">{formatMoney(deal.valueCents)}</span>
-          {deal.mrrCents > 0 ? (
-            <span className={MONTHLY_VALUE}> · {formatMoney(deal.mrrCents)}/mo</span>
-          ) : null}
-        </button>
+        {delivery ? null : (
+          <button
+            type="button"
+            title="Edit value"
+            aria-label={`${formatMoney(deal.valueCents)}${deal.mrrCents > 0 ? ` · ${formatMoney(deal.mrrCents)}/mo` : ""}, edit value`}
+            disabled={!canEdit || !stage}
+            aria-disabled={!canEdit || undefined}
+            onClick={() => stage && moves.editValue(movable, stage)}
+            className="group/value -mx-1 rounded-md px-1 text-left tabular-nums outline-none transition-colors enabled:hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default pointer-coarse:min-h-10"
+          >
+            <span className="text-[15px] font-[650]">{formatMoney(deal.valueCents)}</span>
+            {deal.mrrCents > 0 ? (
+              <span className={MONTHLY_VALUE}> · {formatMoney(deal.mrrCents)}/mo</span>
+            ) : null}
+          </button>
+        )}
 
         {deal.person ? (
           <span className="inline-flex min-w-0 items-center gap-1.5">

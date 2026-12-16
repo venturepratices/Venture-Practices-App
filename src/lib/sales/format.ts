@@ -151,6 +151,11 @@ export function activityDueAt(dueDate: string, dueTime: string | null): Date {
   return dueTime ? zonedDateTime(dueDate, dueTime) : endOfDay(dueDate);
 }
 
+/** A stored "YYYY-MM-DD" day as "Feb 7, 2027" (read at noon in app time, so no zone shifts the day). */
+export function formatDay(value: string): string {
+  return formatDate(zonedDateTime(value, "12:00"), { month: "short", day: "numeric", year: "numeric" });
+}
+
 /** True only for a real calendar date written "YYYY-MM-DD" ("2026-02-30" is not one). */
 export function isValidDateString(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
