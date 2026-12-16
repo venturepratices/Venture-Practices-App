@@ -392,6 +392,25 @@ describe("runDeliveryCheck", () => {
     expect(db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(cardRead);
   });
 
+  it("takes the organization's lock before the card's lock for a card with an organization (F3), the same order as a person's edit", async () => {
+    state.deals = [deal("d1", { organizationId: "lumos" })];
+
+    await runDeliveryCheck(now, db as never);
+
+    expect(db.$executeRaw.mock.calls.slice(0, 2).map((call) => call.slice(1))).toEqual([["delivery-org:lumos"], ["delivery-check:d1"]]);
+    const cardRead = db.salesDeal.findFirst.mock.invocationCallOrder[0];
+    expect(db.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(cardRead);
+  });
+
+  it("reads the In-Home Week only from a field that is not archived (F6)", async () => {
+    state.deals = [deal("d1")];
+
+    await runDeliveryCheck(now, db as never);
+
+    const pageRead = db.salesDeal.findMany.mock.calls[0][0] as unknown as { select: { customValues: { where: unknown } } };
+    expect(pageRead.select.customValues.where).toEqual({ field: { key: "in-home-week", entity: "DEAL", archivedAt: null } });
+  });
+
   it("pages by id, so a card that stops matching between pages cannot make the next card be skipped", async () => {
     // 201 cards: page one is c000 to c199 and ends on c199. That card is closed before page two is read.
     state.deals = Array.from({ length: 201 }, (_, index) => deal(`c${String(index).padStart(3, "0")}`));

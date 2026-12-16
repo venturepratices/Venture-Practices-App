@@ -27,8 +27,13 @@ import { addDaysToDateString, dateInputValue, endOfDay } from "@/lib/utils";
 //     In-Home Week.
 //   - Never two open tasks of one kind on a card.
 // Moving or clearing the date closes the old rule tasks and starts over; that
-// lives in `resetInHomeWeekChecks`, called by setDealField. The daily
+// lives in `resetInHomeWeekChecks`, called by setDealField. Booking a later
+// mailing there also closes the open plan task of the organization's earlier
+// open cards (the mockup: "Booking the next mailing closes this"). The daily
 // `runDeliveryCheck` (the sales-no-show cron) catches cards the date reached.
+// Locks, always in this order: the organization's `delivery-org:<id>` (when the
+// card has one), then the card's `delivery-check:<id>`, so an edit and the daily
+// run on two cards of one practice cannot interleave or deadlock.
 // The rule acts as `{ system: "rule" }`; nothing is sent to Slack, email or
 // anyone: Sales is private, and the card's History records what the rule did.
 
@@ -40,9 +45,12 @@ type SiblingRow = { organizationId: string | null; customValues: { value: string
 
 const RULE = { system: "rule" } as const;
 
+/** The In-Home Week field, never an archived one (F6): an archived field's leftover values count for nothing. */
+const IN_HOME_FIELD = { key: IN_HOME_WEEK_FIELD_KEY, entity: "DEAL", archivedAt: null } as const;
+
 /** The deal's In-Home Week custom value, read through the deal (at most one row), with when it was last set. */
 const IN_HOME_VALUE_SELECT = {
-  where: { field: { key: IN_HOME_WEEK_FIELD_KEY, entity: "DEAL" } },
+  where: { field: IN_HOME_FIELD },
   select: { value: true, updatedAt: true },
   take: 1,
 } satisfies Prisma.SalesDeal$customValuesArgs;
@@ -53,6 +61,15 @@ const OPEN_DELIVERY_CARD = {
   archivedAt: null,
   pipeline: { key: DELIVERY_GATE_PIPELINE_KEY, archivedAt: null },
 } satisfies Prisma.SalesDealWhereInput;
+
+/**
+ * The card's locks, organization first (see the top of this file). Every path
+ * that writes rule tasks takes them in this order before reading anything.
+ */
+async function lockCard(tx: Prisma.TransactionClient, deal: { id: string; organizationId: string | null }): Promise<void> {
+  if (deal.organizationId) await lockNamesInTransaction(tx, [`delivery-org:${deal.organizationId}`]);
+  await lockNamesInTransaction(tx, [`delivery-check:${deal.id}`]);
+}
 
 /**
  * Which task, if any, a card needs, given what it already has. `activities`
@@ -111,7 +128,7 @@ export async function applyDeliveryRule(
             organizationId: deal.organizationId,
             id: { not: deal.id },
             ...OPEN_DELIVERY_CARD,
-            customValues: { some: { field: { key: IN_HOME_WEEK_FIELD_KEY, entity: "DEAL" }, value: { gt: inHomeWeek } } },
+            customValues: { some: { field: IN_HOME_FIELD, value: { gt: inHomeWeek } } },
           },
           select: { id: true },
         })) !== null
@@ -141,6 +158,10 @@ export async function applyDeliveryRule(
  * lets the rule look at the new value for this one card right away, so a date
  * that is already within 60 days (or past) shows its task at once rather than
  * at tomorrow's run. A card that is not open only has its rule tasks closed.
+ * When an open card of an organization gets a date, the organization's other
+ * open cards with a strictly earlier date are no longer the last mailing
+ * booked: their open plan tasks are archived too, each with a History line on
+ * its own card (F3).
  */
 export async function resetInHomeWeekChecks(
   tx: Prisma.TransactionClient,
@@ -148,9 +169,9 @@ export async function resetInHomeWeekChecks(
   inHomeWeek: string | null,
   now: Date,
 ): Promise<void> {
-  // The card's lock comes first, before any read that decides what to archive or make, so a daily
-  // run at the same moment cannot act on a read that is already out of date. No other lock is taken before it.
-  await lockNamesInTransaction(tx, [`delivery-check:${deal.id}`]);
+  // The locks come first (organization, then card), before any read that decides what to archive or make,
+  // so a daily run at the same moment cannot act on a read that is already out of date.
+  await lockCard(tx, deal);
   const stale = await tx.salesActivity.findMany({
     where: { dealId: deal.id, createdBy: { in: [NEXT_PLAN_RULE, NO_DATE_RULE] }, doneAt: null, archivedAt: null },
     select: { id: true, type: true, subject: true },
@@ -166,6 +187,49 @@ export async function resetInHomeWeekChecks(
   }
   // The value was just written, so it counts as set now: nothing finished earlier blocks a fresh task.
   if (deal.isOpen) await applyDeliveryRule(tx, deal, inHomeWeek, now, now);
+  if (deal.isOpen && deal.organizationId && inHomeWeek) await closeEarlierPlans(tx, deal, deal.organizationId, inHomeWeek, now);
+}
+
+/**
+ * Archives the open plan tasks of the organization's other open Client Delivery
+ * cards whose In-Home Week is strictly before `inHomeWeek` (a later mailing is
+ * now booked), each with an `activity_removed` History line by the rule on its
+ * own card. The caller holds the organization's lock, which every writer of
+ * these tasks takes first, so nobody adds or closes one under us.
+ */
+async function closeEarlierPlans(
+  tx: Prisma.TransactionClient,
+  deal: { id: string },
+  organizationId: string,
+  inHomeWeek: string,
+  now: Date,
+): Promise<void> {
+  const earlier = await tx.salesActivity.findMany({
+    where: {
+      createdBy: NEXT_PLAN_RULE,
+      doneAt: null,
+      archivedAt: null,
+      deal: {
+        organizationId,
+        id: { not: deal.id },
+        ...OPEN_DELIVERY_CARD,
+        customValues: { some: { field: IN_HOME_FIELD, value: { lt: inHomeWeek } } },
+      },
+    },
+    select: { id: true, dealId: true, type: true, subject: true },
+  });
+  if (earlier.length === 0) return;
+  await tx.salesActivity.updateMany({
+    where: { id: { in: earlier.map((task) => task.id) }, doneAt: null, archivedAt: null },
+    data: { archivedAt: now },
+  });
+  for (const task of earlier) {
+    if (!task.dealId) continue;
+    await recordDealAudit(tx, RULE, task.dealId, {
+      action: "activity_removed",
+      before: { activityId: task.id, type: task.type, subject: task.subject },
+    });
+  }
 }
 
 /**
@@ -232,11 +296,12 @@ export async function runDeliveryCheck(
       if (!neededKind(value?.value ?? null, value?.updatedAt ?? null, byDeal.get(card.id) ?? [], now, laterMailing)) continue;
       try {
         const kind = await db.$transaction(async (tx) => {
-          // The card's lock first, then the re-read: a person may have closed it, changed its owner or moved
-          // its date since the page was read, and once the lock is held nobody can change that under us.
-          await lockNamesInTransaction(tx, [`delivery-check:${card.id}`]);
+          // The locks first (organization, then card), then the re-read: a person may have closed it, changed its
+          // owner or moved its date since the page was read, and once the locks are held nobody can change that under us.
+          await lockCard(tx, card);
           const fresh = await tx.salesDeal.findFirst({ where: { id: card.id, ...cardWhere }, select });
-          if (!fresh) return null;
+          // Moved to another organization since the page was read: the lock held is not its own. Tomorrow's run sees it.
+          if (!fresh || fresh.organizationId !== card.organizationId) return null;
           const current = fresh.customValues[0] ?? null;
           return applyDeliveryRule(tx, fresh, current?.value ?? null, current?.updatedAt ?? null, now);
         });
