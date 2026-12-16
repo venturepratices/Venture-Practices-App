@@ -24,6 +24,8 @@ type LinkDb = Pick<typeof prisma, "$transaction">;
 export const LINK_NOT_FOUND = "Link not found.";
 const LABEL_MESSAGE = `Enter a label (up to ${DEAL_LINK_LABEL_MAX} characters).`;
 const URL_MESSAGE = "Enter a link that starts with https://";
+const URL_TOO_LONG = `That link is too long (over ${DEAL_LINK_URL_MAX} characters).`;
+const URL_HAS_SPACE = "A link can't have spaces in it.";
 const DEAL_FULL = `A deal can have up to ${DEAL_LINKS_MAX} links. Remove one first.`;
 
 // --- Input ---
@@ -31,16 +33,26 @@ const DEAL_FULL = `A deal can have up to ${DEAL_LINKS_MAX} links. Remove one fir
 /** Any space or control character inside the address: a real link has none, and one can hide a scheme from a naive check. */
 const UNSAFE_CHARS = /[\u0000-\u0020\u007f-\u009f]/;
 
-/** True only for a plain https address with a host and no user name or password. */
-export function isSafeLinkUrl(value: string): boolean {
-  if (value.length === 0 || value.length > DEAL_LINK_URL_MAX || UNSAFE_CHARS.test(value)) return false;
+/** What is wrong with an address, in plain words, or null when it is a plain https address with a host and no user name or password. */
+export function linkUrlProblem(value: string): string | null {
+  if (value.length > DEAL_LINK_URL_MAX) return URL_TOO_LONG;
+  if (UNSAFE_CHARS.test(value)) return URL_HAS_SPACE;
+  // Written out, not left to the parser: `https:evil.com` and `https:/evil.com` parse as https but a browser
+  // reads them as relative links on our own site.
+  if (!/^https:\/\//i.test(value)) return URL_MESSAGE;
   let parsed: URL;
   try {
     parsed = new URL(value);
   } catch {
-    return false;
+    return URL_MESSAGE;
   }
-  return parsed.protocol === "https:" && parsed.hostname !== "" && parsed.username === "" && parsed.password === "";
+  const plain = parsed.protocol === "https:" && parsed.hostname !== "" && parsed.username === "" && parsed.password === "";
+  return plain ? null : URL_MESSAGE;
+}
+
+/** True only for a plain https address with a host and no user name or password. */
+export function isSafeLinkUrl(value: string): boolean {
+  return linkUrlProblem(value) === null;
 }
 
 export const dealLinkSchema = z.strictObject({
@@ -52,7 +64,10 @@ export const dealLinkSchema = z.strictObject({
   url: z
     .string({ error: URL_MESSAGE })
     .trim()
-    .refine(isSafeLinkUrl, { error: URL_MESSAGE }),
+    .superRefine((value, ctx) => {
+      const problem = linkUrlProblem(value);
+      if (problem) ctx.addIssue({ code: "custom", message: problem });
+    }),
 });
 
 export type DealLinkInput = z.infer<typeof dealLinkSchema>;

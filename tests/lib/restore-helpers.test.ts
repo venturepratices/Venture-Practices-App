@@ -138,6 +138,7 @@ describe("Sales tables in the restore script", () => {
     ["salesActivities", "salesActivity"],
     ["salesNotes", "salesNote"],
     ["salesFiles", "salesFile"],
+    ["salesDealLinks", "salesDealLink"],
     ["salesCustomFields", "salesCustomField"],
     ["salesCustomFieldValues", "salesCustomFieldValue"],
     ["salesHistoryEntries", "salesHistoryEntry"],

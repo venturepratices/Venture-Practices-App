@@ -79,9 +79,24 @@ describe("DealLinks", () => {
     }
   });
 
-  it("keeps long urls from widening the panel", () => {
-    const html = render([link({ url: `https://example.com/${"a".repeat(300)}` })], false);
+  it("keeps long urls from widening the panel: the url line truncates inside a box that may shrink", () => {
+    const url = `https://example.com/${"a".repeat(300)}`;
+    const html = render([link({ url })], false);
 
-    expect(html).toMatch(/truncate|break-all|\[overflow-wrap:anywhere\]/);
+    // The label's own line truncating is not enough: the url line must too, and its box must be allowed to shrink.
+    const urlLine = new RegExp(`<p class="([^"]*)">${url}</p>`).exec(html);
+    expect(urlLine, "the url line").not.toBeNull();
+    expect(urlLine![1].split(" ")).toContain("truncate");
+    const wrapper = new RegExp(`<div class="([^"]*)"><p class="[^"]*">Drive client folder</p><p class="[^"]*">${url}</p>`).exec(html);
+    expect(wrapper, "the box around label and url").not.toBeNull();
+    expect(wrapper![1].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "flex-1"]));
+    // The row itself may shrink inside the panel too.
+    expect(html).toMatch(/<li class="[^"]*\bmin-w-0\b[^"]*">/);
+  });
+
+  it("makes the Open anchor a plain link, not a native button (Base UI warns when it is told it is one)", () => {
+    const anchor = (render([link()], false).match(/<a [^>]*>/g) ?? [])[0];
+
+    expect(anchor).not.toContain('type="button"');
   });
 });

@@ -79,6 +79,7 @@ export function DealLinks({
                 size="sm"
                 variant="ghost"
                 className="shrink-0 pointer-coarse:min-h-10"
+                nativeButton={false}
                 render={
                   <a href={link.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${link.label} in a new tab`} />
                 }

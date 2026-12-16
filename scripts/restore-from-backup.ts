@@ -96,9 +96,9 @@ async function main() {
         if (has("hotListEntries")) await tx.hotListEntry.deleteMany();
         await tx.salesCustomFieldValue.deleteMany();
         await tx.salesCustomField.deleteMany();
-        await tx.salesFile.deleteMany();
-        // Pinned document links point at deals, so they go before them.
+        // Pinned document links point at deals, so they go before them (and, mirroring the insert order below, before files).
         await tx.salesDealLink.deleteMany();
+        await tx.salesFile.deleteMany();
         await tx.salesNote.deleteMany();
         await tx.salesActivity.deleteMany();
         await tx.salesLead.deleteMany();

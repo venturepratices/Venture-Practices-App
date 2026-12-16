@@ -129,6 +129,11 @@ describe("dealLinkSchema (what a link may be)", () => {
     ["a username only", "https://user@drive.google.com/x"],
     ["not a url", "not a url"],
     ["a control-character scheme trick", "java\tscript:alert(1)"],
+    // These parse as https but a browser reads them as relative links on our own site.
+    ["https with no slashes", "https:evil.com"],
+    ["https with one slash", "https:/evil.com"],
+    ["https with a backslash", "https:\\evil.com"],
+    ["a space inside the address", "https://drive.google.com/my folder"],
   ])("refuses %s", (_name, url) => {
     expect(parse(url).success).toBe(false);
   });
@@ -144,6 +149,23 @@ describe("dealLinkSchema (what a link may be)", () => {
     expect(parse(`https://example.com/${"a".repeat(2000)}`).success).toBe(false);
   });
 
+  it("accepts an https scheme in capitals and keeps what was typed", () => {
+    expect(dealLinkSchema.parse({ label: "Deck", url: "HTTPS://Drive.Google.com/x" }).url).toBe("HTTPS://Drive.Google.com/x");
+  });
+
+  it.each([
+    ["too long", `https://example.com/${"a".repeat(2000)}`, "That link is too long (over 2000 characters)."],
+    ["with a space", "https://drive.google.com/my folder", "A link can't have spaces in it."],
+    ["with a line break", "https://drive.google.com/x\ny", "A link can't have spaces in it."],
+    ["not https", "http://example.com", "Enter a link that starts with https://"],
+    ["a relative look-alike", "https:/evil.com", "Enter a link that starts with https://"],
+    ["empty", "", "Enter a link that starts with https://"],
+  ])("says why in plain words when the link is %s", (_name, url, message) => {
+    const result = parse(url);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((issue) => issue.message)).toEqual([message]);
+  });
+
   it("refuses unknown keys", () => {
     expect(dealLinkSchema.safeParse({ label: "Deck", url: DRIVE, dealId: "other" }).success).toBe(false);
   });
@@ -154,13 +176,17 @@ describe("dealLinkSchema (what a link may be)", () => {
 });
 
 describe("addDealLink with a refused url (Review Focus 5)", () => {
-  it.each(["javascript:alert(1)", "data:text/html,hi", "http://example.com", ""])("never stores %s", async (url) => {
+  it.each(["javascript:alert(1)", "data:text/html,hi", "http://example.com", "", "https:evil.com", "https:/evil.com"])("never stores %s", async (url) => {
     // The routes run the schema first; the lib refuses too, so no caller can skip it.
     const result = await add(owner, "Deck", url);
 
     expect(result).toMatchObject({ ok: false, status: 400 });
     expect(links()).toHaveLength(0);
     expect(audits()).toHaveLength(0);
+  });
+
+  it("answers with the plain reason when the link has a space in it", async () => {
+    expect(await add(owner, "Deck", "https://drive.google.com/my folder")).toEqual({ ok: false, status: 400, error: "A link can't have spaces in it." });
   });
 });
 
