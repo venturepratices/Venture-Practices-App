@@ -93,8 +93,16 @@ export const PRACTICE_ZIP_FIELD_KEY = "practice-zip";
 /** `createdBy` on an activity the HighLevel link made on its own (a new lead's first call, a booked meeting), the way "rule:no-show" names a rule's. */
 export const WEBHOOK_ACTIVITY_CREATOR = "webhook:highlevel";
 
-/** Delivery pipelines hold deals that are already won, so the board lists only these kinds. */
-export const BOARD_PIPELINE_KINDS = ["SALES", "CONSULTING"] as const;
+/** Every pipeline kind the Deals board, list, panel and settings show. */
+export const BOARD_PIPELINE_KINDS = ["SALES", "CONSULTING", "DELIVERY"] as const;
+
+/**
+ * The kinds that count toward the dashboard forecast, "Expected to close" and
+ * the won totals on Insights. Delivery cards are deals already won in a Sales
+ * pipeline (their revenue is counted there), so they stay out of every sum.
+ * Also the kinds a new deal or a converted lead may be added to.
+ */
+export const FORECAST_PIPELINE_KINDS = ["SALES", "CONSULTING"] as const;
 
 // --- Activities ---
 

@@ -5,9 +5,9 @@ import { dealOwnerWhere, type SalesActor } from "@/lib/sales/access";
 import { activityParentWhere } from "@/lib/sales/activities-page";
 import { loadSalesMembers, type SalesMemberOption } from "@/lib/sales/board";
 import {
-  BOARD_PIPELINE_KINDS,
   DASHBOARD_LIST_ROWS,
   FOLLOW_UP_STAGE_KEY,
+  FORECAST_PIPELINE_KINDS,
   RECENT_ACTIVITY_ROWS,
   RECENT_FEED_PAGES,
   RECENT_FEED_SCAN,
@@ -266,7 +266,7 @@ export async function loadDashboard(
   const today = dateInputValue(now);
   const { thisMonth, nextMonth, monthAfter } = appMonthBounds(now);
   const owner = dealOwnerWhere(actor, scope);
-  const boardPipelines = { kind: { in: [...BOARD_PIPELINE_KINDS] }, archivedAt: null };
+  const boardPipelines = { kind: { in: [...FORECAST_PIPELINE_KINDS] }, archivedAt: null };
   // Open deals in the Sales and Consulting pipelines this person may see on this scope.
   const dealScope = { archivedAt: null, status: "OPEN", pipeline: boardPipelines, ...owner } satisfies Prisma.SalesDealWhereInput;
   // Work to do through an open deal or lead the person may see; on Just me, only their own.

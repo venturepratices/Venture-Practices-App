@@ -134,10 +134,13 @@ describe("loadDealPanel", () => {
     expect(db.salesActivity.findMany).not.toHaveBeenCalled();
   });
 
-  it("returns null for a deal in a pipeline the board does not show", async () => {
+  it("loads a deal that sits in a Delivery pipeline", async () => {
     const db = fakeDb({ deal: deal({ pipeline: { ...PIPELINE, kind: "DELIVERY" } }) });
 
-    expect(await loadDealPanel(admin, "d1", db as never)).toBeNull();
+    const panel = await loadDealPanel(admin, "d1", db as never);
+
+    expect(panel?.deal.id).toBe("d1");
+    expect(panel?.pipeline.kind).toBe("DELIVERY");
   });
 
   it("reads the person's email and phone and the practice's phone, for the Contact card", async () => {

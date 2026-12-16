@@ -4,7 +4,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { botPipelineFilter, canDeleteSalesRecords, SALES_MEMBER_WHERE, type SalesActor } from "@/lib/sales/access";
 import { auditDiff, type SalesRequestMeta } from "@/lib/sales/audit";
-import { isBoardPipeline } from "@/lib/sales/board";
+import { isForecastPipeline } from "@/lib/sales/board";
 import {
   DEAL_SOURCES,
   FIRST_ACTIVITY_PRESETS,
@@ -137,7 +137,7 @@ export async function createDeal(
       select: { id: true, key: true, kind: true },
     });
     if (!pipeline) return fail(400, PICK_PIPELINE);
-    if (!isBoardPipeline(pipeline)) return fail(400, NO_DELIVERY);
+    if (!isForecastPipeline(pipeline)) return fail(400, NO_DELIVERY);
 
     const stage = await tx.salesStage.findFirst({
       where: { pipelineId: pipeline.id, archivedAt: null },

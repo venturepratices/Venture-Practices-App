@@ -103,13 +103,13 @@ function dealWheres(db: FakeDb): Row[] {
 }
 
 describe("pipelines", () => {
-  it("reads only open Sales and Consulting pipelines, in order", async () => {
+  it("reads the open Sales, Consulting and Delivery pipelines, in order", async () => {
     const db = fakeDb();
     await loadBoardPage(rep, query(), now, db as never);
 
     expect(db.salesPipeline.findMany).toHaveBeenCalledTimes(1);
     expect(db.salesPipeline.findMany.mock.calls[0][0]).toMatchObject({
-      where: { archivedAt: null, kind: { in: ["SALES", "CONSULTING"] } },
+      where: { archivedAt: null, kind: { in: ["SALES", "CONSULTING", "DELIVERY"] } },
       orderBy: { position: "asc" },
     });
   });

@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { dealOwnerWhere, type SalesActor } from "@/lib/sales/access";
 import { activityParentWhere } from "@/lib/sales/activities-page";
 import { BOARD_PIPELINE_SELECT, isBoardPipeline, loadBoardStages, loadSalesMembers, type BoardPipeline } from "@/lib/sales/board";
-import { BOARD_PIPELINE_KINDS, INSIGHTS_ROW_CAP } from "@/lib/sales/constants";
+import { FORECAST_PIPELINE_KINDS, INSIGHTS_ROW_CAP } from "@/lib/sales/constants";
 import { shortName } from "@/lib/sales/format";
 import type { InsightsQuery, InsightsRange } from "@/lib/sales/insights-query";
 import { addMonthsToDateString, APP_TIME_ZONE, dateInputValue, startOfDay } from "@/lib/utils";
@@ -66,7 +66,7 @@ type Funnel = Pick<InsightsData, "pipelines" | "pipeline" | "funnel">;
 /** The pipelines, the one the funnel draws, and its open deals per live stage. */
 async function loadFunnel(db: InsightsDb, key: string | null, owner: { ownerId?: string }): Promise<Funnel> {
   const rows = await db.salesPipeline.findMany({
-    where: { archivedAt: null, kind: { in: [...BOARD_PIPELINE_KINDS] } },
+    where: { archivedAt: null, kind: { in: [...FORECAST_PIPELINE_KINDS] } },
     orderBy: { position: "asc" },
     select: BOARD_PIPELINE_SELECT,
   });
@@ -114,7 +114,7 @@ export async function loadInsights(
         archivedAt: null,
         status: "WON",
         wonAt: { gte: since },
-        pipeline: { kind: { in: [...BOARD_PIPELINE_KINDS] } },
+        pipeline: { kind: { in: [...FORECAST_PIPELINE_KINDS] } },
         ...owner,
       },
       select: { wonAt: true, createdAt: true, valueCents: true },

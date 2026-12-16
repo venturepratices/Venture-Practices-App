@@ -3,6 +3,7 @@ import {
   ACTIVITY_TYPES,
   ACTIVITY_TYPE_LABELS,
   BOARD_PIPELINE_KINDS,
+  FORECAST_PIPELINE_KINDS,
   DEAL_SOURCES,
   DUE_CHOICES,
   FIRST_ACTIVITY_PRESETS,
@@ -54,8 +55,12 @@ describe("Sales constants", () => {
     });
   });
 
-  it("shows only the Sales and Consulting pipelines on the board", () => {
-    expect([...BOARD_PIPELINE_KINDS]).toEqual(["SALES", "CONSULTING"]);
+  it("shows the Sales, Consulting and Delivery pipelines on the board", () => {
+    expect([...BOARD_PIPELINE_KINDS]).toEqual(["SALES", "CONSULTING", "DELIVERY"]);
+  });
+
+  it("counts only Sales and Consulting toward forecasts and won totals", () => {
+    expect([...FORECAST_PIPELINE_KINDS]).toEqual(["SALES", "CONSULTING"]);
   });
 
   it("keeps the mockup lists of lost reasons and deal sources", () => {

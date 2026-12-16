@@ -3,7 +3,7 @@ import type { SalesActivityType } from "@/generated/prisma/enums";
 import { prisma } from "@/lib/prisma";
 import { dealOwnerWhere, dealPipelineWhere, SALES_MEMBER_WHERE, type SalesActor } from "@/lib/sales/access";
 import type { BoardQuery } from "@/lib/sales/board-query";
-import { BOARD_COLUMN_LIMIT, BOARD_PIPELINE_KINDS, LIST_PAGE_SIZE } from "@/lib/sales/constants";
+import { BOARD_COLUMN_LIMIT, BOARD_PIPELINE_KINDS, FORECAST_PIPELINE_KINDS, LIST_PAGE_SIZE } from "@/lib/sales/constants";
 import { dateInputValue, endOfDay, startOfDay } from "@/lib/utils";
 
 // What the Deals page shows: the pipeline picker, the board's columns (or a
@@ -14,7 +14,7 @@ import { dateInputValue, endOfDay, startOfDay } from "@/lib/utils";
 
 type BoardDb = Pick<typeof prisma, "salesPipeline" | "salesStage" | "salesDeal" | "salesActivity" | "teamMember">;
 
-export type BoardPipeline = { id: string; key: string; name: string; kind: "SALES" | "CONSULTING" };
+export type BoardPipeline = { id: string; key: string; name: string; kind: "SALES" | "CONSULTING" | "DELIVERY" };
 
 export type BoardStage = {
   id: string;
@@ -105,9 +105,14 @@ const LIST_ORDER: Prisma.SalesDealOrderByWithRelationInput[] = [{ updatedAt: "de
 const STATUS_BY_FILTER = { open: "OPEN", won: "WON", lost: "LOST" } as const;
 const OPEN_ACTIVITY = { doneAt: null, archivedAt: null } as const;
 
-/** True for the pipeline kinds the board shows (Delivery pipelines are hidden). */
+/** True for the pipeline kinds the board shows: Sales, Consulting and Delivery. */
 export function isBoardPipeline<P extends { kind: string }>(pipeline: P): pipeline is P & { kind: BoardPipeline["kind"] } {
   return (BOARD_PIPELINE_KINDS as readonly string[]).includes(pipeline.kind);
+}
+
+/** True for Sales and Consulting: the pipelines that count toward forecasts and take new deals. Delivery is false. */
+export function isForecastPipeline<P extends { kind: string }>(pipeline: P): pipeline is P & { kind: "SALES" | "CONSULTING" } {
+  return (FORECAST_PIPELINE_KINDS as readonly string[]).includes(pipeline.kind);
 }
 
 async function loadBoardPipelines(db: BoardDb): Promise<BoardPipeline[]> {

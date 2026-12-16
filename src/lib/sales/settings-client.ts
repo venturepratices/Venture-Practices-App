@@ -180,6 +180,6 @@ export function stageSaveToast(changed: number): string {
 
 /** The small line under a pipeline name on the "Pipelines and stages" card: "Sales · 9 stages". */
 export function pipelineLine(pipeline: StageSettings): string {
-  const kind = pipeline.kind === "SALES" ? "Sales" : "Consulting";
+  const kind = pipeline.kind === "SALES" ? "Sales" : pipeline.kind === "DELIVERY" ? "Delivery" : "Consulting";
   return `${kind} · ${pipeline.stages.length} stages`;
 }
