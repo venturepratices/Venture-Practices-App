@@ -1,4 +1,5 @@
 import type { SalesActivityType } from "@/generated/prisma/enums";
+import { NEXT_PLAN_DAYS } from "@/lib/sales/constants";
 import { addDaysToDateString, dateInputValue, endOfDay } from "@/lib/utils";
 
 // The automatic Sales rules, as plain functions with no database access, so the
@@ -92,6 +93,20 @@ export function territoryHoldCheckDueAt(expiry: string, now: Date): Date {
   const check = territoryHoldCheckDate(endOfDay(expiry));
   const endOfToday = endOfDay(dateInputValue(now));
   return check.getTime() > endOfToday.getTime() ? check : endOfToday;
+}
+
+export type InHomeWeekTrigger = "none" | "flag" | "plan";
+
+/**
+ * What the next-plan rule wants for a Client Delivery card. In-Home Week is the
+ * last scheduled mailing date ("YYYY-MM-DD"): "plan" once it is within 60
+ * calendar days of today (app time) or already past, "flag" when there is no
+ * date at all, "none" while it is further away. Pure: callers decide what an
+ * existing open task changes.
+ */
+export function inHomeWeekTrigger(inHomeWeek: string | null, now: Date): InHomeWeekTrigger {
+  if (!inHomeWeek) return "flag";
+  return inHomeWeek <= addDaysToDateString(dateInputValue(now), NEXT_PLAN_DAYS) ? "plan" : "none";
 }
 
 /**

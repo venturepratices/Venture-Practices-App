@@ -51,6 +51,8 @@ describe("describeAuditRow", () => {
     ["activity scheduled", describe_("activity_added", call("First call", "2026-11-06", "u1")), "activity", "Call scheduled: First call (Nov 6)"],
     ["activity by the No Show rule", describe_("activity_added", call("Reschedule the missed demo", "2026-11-05", "rule:no-show"), undefined, "SYSTEM"), "activity", "Call added by the No Show rule: Reschedule the missed demo (Nov 5)"],
     ["activity by the territory hold rule", describe_("activity_added", call("Territory hold check", "2026-11-12", "rule:territory-hold", "DEADLINE")), "activity", "Deadline added by the territory hold rule: Territory hold check (Nov 12)"],
+    ["activity by the next-plan rule", describe_("activity_added", call("Build the next mailing plan", "2026-12-16", "rule:next-plan", "TASK")), "activity", "Task added by the next mailing plan rule: Build the next mailing plan (Dec 16)"],
+    ["activity by the missing in-home date rule", describe_("activity_added", call("Add the in-home date", "2026-12-23", "rule:in-home-week-missing", "TASK")), "activity", "Task added by the missing in-home date rule: Add the in-home date (Dec 23)"],
     ["activity done", describe_("activity_done", { activityId: "a1", type: "CALL", subject: "First call" }), "done", "Call done: First call"],
     ["activity reopened", describe_("activity_reopened", { activityId: "a1", type: "CALL", subject: "First call" }), "activity", "Call reopened: First call"],
     ["meeting missed", describe_("activity_missed", { activityId: "a1", type: "MEETING", subject: "Demo" }, undefined, "SYSTEM"), "missed", "Meeting missed: Demo"],

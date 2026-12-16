@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // database, Slack or email.
 
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
+const reportCronFailure = vi.fn(async () => {});
+vi.mock("@/lib/cron-failure", () => ({ reportCronFailure }));
 
 type Row = Record<string, unknown>;
 type Args = { where: Row; data: Row; select?: Row; [key: string]: unknown };
@@ -59,6 +61,9 @@ const state = {
   audits: [] as Row[],
   /** Import runs (mode and startedAt) the rule reads its imported-meeting boundary from. */
   importRuns: [] as Row[],
+  /** Makes one of the route's two jobs throw, to prove a failure in one never hides the other's result. */
+  noShowFails: false,
+  deliveryFails: false,
 };
 
 /** Applies the rule's imported-meeting exclusion the way Postgres would. */
@@ -70,7 +75,12 @@ function keptByImportBoundary(m: Row, where: Row): boolean {
 }
 
 const db = {
-  salesStage: { findMany: vi.fn<(args: Args) => Promise<Row[]>>(async () => state.noShowStages) },
+  salesStage: {
+    findMany: vi.fn<(args: Args) => Promise<Row[]>>(async () => {
+      if (state.noShowFails) throw new Error("database unreachable");
+      return state.noShowStages;
+    }),
+  },
   salesActivity: {
     findMany: vi.fn(async (args: Args) => {
       if (args.where.type === "MEETING" && args.where.id) {
@@ -94,6 +104,11 @@ const db = {
     create: vi.fn(async (args: Args) => ({ id: `call-${args.data.dealId}`, ...args.data })),
   },
   salesDeal: {
+    // The daily in-home-week check's read of open Client Delivery cards: none here, so it makes nothing.
+    findMany: vi.fn<(args: Args) => Promise<Row[]>>(async () => {
+      if (state.deliveryFails) throw new Error("database unreachable");
+      return [];
+    }),
     findFirst: vi.fn(async (args: Args) => {
       if (state.failing.has(args.where.id as string)) throw new Error("connection reset");
       const row = state.deals.find(
@@ -156,6 +171,9 @@ beforeEach(() => {
   state.failing = new Set();
   state.audits = [];
   state.importRuns = [];
+  state.noShowFails = false;
+  state.deliveryFails = false;
+  reportCronFailure.mockClear();
 });
 
 afterEach(() => {
@@ -440,9 +458,38 @@ describe("GET /api/cron/sales-no-show", () => {
     const res = await get({ authorization: "Bearer s3cret" });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, moved: 1, meetingsMarked: 1 });
+    expect(await res.json()).toEqual({ ok: true, moved: 1, meetingsMarked: 1, planCreated: 0, flagCreated: 0 });
     expect(db.salesDeal.updateMany.mock.calls[0][0].data).toEqual({ stageId: "s3", stageEnteredAt: now });
     expect(cronRoute.runtime).toBe("nodejs");
     expect(cronRoute.dynamic).toBe("force-dynamic");
+  });
+
+  it("also runs the daily in-home-week check", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    await get({ authorization: "Bearer s3cret" });
+
+    expect(db.salesDeal.findMany).toHaveBeenCalledTimes(1);
+    expect(db.salesDeal.findMany.mock.calls[0][0].where).toMatchObject({ status: "OPEN", pipeline: { key: "client-delivery" } });
+  });
+
+  it("a failed in-home-week check is reported and answers 500, yet the missed-meeting result still shows", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    state.deliveryFails = true;
+    const res = await get({ authorization: "Bearer s3cret" });
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ ok: false, moved: 1, meetingsMarked: 1 });
+    expect(reportCronFailure).toHaveBeenCalledWith("sales-delivery-check", expect.any(Error));
+  });
+
+  it("a failed missed-meeting rule is reported and answers 500, yet the in-home-week check still runs", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    state.noShowFails = true;
+    const res = await get({ authorization: "Bearer s3cret" });
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ ok: false, planCreated: 0, flagCreated: 0 });
+    expect(reportCronFailure).toHaveBeenCalledWith("sales-no-show", expect.any(Error));
+    expect(db.salesDeal.findMany).toHaveBeenCalledTimes(1);
   });
 });

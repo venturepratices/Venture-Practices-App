@@ -35,6 +35,15 @@ const FIELDS: Row[] = [
     pipelineKeys: ["direct-mail", "new-mover-mail"],
   },
   {
+    id: "f-inhome",
+    key: "in-home-week",
+    label: "In-Home Week",
+    entity: "DEAL",
+    fieldType: "DATE",
+    options: [],
+    pipelineKeys: ["client-delivery"],
+  },
+  {
     id: "f-eng",
     key: "engagement-type",
     label: "Engagement Type",
@@ -78,19 +87,32 @@ const db = {
     delete: vi.fn(async () => ({})),
   },
   salesActivity: {
-    findMany: vi.fn(async (args: Args) =>
-      state.activities.filter(
+    findMany: vi.fn(async (args: Args) => {
+      const createdBy = args.where.createdBy as string | { in: string[] } | undefined;
+      const or = args.where.OR as Row[] | undefined;
+      return state.activities.filter(
         (a) =>
           a.dealId === args.where.dealId &&
-          a.createdBy === args.where.createdBy &&
-          a.doneAt === null &&
-          a.archivedAt === null,
-      ),
-    ),
-    updateMany: vi.fn(async () => ({ count: 1 })),
-    create: vi.fn(async (args: Args) => ({ id: "act-new", ...args.data })),
+          (createdBy === undefined || (typeof createdBy === "string" ? a.createdBy === createdBy : createdBy.in.includes(a.createdBy as string))) &&
+          (!("doneAt" in args.where) || a.doneAt === args.where.doneAt) &&
+          a.archivedAt === args.where.archivedAt &&
+          (!or || or.some((o) => ("doneAt" in o ? a.doneAt === o.doneAt : a.createdBy === o.createdBy))),
+      );
+    }),
+    updateMany: vi.fn(async (args: Args) => {
+      const ids = (args.where.id as { in: string[] }).in;
+      // Replaced, not edited in place: the shared task constants must stay open for the next test.
+      state.activities = state.activities.map((a) => (ids.includes(a.id as string) ? { ...a, archivedAt: (args.data as Row).archivedAt } : a));
+      return { count: ids.length };
+    }),
+    create: vi.fn(async (args: Args) => {
+      const row = { id: "act-new", doneAt: null, archivedAt: null, ...args.data };
+      state.activities.push(row);
+      return { id: "act-new" };
+    }),
   },
   salesAuditLog: { create: vi.fn(async (args: { data: Row }) => state.audits.push(args.data)) },
+  $executeRaw: vi.fn(async () => 0),
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -108,6 +130,8 @@ const writes = () => [
   ...db.salesAuditLog.create.mock.calls,
 ];
 const HOLD_KEY = { fieldId_dealId: { fieldId: "f-hold", dealId: "d1" } };
+const PLAN_TASK = { id: "a-plan", dealId: "d1", type: "TASK", subject: "Build the next mailing plan", createdBy: "rule:next-plan", doneAt: null, archivedAt: null };
+const NO_DATE_TASK = { id: "a-nodate", dealId: "d1", type: "TASK", subject: "Add the in-home date", createdBy: "rule:in-home-week-missing", doneAt: null, archivedAt: null };
 const openCheck = { id: "a-hold", dealId: "d1", type: "DEADLINE", subject: "Territory hold check", createdBy: "rule:territory-hold", doneAt: null, archivedAt: null };
 
 beforeEach(() => {
@@ -316,6 +340,123 @@ describe("setDealField", () => {
     expect(await setDealField(owner, "d1", "territory-hold-expiry", " 2026-11-19 ", meta, now)).toEqual({ ok: true, value: "2026-11-19" });
     expect(await setDealField(owner, "d1", "target-start-date", "", meta, now)).toEqual({ ok: true, value: null });
     expect(writes()).toEqual([]);
+  });
+});
+
+describe("setDealField: In-Home Week (the next-plan rule)", () => {
+  // now is Nov 5 2026, so 60 days out is Jan 4 2027.
+  const HOME_KEY = { fieldId_dealId: { fieldId: "f-inhome", dealId: "d1" } };
+  const set = (value: string | null, actor: SalesActor = owner) => setDealField(actor, "d1", "in-home-week", value, meta, now);
+  const open = () => state.activities.filter((a) => a.doneAt === null && a.archivedAt === null);
+
+  beforeEach(() => {
+    state.deal = { id: "d1", ownerId: "r", status: "OPEN", archivedAt: null, pipeline: { key: "client-delivery" } };
+    state.values = [{ fieldId: "f-inhome", dealId: "d1", value: "2026-11-20" }];
+  });
+
+  it("archives the open plan task and the open missing-date task, each with a history row by the rule", async () => {
+    state.activities = [PLAN_TASK, NO_DATE_TASK, { ...PLAN_TASK, id: "a-done", doneAt: new Date("2026-11-01T15:00:00Z") }];
+    await set("2027-06-01");
+
+    expect(db.salesActivity.findMany.mock.calls[0][0].where).toEqual({
+      dealId: "d1",
+      createdBy: { in: ["rule:next-plan", "rule:in-home-week-missing"] },
+      doneAt: null,
+      archivedAt: null,
+    });
+    expect(db.salesActivity.updateMany.mock.calls).toEqual([
+      [{ where: { id: { in: ["a-plan", "a-nodate"] } }, data: { archivedAt: now } }],
+    ]);
+    expect(state.audits.map((row) => [row.action, row.actorType])).toEqual([
+      ["field_changed", "USER"],
+      ["activity_removed", "SYSTEM"],
+      ["activity_removed", "SYSTEM"],
+    ]);
+    expect(state.audits[1].before).toEqual({ activityId: "a-plan", type: "TASK", subject: "Build the next mailing plan" });
+    // The finished one is history and stays as it was.
+    expect(state.activities.find((a) => a.id === "a-done")?.archivedAt).toBeNull();
+  });
+
+  it("leaves no open rule task when the new date is more than 60 days away", async () => {
+    state.activities = [PLAN_TASK];
+    await set("2027-06-01");
+
+    expect(open()).toEqual([]);
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+  });
+
+  it("moving the date forward closes the old task and, when still within 60 days, makes one fresh task right away", async () => {
+    state.activities = [PLAN_TASK];
+    await set("2027-01-04");
+
+    expect(open()).toHaveLength(1);
+    expect(db.salesActivity.create.mock.calls[0][0].data).toEqual({
+      type: "TASK",
+      subject: "Build the next mailing plan",
+      dueAt: endOfDay("2026-11-05"),
+      hasTime: false,
+      ownerId: "r",
+      dealId: "d1",
+      createdBy: "rule:next-plan",
+    });
+    expect(state.audits.map((row) => row.action)).toEqual(["field_changed", "activity_removed", "activity_added"]);
+  });
+
+  it("a date in the past with an open plan task leaves exactly one open plan task", async () => {
+    state.activities = [PLAN_TASK];
+    await set("2026-10-01");
+
+    expect(open().filter((a) => a.createdBy === "rule:next-plan")).toHaveLength(1);
+    expect(open()[0].id).toBe("act-new");
+  });
+
+  it("the new task is visible at once to the card owner when an admin edits", async () => {
+    await set("2026-12-01", admin);
+
+    expect(db.salesActivity.create.mock.calls[0][0].data).toMatchObject({ ownerId: "r", subject: "Build the next mailing plan" });
+  });
+
+  it("clearing the date flags it: 'Add the in-home date' due in 7 days, unless a next step is open", async () => {
+    await set(null);
+    expect(db.salesCustomFieldValue.delete.mock.calls).toEqual([[{ where: HOME_KEY }]]);
+    expect(db.salesActivity.create.mock.calls[0][0].data).toEqual({
+      type: "TASK",
+      subject: "Add the in-home date",
+      dueAt: endOfDay("2026-11-12"),
+      hasTime: false,
+      ownerId: "r",
+      dealId: "d1",
+      createdBy: "rule:in-home-week-missing",
+    });
+
+    state.activities = [{ id: "a-call", dealId: "d1", type: "CALL", subject: "Call", createdBy: "r", doneAt: null, archivedAt: null }];
+    state.values = [{ fieldId: "f-inhome", dealId: "d1", value: "2026-11-20" }];
+    db.salesActivity.create.mockClear();
+    await set(null);
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+  });
+
+  it("takes the card's lock before checking again, so a simultaneous daily check cannot double the task", async () => {
+    await set("2026-12-01");
+
+    expect(db.$executeRaw).toHaveBeenCalled();
+  });
+
+  it("closes the rule tasks of a card that is no longer open, without making a new one", async () => {
+    state.deal = { ...state.deal, status: "WON" };
+    state.activities = [PLAN_TASK];
+    await set("2026-12-01");
+
+    expect(db.salesActivity.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+  });
+
+  it("does nothing extra for another date field", async () => {
+    state.activities = [PLAN_TASK];
+    await setDealField(owner, "d1", "target-start-date", "2026-12-01", meta, now);
+
+    expect(db.salesActivity.updateMany).not.toHaveBeenCalled();
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
   });
 });
 

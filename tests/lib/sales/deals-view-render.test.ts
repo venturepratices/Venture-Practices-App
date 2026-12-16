@@ -48,6 +48,7 @@ const CARD: BoardCard = {
   status: "OPEN",
   stageEnteredAt: "2026-10-20T15:00:00.000Z",
   ownerId: "u1",
+  inHomeWeek: null,
   personName: "Sarah K.",
   organizationName: "Bright Smile Dental",
   next: { type: "CALL", subject: "Follow-up call", dueAt: "2026-11-03T15:00:00.000Z", hasTime: true },

@@ -87,6 +87,21 @@ export const MISSED_MEETING_BATCH = 200;
 /** Key of the custom field that drives the territory hold check (spec rule 4). */
 export const TERRITORY_HOLD_FIELD_KEY = "territory-hold-expiry";
 
+/** Key of the deal custom field that holds a Client Delivery card's In-Home Week (its last scheduled mailing date). */
+export const IN_HOME_WEEK_FIELD_KEY = "in-home-week";
+/** `createdBy` on the task the next-plan rule makes (In-Home Week is 60 days away or past, nothing planned after it). */
+export const NEXT_PLAN_RULE = "rule:next-plan";
+/** `createdBy` on the task that flags a card with no In-Home Week and no open next step. */
+export const NO_DATE_RULE = "rule:in-home-week-missing";
+export const NEXT_PLAN_SUBJECT = "Build the next mailing plan";
+export const NO_DATE_SUBJECT = "Add the in-home date";
+/** Days before In-Home Week that the next mailing plan is due to be built (the rule fires from this day on). */
+export const NEXT_PLAN_DAYS = 60;
+/** Days the "Add the in-home date" task is given. */
+export const NO_DATE_DUE_DAYS = 7;
+/** Client Delivery cards the daily in-home-week check reads per page. */
+export const DELIVERY_CHECK_PAGE = 200;
+
 /** Key of the lead custom field that holds the practice's ZIP (the Inbox's "· ZIP {zip}" line). */
 export const PRACTICE_ZIP_FIELD_KEY = "practice-zip";
 

@@ -8,6 +8,7 @@ import {
   DEAL_SOURCES,
   FIRST_ACTIVITY_PRESETS,
   HAND_MADE_SOURCE,
+  IN_HOME_WEEK_FIELD_KEY,
   MAX_DEAL_CENTS,
   TERRITORY_HOLD_FIELD_KEY,
   TITLE_MAX,
@@ -23,6 +24,7 @@ import {
 } from "@/lib/sales/contact-write";
 import { FIELD_TOO_LONG, normalizeFieldValue } from "@/lib/sales/custom-fields";
 import { DEAL_NOT_FOUND, findDealForEdit, visibleDealWhere } from "@/lib/sales/deal-access";
+import { resetInHomeWeekChecks } from "@/lib/sales/delivery-check";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { activityDueAt, isValidDateString } from "@/lib/sales/format";
 import { fail, type SalesFail } from "@/lib/sales/http";
@@ -417,7 +419,8 @@ type OpenCheck = Prisma.SalesActivityGetPayload<{ select: { id: true; type: true
  * Sets or clears one custom field on a deal. The field must be a deal field used
  * by the deal's pipeline. DATE values are stored "YYYY-MM-DD" (Ruling 16). The
  * Territory Hold Expiry field also keeps the territory hold check in step
- * (spec rule 4, Decision 28).
+ * (spec rule 4, Decision 28), and In-Home Week keeps the next-plan tasks in
+ * step (delivery-check.ts).
  */
 export async function setDealField(
   actor: SalesActor,
@@ -428,7 +431,7 @@ export async function setDealField(
   now: Date,
 ): Promise<SetDealFieldResult> {
   return prisma.$transaction(async (tx): Promise<SetDealFieldResult> => {
-    const found = await findDealForEdit(tx, actor, dealId, { ownerId: true, pipeline: { select: { key: true } } });
+    const found = await findDealForEdit(tx, actor, dealId, { ownerId: true, status: true, pipeline: { select: { key: true } } });
     if (!found.ok) return found;
     const deal = found.deal;
 
@@ -476,6 +479,10 @@ export async function setDealField(
     );
 
     if (isHold) await resetTerritoryHoldCheck(tx, dealId, deal.ownerId, openChecks, next, now);
+    // In-Home Week: the next-plan rule starts over for the new date (delivery-check.ts).
+    if (field.key === IN_HOME_WEEK_FIELD_KEY) {
+      await resetInHomeWeekChecks(tx, { id: dealId, ownerId: deal.ownerId, isOpen: deal.status === "OPEN" }, next, now);
+    }
     return { ok: true, value: next };
   });
 }

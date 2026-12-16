@@ -3,7 +3,13 @@ import type { SalesActivityType } from "@/generated/prisma/enums";
 import { prisma } from "@/lib/prisma";
 import { dealOwnerWhere, dealPipelineWhere, SALES_MEMBER_WHERE, type SalesActor } from "@/lib/sales/access";
 import type { BoardQuery } from "@/lib/sales/board-query";
-import { BOARD_COLUMN_LIMIT, BOARD_PIPELINE_KINDS, LEAD_TARGET_PIPELINE_KINDS, LIST_PAGE_SIZE } from "@/lib/sales/constants";
+import {
+  BOARD_COLUMN_LIMIT,
+  BOARD_PIPELINE_KINDS,
+  IN_HOME_WEEK_FIELD_KEY,
+  LEAD_TARGET_PIPELINE_KINDS,
+  LIST_PAGE_SIZE,
+} from "@/lib/sales/constants";
 import { dateInputValue, endOfDay, startOfDay } from "@/lib/utils";
 
 // What the Deals page shows: the pipeline picker, the board's columns (or a
@@ -38,6 +44,8 @@ export type BoardCard = {
   status: "OPEN" | "WON" | "LOST";
   stageEnteredAt: string;
   ownerId: string;
+  /** The card's In-Home Week ("YYYY-MM-DD"), set on Client Delivery cards; null when there is none. */
+  inHomeWeek: string | null;
   personName: string | null;
   organizationName: string | null;
   /** The earliest open activity, or null when nothing is scheduled (a stalled deal). `hasTime`: a clock time was chosen, so the pill shows it. */
@@ -89,6 +97,8 @@ const CARD_SELECT = {
   status: true,
   stageEnteredAt: true,
   ownerId: true,
+  // The In-Home Week value rides along in the same query (at most one row per card), never a read per card.
+  customValues: { where: { field: { key: IN_HOME_WEEK_FIELD_KEY, entity: "DEAL" } }, select: { value: true }, take: 1 },
   person: { select: { name: true } },
   organization: { select: { name: true } },
 } satisfies Prisma.SalesDealSelect;
@@ -228,6 +238,7 @@ function toCard(row: CardRow, nextSteps: Map<string, NextStep>): BoardCard {
     status: row.status,
     stageEnteredAt: row.stageEnteredAt.toISOString(),
     ownerId: row.ownerId,
+    inHomeWeek: row.customValues?.[0]?.value ?? null,
     personName: row.person?.name ?? null,
     organizationName: row.organization?.name ?? null,
     next: nextSteps.get(row.id) ?? null,

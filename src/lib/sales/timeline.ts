@@ -77,6 +77,8 @@ function cents(p: Payload, key: string): number {
 const RULE_NAMES: Record<string, string> = {
   "rule:no-show": "the No Show rule",
   "rule:territory-hold": "the territory hold rule",
+  "rule:next-plan": "the next mailing plan rule",
+  "rule:in-home-week-missing": "the missing in-home date rule",
 };
 
 function activityTypeLabel(p: Payload): string {
