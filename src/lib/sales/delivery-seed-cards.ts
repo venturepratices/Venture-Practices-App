@@ -3,6 +3,8 @@
 // writes these (scripts/seed-delivery-cards.ts) is run by DJ against the real
 // database, dry-run first.
 
+import { nameKey } from "@/lib/sales/contact-keys";
+
 /** The Sales member who owns every seeded card. */
 export const SEED_OWNER_EMAIL = "rortiz@venturepractices.com";
 
@@ -62,6 +64,80 @@ export type PlannedCard = { card: DeliveryCardSeed; action: "create" | "skip" };
 export function planCards(existingTitles: string[]): PlannedCard[] {
   const existing = new Set(existingTitles);
   return buildDeliveryCards().map((seed) => ({ card: seed, action: existing.has(seed.title) ? "skip" : "create" }));
+}
+
+/** Each card's transaction waits up to 20 seconds, not Prisma's default 5: it makes an organization, a card, a value and tasks, each with a history row. */
+export const SEED_TRANSACTION_OPTIONS = { timeout: 20_000 } as const;
+
+/**
+ * One fixed lock name every card's transaction takes first, so two runs at the
+ * same moment take turns: the second then finds the first's card in its re-check.
+ */
+export const SEED_LOCK_NAME = "seed-delivery-cards";
+
+/** Printed before applying: the check that follows is not limited to the seeded cards. */
+export const CHECK_IS_APP_WIDE_NOTE =
+  "Note: the daily check that runs after the cards are saved looks at every open Client Delivery card in the app, not only these.";
+
+/** Printed when the check throws after the cards were written. */
+export const CHECK_FAILED_NOTE = "The cards are saved. The daily check will catch up.";
+
+/**
+ * What stops the run before anything is written: a stage the pipeline lacks, or
+ * the In-Home Week field not being set up, for a card that would be created.
+ */
+export function seedProblems(plan: PlannedCard[], stageKeys: ReadonlySet<string>, hasInHomeField: boolean): string[] {
+  return plan
+    .filter((entry) => entry.action === "create")
+    .flatMap((entry) => [
+      ...(stageKeys.has(entry.card.stageKey) ? [] : [`${entry.card.title}: no stage "${entry.card.stageKey}"`]),
+      ...(entry.card.inHomeWeek && !hasInHomeField
+        ? [`${entry.card.title}: the In-Home Week field is not set up. Run scripts/seed-sales.ts first.`]
+        : []),
+    ]);
+}
+
+/**
+ * Whether the run may write with this owner. Only the real owner is accepted
+ * without a word: a fallback (the first admin) must be asked for on purpose with
+ * --allow-owner-fallback. A dry run never refuses; it says what --apply would do.
+ */
+export function checkOwnerForWrite(
+  owner: { fallback: boolean; email: string },
+  apply: boolean,
+  allowFallback: boolean,
+): { refuse: boolean; message: string | null } {
+  if (!owner.fallback) return { refuse: false, message: null };
+  if (!apply) {
+    return {
+      refuse: false,
+      message: allowFallback
+        ? `WARNING: the owner is a FALLBACK (${owner.email}), not ${SEED_OWNER_EMAIL}. --allow-owner-fallback is set, so --apply will write with them.`
+        : `WARNING: the owner is a FALLBACK (${owner.email}), not ${SEED_OWNER_EMAIL}. --apply will refuse unless you also add --allow-owner-fallback.`,
+    };
+  }
+  if (allowFallback) {
+    return { refuse: false, message: `Writing with the fallback owner ${owner.email} because --allow-owner-fallback was passed.` };
+  }
+  return {
+    refuse: true,
+    message: `Refusing to write: the owner would be ${owner.email}, a fallback, not ${SEED_OWNER_EMAIL}. Nothing was written. To use ${owner.email} on purpose, run again with --allow-owner-fallback.`,
+  };
+}
+
+/**
+ * The dry run's line about one card's organization: "exists" when the practice
+ * is already in the app; else "would be created", or, when an earlier card in
+ * the same run creates it first, "will be created by card 01" (that card's
+ * mailing number).
+ */
+export function dryRunOrganizationNote(plan: PlannedCard[], index: number, existingOrganizationKeys: ReadonlySet<string>): string {
+  const key = nameKey(plan[index].card.organizationName);
+  if (key && existingOrganizationKeys.has(key)) return "exists";
+  const earlier = plan
+    .slice(0, index)
+    .find((entry) => entry.action === "create" && key !== null && nameKey(entry.card.organizationName) === key);
+  return earlier ? `will be created by card ${String(earlier.card.mailingNumber).padStart(2, "0")}` : "would be created";
 }
 
 export type OwnerCandidate = { id: string; email: string; isAdmin: boolean };

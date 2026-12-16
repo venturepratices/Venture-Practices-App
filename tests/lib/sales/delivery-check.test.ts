@@ -126,7 +126,7 @@ const db = {
     }),
   },
   salesAuditLog: { create: vi.fn(async (args: { data: Row }) => state.audits.push(args.data)) },
-  $executeRaw: vi.fn(async (..._args: unknown[]) => 0),
+  $executeRaw: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 0),
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));

@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { HANDOFF_STAGES, MAILING_NUMBER_MAX } from "@/lib/sales/constants";
-import { buildDeliveryCards, chooseOwner, planCards, SEED_OWNER_EMAIL } from "@/lib/sales/delivery-seed-cards";
+import {
+  buildDeliveryCards,
+  checkOwnerForWrite,
+  chooseOwner,
+  CHECK_IS_APP_WIDE_NOTE,
+  CHECK_FAILED_NOTE,
+  dryRunOrganizationNote,
+  planCards,
+  seedProblems,
+  SEED_LOCK_NAME,
+  SEED_OWNER_EMAIL,
+  SEED_TRANSACTION_OPTIONS,
+} from "@/lib/sales/delivery-seed-cards";
 import { inHomeWeekTrigger } from "@/lib/sales/rules";
 import { nameKey } from "@/lib/sales/contact-keys";
 
@@ -153,6 +165,114 @@ describe("planCards", () => {
 
   it("keeps the builder's order and does not change the cards", () => {
     expect(planCards([]).map((entry) => entry.card)).toEqual(buildDeliveryCards());
+  });
+});
+
+describe("seedProblems (E2)", () => {
+  const STAGES = new Set(["agreement-signed", "creative-and-approvals", "reporting"]);
+  const plan = planCards([]);
+
+  it("finds nothing wrong when every stage and the In-Home Week field are there", () => {
+    expect(seedProblems(plan, STAGES, true)).toEqual([]);
+  });
+
+  it("says to run scripts/seed-sales.ts first when the In-Home Week field is not set up, once for each card that needs it", () => {
+    const problems = seedProblems(plan, STAGES, false);
+    expect(problems).toHaveLength(5);
+    expect(problems[0]).toBe("Piedmont — Mailing 01: the In-Home Week field is not set up. Run scripts/seed-sales.ts first.");
+    expect(problems.every((line) => line.endsWith("Run scripts/seed-sales.ts first."))).toBe(true);
+    // Landmark has no date, so it does not need the field.
+    expect(problems.some((line) => line.startsWith("Landmark"))).toBe(false);
+  });
+
+  it("names a missing stage, and only for a card that would be created", () => {
+    const withoutReporting = new Set(["agreement-signed", "creative-and-approvals"]);
+    expect(seedProblems(plan, withoutReporting, true)).toEqual([
+      'Piedmont — Mailing 01: no stage "reporting"',
+      'Landmark — Mailing 01: no stage "reporting"',
+    ]);
+    expect(seedProblems(planCards(["Piedmont — Mailing 01", "Landmark — Mailing 01"]), withoutReporting, true)).toEqual([]);
+  });
+});
+
+describe("checkOwnerForWrite (E3)", () => {
+  const FALLBACK = "boss@example.com";
+
+  it("never objects to the real owner", () => {
+    expect(checkOwnerForWrite({ fallback: false, email: SEED_OWNER_EMAIL }, true, false)).toEqual({ refuse: false, message: null });
+    expect(checkOwnerForWrite({ fallback: false, email: SEED_OWNER_EMAIL }, false, false)).toEqual({ refuse: false, message: null });
+  });
+
+  it("refuses to write with a fallback owner unless --allow-owner-fallback is passed", () => {
+    const result = checkOwnerForWrite({ fallback: true, email: FALLBACK }, true, false);
+    expect(result.refuse).toBe(true);
+    expect(result.message).toContain(FALLBACK);
+    expect(result.message).toContain(SEED_OWNER_EMAIL);
+    expect(result.message).toContain("--allow-owner-fallback");
+  });
+
+  it("writes with a fallback owner when --allow-owner-fallback is passed, and says so", () => {
+    const result = checkOwnerForWrite({ fallback: true, email: FALLBACK }, true, true);
+    expect(result.refuse).toBe(false);
+    expect(result.message).toContain("--allow-owner-fallback");
+    expect(result.message).toContain(FALLBACK);
+  });
+
+  it("in a dry run, warns clearly that --apply would refuse, and refuses nothing", () => {
+    const result = checkOwnerForWrite({ fallback: true, email: FALLBACK }, false, false);
+    expect(result.refuse).toBe(false);
+    expect(result.message).toContain("FALLBACK");
+    expect(result.message).toContain("--apply will refuse");
+    expect(result.message).toContain("--allow-owner-fallback");
+  });
+});
+
+describe("dryRunOrganizationNote (E6)", () => {
+  const plan = planCards([]);
+  const keysOf = (...names: string[]) => new Set(names.map((name) => nameKey(name)));
+  const notes = (existing: Set<string | null>) => plan.map((_, index) => dryRunOrganizationNote(plan, index, existing as Set<string>));
+
+  it("says a practice that is already in the app exists", () => {
+    expect(notes(keysOf("Piedmont"))[0]).toBe("exists");
+  });
+
+  it("says a new practice will be created, and the later Lumos cards that card 01 creates it", () => {
+    expect(notes(new Set())).toEqual([
+      "would be created",
+      "would be created",
+      "would be created",
+      "will be created by card 01",
+      "will be created by card 01",
+      "would be created",
+    ]);
+  });
+
+  it("keeps saying exists for every Lumos card when the practice is already there", () => {
+    expect(notes(keysOf("Lumos Dental Studio")).slice(2, 5)).toEqual(["exists", "exists", "exists"]);
+  });
+
+  it("points at the first card that really creates it: card 01 is skipped, so card 02 creates it", () => {
+    const skipFirst = planCards(["Lumos Dental Studio — Mailing 01"]);
+    expect(dryRunOrganizationNote(skipFirst, 2, new Set())).toBe("would be created");
+    expect(dryRunOrganizationNote(skipFirst, 3, new Set())).toBe("would be created");
+    expect(dryRunOrganizationNote(skipFirst, 4, new Set())).toBe("will be created by card 02");
+  });
+});
+
+describe("the day-one messages and limits (E1, E4, E5)", () => {
+  it("gives each card's transaction 20 seconds, not the default 5 (E1)", () => {
+    expect(SEED_TRANSACTION_OPTIONS).toEqual({ timeout: 20_000 });
+  });
+
+  it("tells DJ the check is app-wide before applying, and that saved cards stay saved if it throws (E4)", () => {
+    expect(CHECK_IS_APP_WIDE_NOTE).toBe(
+      "Note: the daily check that runs after the cards are saved looks at every open Client Delivery card in the app, not only these.",
+    );
+    expect(CHECK_FAILED_NOTE).toBe("The cards are saved. The daily check will catch up.");
+  });
+
+  it("locks on one fixed name at the start of every card's transaction (E5)", () => {
+    expect(SEED_LOCK_NAME).toBe("seed-delivery-cards");
   });
 });
 

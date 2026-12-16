@@ -7,7 +7,20 @@ import { IN_HOME_WEEK_FIELD_KEY } from "@/lib/sales/constants";
 import { nameKey, organizationKeys } from "@/lib/sales/contact-keys";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { runDeliveryCheck } from "@/lib/sales/delivery-check";
-import { chooseOwner, planCards, SEED_OWNER_EMAIL, type DeliveryCardSeed } from "@/lib/sales/delivery-seed-cards";
+import {
+  CHECK_FAILED_NOTE,
+  CHECK_IS_APP_WIDE_NOTE,
+  checkOwnerForWrite,
+  chooseOwner,
+  dryRunOrganizationNote,
+  planCards,
+  seedProblems,
+  SEED_LOCK_NAME,
+  SEED_OWNER_EMAIL,
+  SEED_TRANSACTION_OPTIONS,
+  type DeliveryCardSeed,
+} from "@/lib/sales/delivery-seed-cards";
+import { lockNamesInTransaction } from "@/lib/sales/lead-intake";
 import { endOfDay } from "@/lib/utils";
 
 // The go-live Client Delivery cards (Robert's build brief, item 11): Piedmont,
@@ -15,6 +28,7 @@ import { endOfDay } from "@/lib/utils";
 //
 //   npx tsx scripts/seed-delivery-cards.ts            dry run: prints the plan, writes nothing
 //   npx tsx scripts/seed-delivery-cards.ts --apply    writes the cards
+//   ... --apply --allow-owner-fallback                also writes when the owner is the fallback admin, not Robert
 //
 // Safe to re-run: a card is skipped when an open Client Delivery card with the
 // same title already exists, and an organization is found by its name key before
@@ -65,7 +79,8 @@ async function writeCard(
   const stage = ctx.stages.get(card.stageKey);
   if (!stage) throw new Error(`Client Delivery has no stage "${card.stageKey}".`);
   return prisma.$transaction(async (tx) => {
-    // Re-check inside the transaction so two runs at once cannot both make the card.
+    // One fixed lock first, so two runs at the same moment take turns; the second then finds the first's card below.
+    await lockNamesInTransaction(tx, [SEED_LOCK_NAME]);
     const again = await tx.salesDeal.findFirst({
       where: { pipelineId: ctx.pipelineId, title: card.title, archivedAt: null },
       select: { id: true },
@@ -107,11 +122,12 @@ async function writeCard(
       });
     }
     return "created";
-  });
+  }, SEED_TRANSACTION_OPTIONS);
 }
 
 async function main() {
   const apply = process.argv.includes("--apply");
+  const allowOwnerFallback = process.argv.includes("--allow-owner-fallback");
   console.log(apply ? "APPLY: cards will be written." : "DRY RUN: nothing is written. Add --apply to write.");
 
   const pipeline = await prisma.salesPipeline.findFirst({
@@ -147,20 +163,28 @@ async function main() {
   const plan = planCards(existing.map((deal) => deal.title));
 
   // Stop before writing anything when the setup cannot hold a card (a missing stage or the In-Home Week field).
-  const problems = plan
-    .filter((entry) => entry.action === "create")
-    .flatMap((entry) => [
-      ...(stages.has(entry.card.stageKey) ? [] : [`${entry.card.title}: no stage "${entry.card.stageKey}"`]),
-      ...(entry.card.inHomeWeek && !inHomeField ? [`${entry.card.title}: the In-Home Week field is not set up`] : []),
-    ]);
+  const problems = seedProblems(plan, new Set(stages.keys()), inHomeField !== null);
   if (problems.length > 0) throw new Error(`Cannot continue, nothing was written:\n${problems.join("\n")}`);
 
-  console.log(`\nOwner used: ${owner.member.email}${owner.fallback ? " (FALLBACK)" : ""}\n`);
-  for (const { card, action } of plan) {
+  console.log(`\nOwner used: ${owner.member.email}${owner.fallback ? " (FALLBACK)" : ""}`);
+  // A fallback owner is refused when writing unless asked for on purpose; a dry run only says so.
+  const ownerCheck = checkOwnerForWrite({ fallback: owner.fallback, email: owner.member.email }, apply, allowOwnerFallback);
+  if (ownerCheck.message) console.log(ownerCheck.message);
+  if (ownerCheck.refuse) throw new Error("No owner was approved. Nothing was written.");
+  console.log("");
+
+  // Which practices are already in the app, by name key, so the dry run can say which cards create one.
+  const existingOrganizationKeys = new Set<string>();
+  for (const name of new Set(plan.map((entry) => entry.card.organizationName))) {
+    const key = nameKey(name);
+    if (!key) continue;
     const org = await prisma.salesOrganization.findFirst({
-      where: { nameKey: nameKey(card.organizationName) ?? undefined, archivedAt: null, mergedIntoId: null },
+      where: { nameKey: key, archivedAt: null, mergedIntoId: null },
       select: { id: true },
     });
+    if (org) existingOrganizationKeys.add(key);
+  }
+  for (const [index, { card, action }] of plan.entries()) {
     const stageName = stages.get(card.stageKey)?.name ?? card.stageKey;
     console.log(
       [
@@ -170,7 +194,7 @@ async function main() {
         `in-home: ${card.inHomeWeek ?? "none"}`,
         ...(card.artDue ? [`art due: ${card.artDue}`] : []),
         ...(card.revisitAt ? [`revisit: ${card.revisitAt}`] : []),
-        `organization: ${org ? "exists" : "would be created"}`,
+        `organization: ${dryRunOrganizationNote(plan, index, existingOrganizationKeys)}`,
         `owner: ${owner.member.email}`,
       ].join(" | "),
     );
@@ -181,6 +205,7 @@ async function main() {
     return;
   }
 
+  console.log(CHECK_IS_APP_WIDE_NOTE);
   const now = new Date();
   const ctx = { ownerId: owner.member.id, pipelineId: pipeline.id, stages, inHomeFieldId: inHomeField?.id ?? null, now };
   let created = 0;
@@ -198,8 +223,16 @@ async function main() {
   console.log(`\nCards created: ${created}, skipped: ${skipped}.`);
 
   // Day one: a card whose In-Home Week is inside 60 days (Piedmont) gets its "Build the next mailing plan" task now.
-  const check = await runDeliveryCheck(new Date());
-  console.log(`Delivery check: ${check.planCreated} next-plan task(s) created, ${check.flagCreated} missing-date flag(s) created.`);
+  try {
+    const check = await runDeliveryCheck(new Date());
+    console.log(
+      `Delivery check: ${check.planCreated} next-plan task(s) created, ${check.flagCreated} missing-date flag(s) created${check.failed > 0 ? `, ${check.failed} card(s) failed (tomorrow's run tries them again)` : ""}.`,
+    );
+  } catch (error) {
+    // The cards are already written; the daily cron runs the same check tomorrow.
+    console.error(`The delivery check failed: ${error instanceof Error ? error.message : "unknown error"}`);
+    console.log(CHECK_FAILED_NOTE);
+  }
   console.log(`Owner used for every card: ${owner.member.email}${owner.fallback ? " (FALLBACK, not " + SEED_OWNER_EMAIL + ")" : ""}`);
 }
 
