@@ -79,6 +79,7 @@ const RULE_NAMES: Record<string, string> = {
   "rule:territory-hold": "the territory hold rule",
   "rule:next-plan": "the next mailing plan rule",
   "rule:in-home-week-missing": "the missing in-home date rule",
+  "rule:lost-follow-up": "the lost follow-up rule",
 };
 
 function activityTypeLabel(p: Payload): string {

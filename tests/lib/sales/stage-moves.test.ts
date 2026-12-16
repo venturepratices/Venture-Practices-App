@@ -768,7 +768,8 @@ describe("POST /api/sales/deals/[dealId]/status", () => {
       lostComment: "Went with a cheaper printer",
       wonAt: null,
     });
-    expect(actions()).toEqual(["status_changed"]);
+    // Nothing else is scheduled, so the lost-follow-up rule adds its task (its own tests are below).
+    expect(actions()).toEqual(["status_changed", "activity_added"]);
     expect(state.audits[0]).toMatchObject({ actorType: "USER", actorId: "r", ipAddress: "203.0.113.9" });
     expect(state.audits[0].before).toEqual({ status: "OPEN" });
     expect(state.audits[0].after).toEqual({ status: "LOST", lostReason: "Price", lostComment: "Went with a cheaper printer" });
@@ -882,6 +883,153 @@ describe("POST /api/sales/deals/[dealId]/status: two requests at the same time (
     expect(await res.json()).toEqual({ error: "This deal just changed. Refresh and try again." });
     expect(db.salesDeal.updateMany).toHaveBeenCalledTimes(2);
     expect(state.audits).toEqual([]);
+  });
+});
+
+describe("POST /api/sales/deals/[dealId]/status: the lost follow-up rule", () => {
+  const FOLLOW_UP = "rule:lost-follow-up";
+  const openCall = () => ({ id: "a-call", dealId: "d1", type: "CALL", subject: "Call back", createdBy: "r", doneAt: null, archivedAt: null });
+  const followUp = () => ({ id: "a-fu", dealId: "d1", type: "TASK", subject: "Follow up with a lost deal", createdBy: FOLLOW_UP, doneAt: null, archivedAt: null });
+  // 10 AM Eastern on Nov 5 2026: one month later is Dec 5.
+  const DUE = endOfDay("2026-12-05");
+
+  it("adds one task a month after the lost date when nothing else is open, owned by the deal owner, with a rule history row", async () => {
+    const res = await setStatus({ status: "LOST", lostReason: "Price" });
+
+    expect(res.status).toBe(200);
+    expect(db.salesActivity.create).toHaveBeenCalledTimes(1);
+    expect(db.salesActivity.create.mock.calls[0][0].data).toEqual({
+      type: "TASK",
+      subject: "Follow up with a lost deal",
+      dueAt: DUE,
+      hasTime: false,
+      ownerId: "r",
+      dealId: "d1",
+      createdBy: FOLLOW_UP,
+    });
+    expect(actions()).toEqual(["status_changed", "activity_added"]);
+    expect(state.audits[1]).toMatchObject({
+      actorType: "SYSTEM",
+      entityId: "d1",
+      action: "activity_added",
+      after: {
+        activityId: "act-new",
+        type: "TASK",
+        subject: "Follow up with a lost deal",
+        dueAt: DUE.toISOString(),
+        hasTime: false,
+        createdBy: FOLLOW_UP,
+      },
+    });
+  });
+
+  it("clamps the due day to the end of a shorter month (Jan 31 -> Feb 28)", async () => {
+    vi.setSystemTime(new Date("2027-01-31T17:00:00Z"));
+    await setStatus({ status: "LOST", lostReason: "Price" });
+
+    expect(db.salesActivity.create.mock.calls[0][0].data.dueAt).toEqual(endOfDay("2027-02-28"));
+  });
+
+  it("adds nothing while the deal has an open next step", async () => {
+    state.activities = [openCall()];
+    const res = await setStatus({ status: "LOST", lostReason: "Price" });
+
+    expect(res.status).toBe(200);
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+    expect(actions()).toEqual(["status_changed"]);
+  });
+
+  it("still adds the task when the only activities are done or removed", async () => {
+    state.activities = [
+      { ...openCall(), id: "done", doneAt: enteredEarlier },
+      { ...openCall(), id: "gone", archivedAt: enteredEarlier },
+    ];
+    await setStatus({ status: "LOST", lostReason: "Price" });
+
+    expect(db.salesActivity.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("does the same on a Client Delivery deal", async () => {
+    state.deal = baseDeal({ pipelineId: "cd", stageId: "c4" });
+    await setStatus({ status: "LOST", lostReason: "Price" });
+
+    expect(db.salesActivity.create).toHaveBeenCalledTimes(1);
+    expect(db.salesActivity.create.mock.calls[0][0].data).toMatchObject({ createdBy: FOLLOW_UP, dealId: "d1", ownerId: "r", dueAt: DUE });
+  });
+
+  it("adds a task when a won deal is marked lost", async () => {
+    state.deal = baseDeal({ status: "WON", wonAt: enteredEarlier });
+    await setStatus({ status: "LOST", lostReason: "Price" });
+
+    expect(db.salesActivity.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds nothing when a deal is marked won", async () => {
+    const res = await setStatus({ status: "WON" });
+
+    expect(res.status).toBe(200);
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+    expect(db.salesActivity.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(actions()).toEqual(["status_changed"]);
+  });
+
+  it("a second Lost on an already lost deal changes nothing and adds no second task", async () => {
+    state.deal = baseDeal({ status: "LOST", lostAt: enteredEarlier, lostReason: "Price" });
+    state.activities = [followUp()];
+    const res = await setStatus({ status: "LOST", lostReason: "Price" });
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).changed).toBe(false);
+    expect(writes()).toEqual([]);
+  });
+
+  it("answers a double-click's second Lost as unchanged, with no second task", async () => {
+    otherRequestCommitsFirst({ status: "LOST", lostAt: now, lostReason: "Price" });
+    const res = await setStatus({ status: "LOST", lostReason: "Price" });
+
+    expect((await res.json()).changed).toBe(false);
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+    expect(state.audits).toEqual([]);
+  });
+
+  it("reopening archives the open follow-up, leaves other activities alone, and records the removal as the rule's", async () => {
+    state.deal = baseDeal({ status: "LOST", lostAt: enteredEarlier, lostReason: "Price" });
+    state.activities = [followUp(), openCall(), { ...followUp(), id: "a-fu-done", doneAt: enteredEarlier }];
+    const res = await setStatus({ status: "OPEN" });
+
+    expect(res.status).toBe(200);
+    expect(db.salesActivity.updateManyAndReturn.mock.calls[0][0].where).toEqual({
+      dealId: "d1",
+      createdBy: FOLLOW_UP,
+      doneAt: null,
+      archivedAt: null,
+    });
+    expect(state.activities.find((a) => a.id === "a-fu")?.archivedAt).toEqual(now);
+    expect(state.activities.find((a) => a.id === "a-call")?.archivedAt).toBeNull();
+    expect(state.activities.find((a) => a.id === "a-fu-done")?.archivedAt).toBeNull();
+    expect(actions()).toEqual(["status_changed", "activity_removed"]);
+    expect(state.audits[1]).toMatchObject({
+      actorType: "SYSTEM",
+      action: "activity_removed",
+      before: { activityId: "a-fu", type: "TASK", subject: "Follow up with a lost deal" },
+    });
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+  });
+
+  it("reopening a lost deal that has no open follow-up writes only the status change", async () => {
+    state.deal = baseDeal({ status: "LOST", lostAt: enteredEarlier, lostReason: "Price" });
+    state.activities = [openCall()];
+    await setStatus({ status: "OPEN" });
+
+    expect(actions()).toEqual(["status_changed"]);
+  });
+
+  it("marking a lost deal won also takes the stale follow-up away", async () => {
+    state.deal = baseDeal({ status: "LOST", lostAt: enteredEarlier, lostReason: "Price" });
+    state.activities = [followUp()];
+    await setStatus({ status: "WON" });
+
+    expect(actions()).toEqual(["status_changed", "activity_removed"]);
   });
 });
 

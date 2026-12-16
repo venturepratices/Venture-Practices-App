@@ -5,6 +5,7 @@ import {
   checkDeliveryGate,
   checkStageMove,
   isStalled,
+  lostFollowUpDueAt,
   territoryHoldCheckDate,
   territoryHoldCheckDueAt,
 } from "@/lib/sales/rules";
@@ -154,6 +155,27 @@ describe("territoryHoldCheckDueAt", () => {
   it("uses the app calendar day late in the evening, not the UTC day", () => {
     // 04:30Z on Nov 6 is 11:30 PM on Nov 5 in New York.
     expect(territoryHoldCheckDueAt("2026-11-08", new Date("2026-11-06T04:30:00Z"))).toEqual(endOfDay("2026-11-05"));
+  });
+});
+
+describe("lostFollowUpDueAt", () => {
+  it.each([
+    ["Dec 15 2026 -> Jan 15 next year", "2026-12-15T17:00:00Z", "2027-01-15"],
+    ["Jan 31 2027 -> Feb 28 (shorter month)", "2027-01-31T17:00:00Z", "2027-02-28"],
+    ["Jan 31 2028 -> Feb 29 (leap year)", "2028-01-31T17:00:00Z", "2028-02-29"],
+    ["Mar 31 -> Apr 30", "2027-03-31T17:00:00Z", "2027-04-30"],
+    ["Dec 31 -> Jan 31 next year", "2026-12-31T17:00:00Z", "2027-01-31"],
+  ])("%s, end of that day in app time", (_label, lostAt, expected) => {
+    expect(lostFollowUpDueAt(new Date(lostAt))).toEqual(endOfDay(expected));
+  });
+
+  it("reads the lost day in app time, not UTC: 11:30 PM on Dec 15 in New York is already Dec 16 in UTC", () => {
+    expect(lostFollowUpDueAt(new Date("2026-12-16T04:30:00Z"))).toEqual(endOfDay("2027-01-15"));
+  });
+
+  it("keeps a late-evening Jan 31 in New York on Jan 31 (clamped to Feb 28), not Feb 1 in UTC (which would be Mar 1)", () => {
+    // 04:30Z on Feb 1 2027 is 11:30 PM on Jan 31 in New York.
+    expect(lostFollowUpDueAt(new Date("2027-02-01T04:30:00Z"))).toEqual(endOfDay("2027-02-28"));
   });
 });
 

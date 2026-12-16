@@ -108,6 +108,11 @@ export const NEXT_PLAN_RULE = "rule:next-plan";
 export const NO_DATE_RULE = "rule:in-home-week-missing";
 export const NEXT_PLAN_SUBJECT = "Build the next mailing plan";
 export const NO_DATE_SUBJECT = "Add the in-home date";
+/** `createdBy` on the task made when a deal is marked Lost with nothing else open: a follow-up touch one month later (Robert's rule). */
+export const LOST_FOLLOW_UP_RULE = "rule:lost-follow-up";
+export const LOST_FOLLOW_UP_SUBJECT = "Follow up with a lost deal";
+/** Months after the lost date that the follow-up is due. */
+export const LOST_FOLLOW_UP_MONTHS = 1;
 /** Days before In-Home Week that the next mailing plan is due to be built (the rule fires from this day on). */
 export const NEXT_PLAN_DAYS = 60;
 /** Days the "Add the in-home date" task is given. */

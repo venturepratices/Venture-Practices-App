@@ -4,7 +4,13 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { SalesActor } from "@/lib/sales/access";
 import type { SalesRequestMeta } from "@/lib/sales/audit";
-import { LOST_COMMENT_MAX, LOST_REASONS, MAX_DEAL_CENTS } from "@/lib/sales/constants";
+import {
+  LOST_COMMENT_MAX,
+  LOST_FOLLOW_UP_RULE,
+  LOST_FOLLOW_UP_SUBJECT,
+  LOST_REASONS,
+  MAX_DEAL_CENTS,
+} from "@/lib/sales/constants";
 import { findDealForEdit } from "@/lib/sales/deal-access";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { fail, type SalesFail } from "@/lib/sales/http";
@@ -14,6 +20,7 @@ import {
   checkStageMove,
   DELIVERY_GATE_FIELD_KEYS,
   DELIVERY_GATE_PIPELINE_KEY,
+  lostFollowUpDueAt,
   type RuleViolation,
 } from "@/lib/sales/rules";
 
@@ -479,7 +486,8 @@ const STATUS_DEAL_SELECT = {
  * and may carry a comment. Each status clears the dates and reason of the
  * others, so a reopened deal is plainly open. The status it already has
  * changes nothing (Review Focus 4), also when two clicks arrive at once. The
- * deal stays in its stage throughout.
+ * deal stays in its stage throughout. Lost also starts the lost follow-up rule
+ * (addLostFollowUp), and leaving Lost takes its open task away.
  */
 export async function setDealStatus(
   actor: SalesActor,
@@ -489,6 +497,65 @@ export async function setDealStatus(
   now: Date,
 ): Promise<SetStatusResult> {
   return prisma.$transaction((tx) => retryIfRaced(() => attemptStatus(tx, actor, dealId, input, meta, now)));
+}
+
+/**
+ * Robert's lost rule: a deal marked Lost with nothing open on it gets one task
+ * for the deal owner, due a month after the lost date. Any open activity (a
+ * call, meeting, task) is already a next step, so none is added. Recorded as
+ * the rule's doing, like the other rule activities. Every pipeline kind.
+ */
+async function addLostFollowUp(
+  tx: Prisma.TransactionClient,
+  deal: { id: string; ownerId: string },
+  now: Date,
+): Promise<void> {
+  const open = await tx.salesActivity.findMany({
+    where: { dealId: deal.id, doneAt: null, archivedAt: null },
+    select: { id: true },
+    take: 1,
+  });
+  if (open.length > 0) return;
+
+  const dueAt = lostFollowUpDueAt(now);
+  const task = await tx.salesActivity.create({
+    data: {
+      type: "TASK",
+      subject: LOST_FOLLOW_UP_SUBJECT,
+      dueAt,
+      hasTime: false,
+      ownerId: deal.ownerId,
+      dealId: deal.id,
+      createdBy: LOST_FOLLOW_UP_RULE,
+    },
+    select: { id: true },
+  });
+  await recordDealAudit(tx, RULE, deal.id, {
+    action: "activity_added",
+    after: {
+      activityId: task.id,
+      type: "TASK",
+      subject: LOST_FOLLOW_UP_SUBJECT,
+      dueAt: dueAt.toISOString(),
+      hasTime: false,
+      createdBy: LOST_FOLLOW_UP_RULE,
+    },
+  });
+}
+
+/** A deal that leaves Lost (reopened, or marked won) no longer needs its follow-up: archives the open one, with a rule history row. */
+async function removeLostFollowUp(tx: Prisma.TransactionClient, dealId: string, now: Date): Promise<void> {
+  const removed = await tx.salesActivity.updateManyAndReturn({
+    where: { dealId, createdBy: LOST_FOLLOW_UP_RULE, doneAt: null, archivedAt: null },
+    data: { archivedAt: now },
+    select: { id: true, type: true, subject: true },
+  });
+  for (const task of removed) {
+    await recordDealAudit(tx, RULE, dealId, {
+      action: "activity_removed",
+      before: { activityId: task.id, type: task.type, subject: task.subject },
+    });
+  }
 }
 
 /** One try at a status change: the checks on a fresh read, then the guarded write and its history row. */
@@ -539,6 +606,11 @@ async function attemptStatus(
   const { count } = await tx.salesDeal.updateMany({ where: { ...asChecked(deal), status: deal.status }, data });
   if (count === 0) return RACED;
   await recordDealAudit(tx, actor, deal.id, { action: "status_changed", before: { status: deal.status }, after }, meta);
+
+  // The guarded write above holds the deal's row lock, so this runs once per change.
+  // Closing a deal never closes its activities, so "nothing open" is judged as it stands.
+  if (input.status === "LOST") await addLostFollowUp(tx, deal, now);
+  else if (deal.status === "LOST") await removeLostFollowUp(tx, deal.id, now);
 
   return {
     ok: true,

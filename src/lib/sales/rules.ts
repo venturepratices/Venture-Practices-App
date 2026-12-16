@@ -1,6 +1,6 @@
 import type { SalesActivityType } from "@/generated/prisma/enums";
-import { NEXT_PLAN_DAYS } from "@/lib/sales/constants";
-import { addDaysToDateString, dateInputValue, endOfDay } from "@/lib/utils";
+import { LOST_FOLLOW_UP_MONTHS, NEXT_PLAN_DAYS } from "@/lib/sales/constants";
+import { addDaysToDateString, addMonthsToDateString, dateInputValue, endOfDay } from "@/lib/utils";
 
 // The automatic Sales rules, as plain functions with no database access, so the
 // server code that moves deals around can call them and tests can run them directly.
@@ -113,7 +113,17 @@ export function territoryHoldCheckDueAt(expiry: string, now: Date): Date {
   return check.getTime() > endOfToday.getTime() ? check : endOfToday;
 }
 
-export type InHomeWeekTrigger = "none" | "flag" | "plan";
+/**
+ * When the follow-up on a lost deal is due: the same day of the month, one month
+ * after the day it was marked lost (read in app time, not UTC), clamped to the
+ * last day of a shorter month (Jan 31 is Feb 28, or Feb 29 in a leap year), as
+ * the end of that day.
+ */
+export function lostFollowUpDueAt(lostAt: Date): Date {
+  return endOfDay(addMonthsToDateString(dateInputValue(lostAt), LOST_FOLLOW_UP_MONTHS));
+}
+
+export type InHomeWeekTrigger ="none" | "flag" | "plan";
 
 /**
  * What the next-plan rule wants for a Client Delivery card. In-Home Week is the
