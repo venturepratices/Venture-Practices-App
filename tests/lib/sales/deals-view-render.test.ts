@@ -589,6 +589,80 @@ describe("Deals screen (server render)", () => {
       expect(html).toContain("pointer-coarse:");
     });
 
+    describe("calls them cards, not deals (matching the column summaries)", () => {
+      const query = (extra: Record<string, unknown> = {}) => ({
+        pipeline: "client-delivery",
+        view: "board" as const,
+        scope: "everyone" as const,
+        status: "open" as const,
+        next: "any" as const,
+        stage: null,
+        q: "",
+        cursor: null,
+        ...extra,
+      });
+
+      it("says cards in an empty later column, and where new cards start", () => {
+        const html = render(delivery({ agreement: [LUMOS] }));
+        const payment = column(html, "Payment Confirmed");
+        expect(payment).toContain("No cards in Payment Confirmed yet.");
+        expect(payment).toContain("New cards start in Agreement Signed. Move them here when they reach this stage.");
+        expect(payment).not.toMatch(/deal/i);
+      });
+
+      it("says cards in an empty first column", () => {
+        const first = column(render(delivery({ agreement: [], creative: [KINGS] })), "Agreement Signed");
+        expect(first).toContain("No cards in Agreement Signed yet.");
+        expect(first).toContain("New cards start here.");
+        expect(first).not.toMatch(/No deals|New deals/);
+      });
+
+      it("says cards when the board is just mine or filtered", () => {
+        const mine = render({ ...delivery(), query: query({ scope: "mine" }) });
+        expect(column(mine, "Payment Confirmed")).toContain("No cards of yours in Payment Confirmed yet.");
+        const filteredHtml = render({ ...delivery(), query: query({ q: "zzz" }) });
+        expect(column(filteredHtml, "Payment Confirmed")).toContain("No matching cards in Payment Confirmed.");
+      });
+
+      it("says cards on the empty pipeline, the filter bar, the column labels and the phone hint", () => {
+        const emptyBoard = {
+          ...delivery({ agreement: [], creative: [], production: [] }),
+          totals: { count: 0, valueCents: 0 },
+        };
+        const html = render(emptyBoard);
+        expect(html).toContain("No cards in Client Delivery yet.");
+        expect(html).toContain("Add a card by hand to get started.");
+        expect(html).toContain("Press and hold a card to move it.");
+        expect(html).not.toMatch(/No deals|Add a deal|hold a deal/);
+        expect(render({ ...emptyBoard, query: query({ q: "zzz" }) })).toContain("No cards match these filters.");
+        const full = render(delivery());
+        expect(full).toContain('aria-label="Agreement Signed, 1 card"');
+        expect(full).toContain('aria-label="Payment Confirmed, 0 cards"');
+      });
+
+      it("heads the list's first column Card", () => {
+        const html = render({
+          ...delivery(),
+          query: query({ view: "list" }),
+          columns: null,
+          list: { rows: [{ ...LUMOS, stageName: "Agreement Signed" }], nextCursor: null },
+        });
+        expect(html).toContain(">Card</th>");
+        expect(html).not.toContain(">Deal</th>");
+      });
+
+      it("leaves Sales and Consulting wording as it was", () => {
+        const html = render(pageData());
+        expect(html).toContain("No deals in Proposal Sent yet.");
+        expect(html).toContain('aria-label="Demo Complete, 51 deals"');
+        expect(html).toContain("Press and hold a deal to move it.");
+        const consulting = { id: "p7", key: "consulting", name: "Consulting", kind: "CONSULTING" as const };
+        const consultingHtml = render(pageData({ pipeline: consulting, pipelines: [consulting] }));
+        expect(consultingHtml).toContain("No deals in Proposal Sent yet.");
+        expect(consultingHtml).not.toMatch(/No cards/);
+      });
+    });
+
     it("lists delivery cards with an In-home column instead of Value", () => {
       const html = render({
         ...delivery(),

@@ -510,12 +510,11 @@ async function addLostFollowUp(
   deal: { id: string; ownerId: string },
   now: Date,
 ): Promise<void> {
-  const open = await tx.salesActivity.findMany({
+  const open = await tx.salesActivity.findFirst({
     where: { dealId: deal.id, doneAt: null, archivedAt: null },
     select: { id: true },
-    take: 1,
   });
-  if (open.length > 0) return;
+  if (open) return;
 
   const dueAt = lostFollowUpDueAt(now);
   const task = await tx.salesActivity.create({

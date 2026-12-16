@@ -10,6 +10,8 @@ import {
   checkDealValues,
   dealsSummary,
   dragAnnouncements,
+  dragInstructions,
+  DRAG_INSTRUCTIONS,
   hasActiveFilters,
   initials,
   isSameView,
@@ -200,6 +202,18 @@ describe("dragAnnouncements", () => {
       "Move cancelled. Bright Smile Dental stays in Demo Complete.",
     );
     expect(dragAnnouncements.onDragOver("Bright Smile Dental", "Follow-Up")).toBe("Bright Smile Dental is over Follow-Up.");
+  });
+});
+
+describe("dragInstructions", () => {
+  it("tells a screen-reader user how to move a deal, and on a delivery board a card", () => {
+    expect(dragInstructions("deal")).toBe(
+      "Press Enter to open this deal. To move it, press Space to pick it up, the left and right arrow keys to pick a stage, Space to drop it, or Escape to cancel.",
+    );
+    expect(dragInstructions("card")).toBe(
+      "Press Enter to open this card. To move it, press Space to pick it up, the left and right arrow keys to pick a stage, Space to drop it, or Escape to cancel.",
+    );
+    expect(DRAG_INSTRUCTIONS).toBe(dragInstructions("deal"));
   });
 });
 

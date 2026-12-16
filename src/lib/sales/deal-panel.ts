@@ -25,7 +25,7 @@ import { dateInputValue } from "@/lib/utils";
 
 type PanelDb = Pick<
   typeof prisma,
-  "salesDeal" | "salesStage" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesFile" | "salesNote" | "salesDealLink"
+  "salesDeal" | "salesStage" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesFile" | "salesNote" | "salesDealLink" | "salesOrganization"
 >;
 
 export type PanelActivity = {
@@ -147,7 +147,8 @@ const PANEL_DEAL_SELECT = {
   personId: true,
   organizationId: true,
   owner: { select: { id: true, name: true } },
-  organization: { select: { id: true, name: true, phone: true, address: true, zip: true } },
+  // Only id, name and phone: the address and ZIP are read for a delivery card alone (loadDealPanel).
+  organization: { select: { id: true, name: true, phone: true } },
   // ownerId only decides `canEdit`; it is never sent on.
   person: { select: { id: true, name: true, email: true, phone: true, ownerId: true } },
   expectedCloseDate: true,
@@ -171,7 +172,7 @@ export async function loadDealPanel(
   const pipeline = deal.pipeline;
   if (!isBoardPipeline(pipeline)) return null;
 
-  const [stages, activities, customFields, values, members, files, links, notes] = await Promise.all([
+  const [stages, activities, customFields, values, members, files, links, notes, address] = await Promise.all([
     loadBoardStages(pipeline.id, db),
     db.salesActivity.findMany({
       where: { dealId, doneAt: null, archivedAt: null },
@@ -199,6 +200,10 @@ export async function loadDealPanel(
       select: { id: true, label: true, url: true },
     }),
     loadRelatedNotes(db, { dealId, personId: deal.personId, organizationId: deal.organizationId }),
+    // The practice's address and ZIP show read-only on a delivery card, and nowhere else, so only that card reads them.
+    pipeline.kind === "DELIVERY" && deal.organizationId
+      ? db.salesOrganization.findFirst({ where: { id: deal.organizationId }, select: { address: true, zip: true } })
+      : null,
   ]);
   const canEdit = canEditDeal(actor, deal);
 
@@ -235,7 +240,7 @@ export async function loadDealPanel(
       lostComment: deal.lostComment,
       source: deal.source,
       owner: deal.owner,
-      organization: deal.organization,
+      organization: deal.organization ? { ...deal.organization, address: address?.address ?? null, zip: address?.zip ?? null } : null,
       person: deal.person
         ? {
             id: deal.person.id,

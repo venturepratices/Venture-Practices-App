@@ -157,6 +157,8 @@ const db = {
   },
   salesActivity: {
     findMany: vi.fn(async (args: Args) => state.activities.filter((a) => matches(a, args.where))),
+    // The lost follow-up rule only asks whether any open activity exists.
+    findFirst: vi.fn(async (args: Args) => state.activities.find((a) => matches(a, args.where)) ?? null),
     create: vi.fn(async (args: Args) => ({ id: "act-new", ...args.data })),
     updateManyAndReturn: vi.fn(async (args: Args) => {
       const rows = state.activities.filter((a) => matches(a, args.where));

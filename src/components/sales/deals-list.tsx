@@ -84,7 +84,7 @@ export function DealsList({
               <th className={HEAD}>
                 <span className="sr-only">Owner</span>
               </th>
-              <th className={HEAD}>Deal</th>
+              <th className={HEAD}>{delivery ? "Card" : "Deal"}</th>
               <th className={HEAD}>Person</th>
               <th className={HEAD}>Stage</th>
               <th className={HEAD}>{delivery ? "In-home" : "Value"}</th>

@@ -162,13 +162,17 @@ export function DealsView({
   );
   // Nothing at all in this pipeline (not just filtered out): say so once, with the way to start.
   const justMine = query.scope === "mine" && data.canSeeEveryone;
+  // A delivery board's items are cards, like its column summaries.
+  const isDelivery = data.pipeline.kind === "DELIVERY";
+  const thing = isDelivery ? "card" : "deal";
+  const things = isDelivery ? "cards" : "deals";
   const pipelineEmpty =
     empty && !filtered ? (
       <EmptyState
         icon={SquareKanban}
-        title={justMine ? `No deals of yours in ${data.pipeline.name} yet.` : `No deals in ${data.pipeline.name} yet.`}
+        title={justMine ? `No ${things} of yours in ${data.pipeline.name} yet.` : `No ${things} in ${data.pipeline.name} yet.`}
         description={
-          justMine ? "Add a deal by hand, or switch to Everyone to see the team's." : "Add a deal by hand to get started."
+          justMine ? `Add a ${thing} by hand, or switch to Everyone to see the team's.` : `Add a ${thing} by hand to get started.`
         }
         action={addDealButton}
         className="px-2"
@@ -223,7 +227,7 @@ export function DealsView({
           className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b bg-muted/40 px-4 py-2 text-[13px]"
         >
           <SearchX aria-hidden="true" className="size-4 text-muted-foreground" />
-          <span>No deals match these filters.</span>
+          <span>No {things} match these filters.</span>
           <Button variant="link" size="sm" onClick={clearFilters} className="h-auto px-0 pointer-coarse:min-h-10">
             Clear filters
           </Button>
@@ -240,7 +244,7 @@ export function DealsView({
         {data.columns ? (
           <>
             <p className="shrink-0 px-4 pt-1.5 text-xs text-muted-foreground sm:hidden">
-              Swipe sideways for more stages. Press and hold a deal to move it.
+              Swipe sideways for more stages. Press and hold a {thing} to move it.
             </p>
             <DealsBoard
               columns={data.columns}

@@ -270,9 +270,12 @@ export const dragAnnouncements = {
   onDragCancel: (title: string, stageName: string) => `Move cancelled. ${title} stays in ${stageName}.`,
 };
 
-/** Read out when a card gets keyboard focus (dnd-kit's screen reader instructions). */
-export const DRAG_INSTRUCTIONS =
-  "Press Enter to open this deal. To move it, press Space to pick it up, the left and right arrow keys to pick a stage, Space to drop it, or Escape to cancel.";
+/** Read out when a card gets keyboard focus (dnd-kit's screen reader instructions). A delivery board's items are "cards". */
+export function dragInstructions(noun: "deal" | "card"): string {
+  return `Press Enter to open this ${noun}. To move it, press Space to pick it up, the left and right arrow keys to pick a stage, Space to drop it, or Escape to cancel.`;
+}
+
+export const DRAG_INSTRUCTIONS = dragInstructions("deal");
 
 // --- Words and numbers ---
 

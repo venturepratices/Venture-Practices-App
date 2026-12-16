@@ -28,7 +28,7 @@ import {
   applyOptimisticRemove,
   cardsSummary,
   dealsSummary,
-  DRAG_INSTRUCTIONS,
+  dragInstructions,
   dragAnnouncements,
   needsValueFirst,
   nextColumnIndex,
@@ -126,19 +126,20 @@ export function DealsBoard({
   const deliveryFace = (card: BoardCard): DeliveryFace =>
     isDelivery ? { gated: card.status === "OPEN" && !card.gateCleared && gatedStageIds.has(card.stageId) } : null;
 
-  /** What an empty column says (Decision 20, spec 7.12). Add deal starts every deal in the first stage (spec rule 1). */
+  /** What an empty column says (Decision 20, spec 7.12). Add deal starts every deal in the first stage (spec rule 1). A delivery board calls them cards, like its summaries. */
   function emptyColumn(index: number, stageName: string): React.ReactNode {
+    const things = isDelivery ? "cards" : "deals";
     // Filters on, the stage may still hold deals they hide; clearing the filters is the action then, not Add deal.
-    if (filtered) return <EmptyColumn title={`No matching deals in ${stageName}.`} />;
+    if (filtered) return <EmptyColumn title={`No matching ${things} in ${stageName}.`} />;
     if (index === 0 && emptyState) return emptyState;
     // Just me: the stage is empty of your deals, not everyone's (matches the empty pipeline's line).
-    const title = justMine ? `No deals of yours in ${stageName} yet.` : `No deals in ${stageName} yet.`;
+    const title = justMine ? `No ${things} of yours in ${stageName} yet.` : `No ${things} in ${stageName} yet.`;
     // The empty pipeline already offers "+ Deal" once, in the first column.
     if (emptyState) return <EmptyColumn title={title} />;
-    if (index === 0) return <EmptyColumn title={title} note="New deals start here." onNewDeal={onNewDeal} />;
+    if (index === 0) return <EmptyColumn title={title} note={`New ${things} start here.`} onNewDeal={onNewDeal} />;
     // No "+ Deal" here: in this column it read as "add one here", and the deal then landed in the first column.
     const firstStageName = stages[0].name;
-    return <EmptyColumn title={title} note={`New deals start in ${firstStageName}. Move them here when they reach this stage.`} />;
+    return <EmptyColumn title={title} note={`New ${things} start in ${firstStageName}. Move them here when they reach this stage.`} />;
   }
 
   function moveHooks(dealId: string, toStageId: string): MoveHooks {
@@ -265,7 +266,7 @@ export function DealsBoard({
       sensors={sensors}
       collisionDetection={collisionDetection}
       measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
-      accessibility={{ announcements, screenReaderInstructions: { draggable: DRAG_INSTRUCTIONS } }}
+      accessibility={{ announcements, screenReaderInstructions: { draggable: dragInstructions(isDelivery ? "card" : "deal") } }}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
       onDragCancel={endDrag}
@@ -346,7 +347,7 @@ function StageColumn({
   return (
     <section
       ref={setNodeRef}
-      aria-label={`${stage.name}, ${count} ${count === 1 ? "deal" : "deals"}`}
+      aria-label={`${stage.name}, ${count} ${delivery ? (count === 1 ? "card" : "cards") : count === 1 ? "deal" : "deals"}`}
       className={cn(
         "flex min-h-0 max-w-[300px] flex-[1_0_240px] flex-col rounded-[10px] bg-muted/40 transition-[background-color,outline-color] duration-100",
         "max-sm:max-w-none max-sm:flex-[0_0_84%] max-sm:snap-center",
