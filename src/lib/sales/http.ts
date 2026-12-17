@@ -16,9 +16,10 @@ export type SalesFail = {
   /**
    * Set when the screen should react to the refusal, not just show it: the value
    * dialog for Proposal Sent, or the person select in Sales settings when the
-   * person who gets every new lead has no Sales access.
+   * person who gets every new lead has no Sales access. DELIVERY_GATE is shown
+   * as a plain message (the Client Delivery Payment Confirmed gate).
    */
-  code?: "PROPOSAL_NEEDS_VALUE" | "ASSIGNEE_LOST_ACCESS";
+  code?: "PROPOSAL_NEEDS_VALUE" | "ASSIGNEE_LOST_ACCESS" | "DELIVERY_GATE";
 };
 
 const INVALID_INPUT = "Invalid input.";

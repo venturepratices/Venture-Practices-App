@@ -9,11 +9,22 @@ import { BOARD_PIPELINE_KINDS } from "@/lib/sales/constants";
 import { findDealForEdit, visibleDealWhere } from "@/lib/sales/deal-access";
 import { fail, failResponse, readJson, respondOk } from "@/lib/sales/http";
 import { checkStageMove } from "@/lib/sales/rules";
-import { isMoveTargetStage, movePipelineSchema, pipelineChangedAudit } from "@/lib/sales/stage-moves";
+import { deliveryGateViolation, isMoveTargetStage, movePipelineSchema, pipelineChangedAudit } from "@/lib/sales/stage-moves";
 
 type Context = { params: Promise<{ dealId: string }> };
 
 const PEOPLE_ONLY = "Only people can move a deal to another pipeline.";
+const CROSS_FAMILY = "Use Create delivery card to send a deal to delivery.";
+
+/**
+ * Sales and Consulting deals move among themselves, delivery cards among the
+ * delivery pipelines. A deal reaches delivery only through Create delivery
+ * card (which copies its fields and keeps the Sales deal), and a card never
+ * goes back to Sales (F4).
+ */
+function sameFamily(from: string, to: string): boolean {
+  return (from === "DELIVERY") === (to === "DELIVERY");
+}
 
 /** The other pipelines a deal can move to, each with the open stages it could enter. */
 export async function GET(request: Request, { params }: Context) {
@@ -22,7 +33,10 @@ export async function GET(request: Request, { params }: Context) {
     if (actor.via === "bot") return failResponse(fail(403, PEOPLE_ONLY));
     const { dealId } = await params;
 
-    const deal = await prisma.salesDeal.findFirst({ where: visibleDealWhere(actor, dealId), select: { pipelineId: true } });
+    const deal = await prisma.salesDeal.findFirst({
+      where: visibleDealWhere(actor, dealId),
+      select: { pipelineId: true, pipeline: { select: { kind: true } } },
+    });
     if (!deal) return failResponse(fail(404, "Deal not found."));
 
     const rows = await prisma.salesPipeline.findMany({
@@ -40,7 +54,11 @@ export async function GET(request: Request, { params }: Context) {
         },
       },
     });
-    const pipelines = rows.filter(isBoardPipeline).map(({ id, name, stages }) => ({ id, name, stages }));
+    // Only the pipelines POST would accept (same family as the deal's own).
+    const pipelines = rows
+      .filter(isBoardPipeline)
+      .filter((pipeline) => sameFamily(deal.pipeline.kind, pipeline.kind))
+      .map(({ id, name, stages }) => ({ id, name, stages }));
     return NextResponse.json({ pipelines });
   } catch (error) {
     return toErrorResponse(error);
@@ -70,7 +88,7 @@ export async function POST(request: Request, { params }: Context) {
         stageId: true,
         valueCents: true,
         mrrCents: true,
-        pipeline: { select: { name: true } },
+        pipeline: { select: { name: true, kind: true } },
         stage: { select: { name: true } },
       });
       if (!found.ok) return found;
@@ -80,12 +98,24 @@ export async function POST(request: Request, { params }: Context) {
 
       const target = await tx.salesStage.findFirst({
         where: { id: stageId, pipelineId, archivedAt: null, pipeline: { archivedAt: null, kind: { in: [...BOARD_PIPELINE_KINDS] } } },
-        select: { id: true, name: true, isWon: true, isLost: true, requiresValue: true, pipeline: { select: { id: true, name: true } } },
+        select: {
+          id: true,
+          key: true,
+          name: true,
+          isWon: true,
+          isLost: true,
+          requiresValue: true,
+          pipeline: { select: { id: true, key: true, name: true, kind: true } },
+        },
       });
       if (!target) return fail(400, "That stage is not part of that pipeline.");
+      if (!sameFamily(deal.pipeline.kind, target.pipeline.kind)) return fail(400, CROSS_FAMILY);
       if (!isMoveTargetStage(target)) return fail(400, "Pick an open stage. Use Won or Lost to close a deal.");
       const violation = checkStageMove(deal, target);
       if (violation) return fail(422, violation.message, violation.code);
+      // Moving into Client Delivery at or after Production meets the same gate as a drag inside it.
+      const gate = await deliveryGateViolation(tx, deal.id, target.pipeline, target);
+      if (gate) return fail(422, gate.message, gate.code);
 
       const { count } = await tx.salesDeal.updateMany({
         where: { id: deal.id, archivedAt: null, ownerId: deal.ownerId, status: "OPEN", pipelineId: deal.pipelineId, stageId: deal.stageId },

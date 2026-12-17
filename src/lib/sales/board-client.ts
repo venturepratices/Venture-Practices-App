@@ -270,15 +270,23 @@ export const dragAnnouncements = {
   onDragCancel: (title: string, stageName: string) => `Move cancelled. ${title} stays in ${stageName}.`,
 };
 
-/** Read out when a card gets keyboard focus (dnd-kit's screen reader instructions). */
-export const DRAG_INSTRUCTIONS =
-  "Press Enter to open this deal. To move it, press Space to pick it up, the left and right arrow keys to pick a stage, Space to drop it, or Escape to cancel.";
+/** Read out when a card gets keyboard focus (dnd-kit's screen reader instructions). A delivery board's items are "cards". */
+export function dragInstructions(noun: "deal" | "card"): string {
+  return `Press Enter to open this ${noun}. To move it, press Space to pick it up, the left and right arrow keys to pick a stage, Space to drop it, or Escape to cancel.`;
+}
+
+export const DRAG_INSTRUCTIONS = dragInstructions("deal");
 
 // --- Words and numbers ---
 
 /** "$14,400 · 3 deals": a column header or the toolbar summary. */
 export function dealsSummary(totalCents: number, count: number): string {
   return `${formatMoney(totalCents)} · ${count} ${count === 1 ? "deal" : "deals"}`;
+}
+
+/** A Delivery pipeline's column or board summary: the card count alone ("1 card", "12 cards"), never money. */
+export function cardsSummary(count: number): string {
+  return `${count} ${count === 1 ? "card" : "cards"}`;
 }
 
 /** What a money box starts with: the stored value in dollars ("14400", "14400.50"), or blank for $0. */

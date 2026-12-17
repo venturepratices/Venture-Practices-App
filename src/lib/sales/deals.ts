@@ -4,11 +4,11 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { botPipelineFilter, canDeleteSalesRecords, SALES_MEMBER_WHERE, type SalesActor } from "@/lib/sales/access";
 import { auditDiff, type SalesRequestMeta } from "@/lib/sales/audit";
-import { isBoardPipeline } from "@/lib/sales/board";
 import {
   DEAL_SOURCES,
   FIRST_ACTIVITY_PRESETS,
   HAND_MADE_SOURCE,
+  IN_HOME_WEEK_FIELD_KEY,
   MAX_DEAL_CENTS,
   TERRITORY_HOLD_FIELD_KEY,
   TITLE_MAX,
@@ -24,6 +24,7 @@ import {
 } from "@/lib/sales/contact-write";
 import { FIELD_TOO_LONG, normalizeFieldValue } from "@/lib/sales/custom-fields";
 import { DEAL_NOT_FOUND, findDealForEdit, visibleDealWhere } from "@/lib/sales/deal-access";
+import { resetInHomeWeekChecks } from "@/lib/sales/delivery-check";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { activityDueAt, isValidDateString } from "@/lib/sales/format";
 import { fail, type SalesFail } from "@/lib/sales/http";
@@ -41,7 +42,6 @@ const ONLY_YOURSELF = "You can only add deals for yourself.";
 const CHOOSE_OWNER = "Choose a team member with Sales access.";
 const NEED_CONTACT = "Add a person or an organization.";
 const PICK_PIPELINE = "Pick a pipeline.";
-const NO_DELIVERY = "Deals can't be added to a delivery pipeline yet.";
 const VALUE_TOO_BIG = "Values can be up to $10,000,000.";
 const PROPOSAL_NEEDS_VALUE = "A deal in Proposal Sent needs a total value and a monthly value above $0.";
 const ONLY_ADMIN_DELETES = "Only an admin can delete deals.";
@@ -110,8 +110,9 @@ export type UpdateDealInput = z.infer<typeof updateDealSchema>;
 type CreateDealResult = { ok: true; deal: { id: string; pipelineKey: string } } | SalesFail;
 
 /**
- * Adds a deal in the pipeline's first stage, with its first activity (spec rule 1)
- * owned by the deal owner (Decision 15). A new organization or person is made
+ * Adds a deal (a card, in a delivery pipeline) in the pipeline's first stage, with its first activity (spec rule 1)
+ * owned by the deal owner (Decision 15). A delivery card is the exception: it
+ * keeps its value but never a monthly value, and gets no first activity. A new organization or person is made
  * for the same owner, with its duplicate keys, and gets its own `created` history
  * row before the deal's rows (Decision 32, `contact-write.ts`). Only an admin may
  * add a deal for someone else.
@@ -137,7 +138,8 @@ export async function createDeal(
       select: { id: true, key: true, kind: true },
     });
     if (!pipeline) return fail(400, PICK_PIPELINE);
-    if (!isBoardPipeline(pipeline)) return fail(400, NO_DELIVERY);
+    // A delivery card carries a value (the mockup's "$2,647") but no monthly value, and no first activity (F2).
+    const isDelivery = pipeline.kind === "DELIVERY";
 
     const stage = await tx.salesStage.findFirst({
       where: { pipelineId: pipeline.id, archivedAt: null },
@@ -175,6 +177,8 @@ export async function createDeal(
       { action: "created", after: { ...fields, stageName: stage.name, source: HAND_MADE_SOURCE } },
       meta,
     );
+
+    if (isDelivery) return { ok: true, deal: { id: deal.id, pipelineKey: pipeline.key } };
 
     const preset = FIRST_ACTIVITY_PRESETS[input.firstActivity];
     const dueAt = activityDueAt(addDaysToDateString(dateInputValue(now), preset.offsetDays), null);
@@ -420,7 +424,8 @@ type OpenCheck = Prisma.SalesActivityGetPayload<{ select: { id: true; type: true
  * Sets or clears one custom field on a deal. The field must be a deal field used
  * by the deal's pipeline. DATE values are stored "YYYY-MM-DD" (Ruling 16). The
  * Territory Hold Expiry field also keeps the territory hold check in step
- * (spec rule 4, Decision 28).
+ * (spec rule 4, Decision 28), and In-Home Week keeps the next-plan tasks in
+ * step (delivery-check.ts).
  */
 export async function setDealField(
   actor: SalesActor,
@@ -431,7 +436,7 @@ export async function setDealField(
   now: Date,
 ): Promise<SetDealFieldResult> {
   return prisma.$transaction(async (tx): Promise<SetDealFieldResult> => {
-    const found = await findDealForEdit(tx, actor, dealId, { ownerId: true, pipeline: { select: { key: true } } });
+    const found = await findDealForEdit(tx, actor, dealId, { ownerId: true, organizationId: true, status: true, pipeline: { select: { key: true } } });
     if (!found.ok) return found;
     const deal = found.deal;
 
@@ -479,6 +484,10 @@ export async function setDealField(
     );
 
     if (isHold) await resetTerritoryHoldCheck(tx, dealId, deal.ownerId, openChecks, next, now);
+    // In-Home Week: the next-plan rule starts over for the new date (delivery-check.ts).
+    if (field.key === IN_HOME_WEEK_FIELD_KEY) {
+      await resetInHomeWeekChecks(tx, { id: dealId, ownerId: deal.ownerId, organizationId: deal.organizationId, isOpen: deal.status === "OPEN" }, next, now);
+    }
     return { ok: true, value: next };
   });
 }

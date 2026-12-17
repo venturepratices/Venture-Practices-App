@@ -70,6 +70,8 @@ const CARD: BoardCard = {
   status: "OPEN",
   stageEnteredAt: "2026-10-20T15:00:00.000Z",
   ownerId: "u1",
+  inHomeWeek: null,
+  gateCleared: false,
   personName: "Sarah K.",
   organizationName: "Bright Smile Dental",
   next: { type: "CALL", subject: "Follow-up call", dueAt: "2026-11-03T15:00:00.000Z", hasTime: true },
@@ -131,7 +133,7 @@ const PANEL: DealPanelData = {
     lostComment: null,
     source: null,
     owner: MEMBERS[0],
-    organization: { id: "o1", name: "Bright Smile Dental", phone: null },
+    organization: { id: "o1", name: "Bright Smile Dental", phone: null, address: null, zip: null },
     person: { id: "pe1", name: "Sarah K.", email: null, phone: null, canEdit: true },
     expectedCloseDate: null,
   },
@@ -143,6 +145,7 @@ const PANEL: DealPanelData = {
   canEdit: true,
   territoryHold: null,
   files: [],
+  links: [],
   notes: [],
 };
 

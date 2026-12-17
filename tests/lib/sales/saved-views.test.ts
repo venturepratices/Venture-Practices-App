@@ -244,7 +244,7 @@ describe("loadSavedViewItems", () => {
     ]);
 
     expect(db.salesPipeline.findMany).toHaveBeenCalledWith({
-      where: { archivedAt: null, kind: { in: ["SALES", "CONSULTING"] } },
+      where: { archivedAt: null, kind: { in: ["SALES", "CONSULTING", "DELIVERY"] } },
       orderBy: { position: "asc" },
       select: { key: true, name: true, stages: { where: { archivedAt: null }, select: { key: true, name: true } } },
     });

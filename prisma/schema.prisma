@@ -2149,6 +2149,7 @@ model SalesDeal {
   activities        SalesActivity[]
   notes             SalesNote[]
   files             SalesFile[]
+  links             SalesDealLink[]
   customValues      SalesCustomFieldValue[]
   history           SalesHistoryEntry[]
   hotEntries        HotListEntry[]
@@ -2243,6 +2244,24 @@ model SalesTimelinePin {
 
   @@unique([userId, targetKind, targetId, eventKind, eventId], map: "SalesTimelinePin_unique")
   @@index([targetKind, targetId])
+}
+
+// A pinned document link on a deal card (a Drive folder, a deck, a signed
+// agreement). Only the address is kept, never the file; https links only
+// (deal-links.ts). Removing one deletes the row; History keeps what it was.
+model SalesDealLink {
+  id        String    @id @default(cuid())
+  dealId    String
+  deal      SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  // Up to 80 characters: a preset ("Deck") or free text.
+  label     String
+  // Up to 2000 characters, always https.
+  url       String
+  // The team member who pinned it.
+  createdBy String
+  createdAt DateTime  @default(now())
+
+  @@index([dealId])
 }
 
 model SalesFile {

@@ -48,6 +48,8 @@ const CARD: BoardCard = {
   status: "OPEN",
   stageEnteredAt: "2026-10-20T15:00:00.000Z",
   ownerId: "u1",
+  inHomeWeek: null,
+  gateCleared: false,
   personName: "Sarah K.",
   organizationName: "Bright Smile Dental",
   next: { type: "CALL", subject: "Follow-up call", dueAt: "2026-11-03T15:00:00.000Z", hasTime: true },
@@ -386,6 +388,311 @@ describe("Deals screen (server render)", () => {
     const proposal = column(html, "Proposal Sent");
     expect(proposal).toContain("No deals in Proposal Sent yet.");
     expect(proposal).not.toContain("Add deal");
+  });
+
+  describe("the Payment Confirmed hard gate tag", () => {
+    const AGREEMENT = stage("c1", "Agreement Signed", { key: "agreement-signed", probability: 0, rottingDays: null });
+    const PAYMENT = stage("c2", "Payment Confirmed", { key: "payment-confirmed", probability: 0, rottingDays: null });
+    const delivery = () => {
+      const pipeline = { id: "p9", key: "client-delivery", name: "Client Delivery", kind: "DELIVERY" as const };
+      return pageData({
+        query: { pipeline: "client-delivery", view: "board", scope: "everyone", status: "open", next: "any", stage: null, q: "", cursor: null },
+        pipeline,
+        pipelines: [pipeline],
+        stages: [AGREEMENT, PAYMENT],
+        columns: [
+          { stage: AGREEMENT, count: 0, totalCents: 0, cards: [] },
+          { stage: PAYMENT, count: 0, totalCents: 0, cards: [] },
+        ],
+      });
+    };
+
+    it("tags the Payment Confirmed column on the Client Delivery board, and only that one", () => {
+      const html = render(delivery());
+      expect(column(html, "Payment Confirmed")).toContain("Hard gate");
+      expect(column(html, "Agreement Signed")).not.toContain("Hard gate");
+    });
+
+    it("says in words what the gate is for, and uses the coral token", () => {
+      const payment = column(render(delivery()), "Payment Confirmed");
+      expect(payment).toContain("Production needs a signed agreement and a processed payment");
+      expect(payment).toMatch(/class="[^"]*border-secondary-accent[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Hard gate</);
+    });
+
+    it("gives touch and screen-reader users the rule too: an aria-label that states it in words, besides the title", () => {
+      const payment = column(render(delivery()), "Payment Confirmed");
+      expect(payment).toContain('aria-label="Hard gate: needs a signed agreement and a processed payment before Production"');
+      expect(payment).toContain('title="Production needs a signed agreement and a processed payment. Set both to Yes first."');
+    });
+
+    it("never puts white text on the coral fill (it is 3:1 on white)", () => {
+      const tag = [...render(delivery()).matchAll(/class="([^"]*)"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?Hard gate</g)][0][1];
+      expect(tag).not.toMatch(/text-white|text-secondary-accent-foreground/);
+    });
+
+    it("does not tag a stage of the same name on a Sales pipeline", () => {
+      const html = render(pageData({ stages: [PAYMENT], columns: [{ stage: PAYMENT, count: 0, totalCents: 0, cards: [] }] }));
+      expect(html).not.toContain("Hard gate");
+    });
+
+    it("does not tag Consulting Delivery", () => {
+      const data = delivery();
+      const pipeline = { id: "p8", key: "consulting-delivery", name: "Consulting Delivery", kind: "DELIVERY" as const };
+      expect(render({ ...data, pipeline, pipelines: [pipeline] })).not.toContain("Hard gate");
+    });
+  });
+
+  describe("the delivery board (Task 7)", () => {
+    const AGREEMENT = stage("c1", "Agreement Signed", { key: "agreement-signed", position: 0, probability: 0, rottingDays: null });
+    const PAYMENT = stage("c2", "Payment Confirmed", { key: "payment-confirmed", position: 1, probability: 0, rottingDays: null });
+    const CREATIVE = stage("c4", "Creative and Approvals", { key: "creative-and-approvals", position: 3, probability: 0, rottingDays: null });
+    const PRODUCTION = stage("c5", "Production", { key: "production", position: 4, probability: 0, rottingDays: null });
+    const STAGES = [AGREEMENT, PAYMENT, CREATIVE, PRODUCTION];
+
+    // Values and monthly values are set on purpose: a delivery card must never show them.
+    const LUMOS: BoardCard = {
+      ...CARD,
+      id: "lumos-1",
+      title: "Lumos Dental Studio Mailing 01",
+      valueCents: 264_702,
+      mrrCents: 50_000,
+      stageId: "c1",
+      stageEnteredAt: "2026-09-01T15:00:00.000Z",
+      inHomeWeek: "2027-02-07",
+      gateCleared: false,
+      personName: null,
+      organizationName: "Lumos Dental Studio",
+    };
+    const KINGS: BoardCard = {
+      ...LUMOS,
+      id: "kings-1",
+      title: "Kings Mountain Jan 26 mailing",
+      stageId: "c4",
+      inHomeWeek: "2027-05-25",
+      gateCleared: true,
+      organizationName: "Kings Mountain Family Dental",
+    };
+
+    function delivery(cards: { agreement?: BoardCard[]; creative?: BoardCard[]; production?: BoardCard[] } = {}, key = "client-delivery") {
+      const agreement = cards.agreement ?? [LUMOS];
+      const creative = cards.creative ?? [KINGS];
+      const production = cards.production ?? [];
+      const pipeline = { id: "p9", key, name: key === "client-delivery" ? "Client Delivery" : "Consulting Delivery", kind: "DELIVERY" as const };
+      return pageData({
+        query: { pipeline: key, view: "board", scope: "everyone", status: "open", next: "any", stage: null, q: "", cursor: null },
+        pipeline,
+        pipelines: [pipeline],
+        stages: STAGES,
+        columns: [
+          { stage: AGREEMENT, count: agreement.length, totalCents: 264_702, cards: agreement },
+          { stage: PAYMENT, count: 0, totalCents: 0, cards: [] },
+          { stage: CREATIVE, count: creative.length, totalCents: 264_702, cards: creative },
+          { stage: PRODUCTION, count: production.length, totalCents: 0, cards: production },
+        ],
+        totals: { count: agreement.length + creative.length + production.length, valueCents: 529_404 },
+      });
+    }
+
+    it("shows the practice, the deal and the In-Home Week date on the card", () => {
+      const agreement = column(render(delivery()), "Agreement Signed");
+      expect(agreement).toContain("Lumos Dental Studio");
+      expect(agreement).toContain("Lumos Dental Studio Mailing 01");
+      expect(agreement).toContain("In-home Feb 7, 2027");
+      expect(column(render(delivery()), "Creative and Approvals")).toContain("In-home May 25, 2027");
+    });
+
+    it("says when a card has no In-Home Week, in muted words", () => {
+      const html = render(delivery({ agreement: [{ ...LUMOS, inHomeWeek: null }] }));
+      expect(column(html, "Agreement Signed")).toMatch(
+        /class="[^"]*text-muted-foreground[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span[^>]*>No in-home date</,
+      );
+      // A set date reads in the normal text colour.
+      expect(column(render(delivery()), "Agreement Signed")).not.toMatch(/text-muted-foreground[^"]*"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span[^>]*>In-home/);
+    });
+
+    it("falls back to the deal's name when the card has no practice", () => {
+      const html = render(delivery({ agreement: [{ ...LUMOS, organizationName: null }] }));
+      expect(column(html, "Agreement Signed")).toContain("Lumos Dental Studio Mailing 01");
+    });
+
+    it("carries a status pill in words, and the owner's avatar", () => {
+      const agreement = column(render(delivery()), "Agreement Signed");
+      expect(agreement).toMatch(/>Open<\/span>/);
+      expect(agreement).toContain('aria-label="Owner: Ben Example"');
+      const won = column(render(delivery({ agreement: [{ ...LUMOS, status: "WON" }] })), "Agreement Signed");
+      expect(won).toMatch(/>Won<\/span>/);
+      const lost = column(render(delivery({ agreement: [{ ...LUMOS, status: "LOST" }] })), "Agreement Signed");
+      expect(lost).toMatch(/>Lost<\/span>/);
+    });
+
+    it("flags the gate on a card before Production until both flags say Yes", () => {
+      const html = render(delivery());
+      expect(column(html, "Agreement Signed")).toContain("Gate: needs agreement + payment");
+      // Kings Mountain has both flags set.
+      expect(column(html, "Creative and Approvals")).not.toContain("Gate: needs agreement + payment");
+      // Both Yes: no gate pill on Lumos either.
+      const cleared = render(delivery({ agreement: [{ ...LUMOS, gateCleared: true }] }));
+      expect(column(cleared, "Agreement Signed")).not.toContain("Gate: needs");
+      // Not yet cleared before Production, in a later pre-Production stage: still flagged.
+      const notCleared = render(delivery({ creative: [{ ...KINGS, gateCleared: false }] }));
+      expect(column(notCleared, "Creative and Approvals")).toContain("Gate: needs agreement + payment");
+    });
+
+    it("never flags the gate at or past Production, or on Consulting Delivery", () => {
+      const html = render(delivery({ production: [{ ...LUMOS, id: "late", stageId: "c5" }] }));
+      expect(column(html, "Production")).not.toContain("Gate: needs");
+      expect(render(delivery({}, "consulting-delivery"))).not.toContain("Gate: needs");
+    });
+
+    it("gives the gate pill an icon and amber words, never white on a green fill", () => {
+      const html = render(delivery());
+      const at = html.indexOf("Gate: needs agreement + payment</span>");
+      expect(at).toBeGreaterThan(-1);
+      const opening = html.slice(html.lastIndexOf("<span", html.lastIndexOf("<svg", at)), at);
+      expect(opening).toMatch(/^<span[^>]*class="[^"]*bg-status-warning[^"]*text-status-warning-foreground/);
+      expect(opening).toContain("<svg");
+      expect(opening).not.toMatch(/text-white/);
+    });
+
+    it("shows the card's value top-right on the card, never a monthly value (F2: the mockup's $2,647.02)", () => {
+      const agreement = column(render(delivery()), "Agreement Signed");
+      expect(agreement).toMatch(/<span class="[^"]*">Lumos Dental Studio<\/span><span class="[^"]*shrink-0[^"]*tabular-nums[^"]*">\$2,647\.02<\/span>/);
+      expect(agreement).toContain('aria-label="Lumos Dental Studio, Lumos Dental Studio Mailing 01, $2,647.02, In-home Feb 7, 2027,');
+      expect(agreement).not.toContain("/mo");
+    });
+
+    it("shows no value on a card worth $0", () => {
+      const agreement = column(render(delivery({ agreement: [{ ...LUMOS, valueCents: 0 }] })), "Agreement Signed");
+      expect(agreement).not.toContain("$");
+    });
+
+    it("keeps column headers and the toolbar summary count-only: money only on the cards", () => {
+      const html = render(delivery());
+      const toolbar = html.slice(0, html.indexOf('aria-label="Agreement Signed,'));
+      expect(toolbar).not.toContain("$");
+      for (const name of ["Agreement Signed", "Payment Confirmed", "Creative and Approvals", "Production"]) {
+        const header = /<header[\s\S]*?<\/header>/.exec(column(html, name))![0];
+        expect(header, name).not.toContain("$");
+      }
+      expect(html).not.toContain("/mo");
+    });
+
+    it("shows each column's card count only", () => {
+      const html = render(delivery());
+      expect(column(html, "Agreement Signed")).toMatch(/<p class="[^"]*">1 card<\/p>/);
+      expect(column(html, "Payment Confirmed")).toMatch(/<p class="[^"]*">0 cards<\/p>/);
+    });
+
+    it("drops the win-chance tooltip and underline from delivery column headers (all stages are 0%)", () => {
+      const html = render(delivery());
+      expect(html).not.toContain("Win chance");
+      expect(column(html, "Agreement Signed")).not.toMatch(/<span aria-hidden="true"[^>]*bg-primary[^>]*style="width:/);
+      // Sales keeps both.
+      const sales = render(pageData());
+      expect(sales).toContain('title="Win chance 30%"');
+      expect(column(sales, "Demo Complete")).toMatch(/<span aria-hidden="true"[^>]*bg-primary[^>]*style="width:30%"/);
+    });
+
+    it("shows no days-in-stage or idle pill on a delivery card", () => {
+      const html = render(delivery());
+      expect(html).not.toContain("in this stage");
+      expect(html).not.toContain("idle too long");
+    });
+
+    it("keeps the phone column snap and coarse-pointer sizes", () => {
+      const html = render(delivery());
+      expect(column(html, "Agreement Signed")).toBeTruthy();
+      expect(html).toContain("max-sm:snap-center");
+      expect(html).toContain("pointer-coarse:");
+    });
+
+    describe("calls them cards, not deals (matching the column summaries)", () => {
+      const query = (extra: Record<string, unknown> = {}) => ({
+        pipeline: "client-delivery",
+        view: "board" as const,
+        scope: "everyone" as const,
+        status: "open" as const,
+        next: "any" as const,
+        stage: null,
+        q: "",
+        cursor: null,
+        ...extra,
+      });
+
+      it("says cards in an empty later column, and where new cards start", () => {
+        const html = render(delivery({ agreement: [LUMOS] }));
+        const payment = column(html, "Payment Confirmed");
+        expect(payment).toContain("No cards in Payment Confirmed yet.");
+        expect(payment).toContain("New cards start in Agreement Signed. Move them here when they reach this stage.");
+        expect(payment).not.toMatch(/deal/i);
+      });
+
+      it("says cards in an empty first column", () => {
+        const first = column(render(delivery({ agreement: [], creative: [KINGS] })), "Agreement Signed");
+        expect(first).toContain("No cards in Agreement Signed yet.");
+        expect(first).toContain("New cards start here.");
+        expect(first).not.toMatch(/No deals|New deals/);
+      });
+
+      it("says cards when the board is just mine or filtered", () => {
+        const mine = render({ ...delivery(), query: query({ scope: "mine" }) });
+        expect(column(mine, "Payment Confirmed")).toContain("No cards of yours in Payment Confirmed yet.");
+        const filteredHtml = render({ ...delivery(), query: query({ q: "zzz" }) });
+        expect(column(filteredHtml, "Payment Confirmed")).toContain("No matching cards in Payment Confirmed.");
+      });
+
+      it("says cards on the empty pipeline, the filter bar, the column labels and the phone hint", () => {
+        const emptyBoard = {
+          ...delivery({ agreement: [], creative: [], production: [] }),
+          totals: { count: 0, valueCents: 0 },
+        };
+        const html = render(emptyBoard);
+        expect(html).toContain("No cards in Client Delivery yet.");
+        expect(html).toContain("Add a card by hand to get started.");
+        expect(html).toContain("Press and hold a card to move it.");
+        expect(html).not.toMatch(/No deals|Add a deal|hold a deal/);
+        expect(render({ ...emptyBoard, query: query({ q: "zzz" }) })).toContain("No cards match these filters.");
+        const full = render(delivery());
+        expect(full).toContain('aria-label="Agreement Signed, 1 card"');
+        expect(full).toContain('aria-label="Payment Confirmed, 0 cards"');
+      });
+
+      it("heads the list's first column Card", () => {
+        const html = render({
+          ...delivery(),
+          query: query({ view: "list" }),
+          columns: null,
+          list: { rows: [{ ...LUMOS, stageName: "Agreement Signed" }], nextCursor: null },
+        });
+        expect(html).toContain(">Card</th>");
+        expect(html).not.toContain(">Deal</th>");
+      });
+
+      it("leaves Sales and Consulting wording as it was", () => {
+        const html = render(pageData());
+        expect(html).toContain("No deals in Proposal Sent yet.");
+        expect(html).toContain('aria-label="Demo Complete, 51 deals"');
+        expect(html).toContain("Press and hold a deal to move it.");
+        const consulting = { id: "p7", key: "consulting", name: "Consulting", kind: "CONSULTING" as const };
+        const consultingHtml = render(pageData({ pipeline: consulting, pipelines: [consulting] }));
+        expect(consultingHtml).toContain("No deals in Proposal Sent yet.");
+        expect(consultingHtml).not.toMatch(/No cards/);
+      });
+    });
+
+    it("lists delivery cards with an In-home column instead of Value", () => {
+      const html = render({
+        ...delivery(),
+        query: { pipeline: "client-delivery", view: "list", scope: "everyone", status: "open", next: "any", stage: null, q: "", cursor: null },
+        columns: null,
+        list: { rows: [{ ...LUMOS, stageName: "Agreement Signed" }], nextCursor: null },
+      });
+      expect(html).not.toContain(">Value</th>");
+      expect(html).toContain(">In-home</th>");
+      expect(html).toContain("Feb 7, 2027");
+      expect(html).not.toContain("$");
+      expect(html).not.toContain("/mo");
+    });
   });
 
   it("renders the list view with its columns, stacked-card labels and Show more", () => {

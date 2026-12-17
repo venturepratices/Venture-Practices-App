@@ -259,6 +259,9 @@ describe("pipelineLine (row under the pipeline name)", () => {
       })),
     };
     expect(pipelineLine(consulting)).toBe("Consulting · 6 stages");
+
+    const delivery: StageSettings = { id: "p3", key: "client-delivery", name: "Client Delivery", kind: "DELIVERY", stages: [] };
+    expect(pipelineLine(delivery)).toBe("Delivery · 0 stages");
   });
 });
 

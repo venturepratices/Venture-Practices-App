@@ -77,6 +77,9 @@ function cents(p: Payload, key: string): number {
 const RULE_NAMES: Record<string, string> = {
   "rule:no-show": "the No Show rule",
   "rule:territory-hold": "the territory hold rule",
+  "rule:next-plan": "the next mailing plan rule",
+  "rule:in-home-week-missing": "the missing in-home date rule",
+  "rule:lost-follow-up": "the lost follow-up rule",
 };
 
 function activityTypeLabel(p: Payload): string {
@@ -236,6 +239,8 @@ export function describeAuditRow(
         const source = str(after, "source");
         return { icon: "converted", text: source ? `Converted from lead (${source})` : "Converted from a lead" };
       }
+      // A delivery card handed off from a Sales deal (delivery-handoff.ts).
+      if (str(after, "fromDealId")) return { icon: "created", text: "Delivery card created from a sales deal" };
       return { icon: "created", text: "Deal created" };
     }
     case "stage_changed": {
@@ -315,6 +320,14 @@ export function describeAuditRow(
     case "file_removed": {
       const name = str(before, "name");
       return { icon: "file", text: name ? `File removed: ${name}` : "File removed" };
+    }
+    case "link_added": {
+      const label = str(after, "label");
+      return { icon: "file", text: label ? `Document linked: ${label}` : "Document linked" };
+    }
+    case "link_removed": {
+      const label = str(before, "label");
+      return { icon: "file", text: label ? `Document unlinked: ${label}` : "Document unlinked" };
     }
     default:
       return fallback;

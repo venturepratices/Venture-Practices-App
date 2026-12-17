@@ -151,7 +151,7 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
       lostComment: null,
       source: null,
       owner: MEMBERS_T24[0],
-      organization: { id: "o1", name: "Oak Creek Dental", phone: null },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: null, address: null, zip: null },
       person: { id: "pe1", name: "Sarah K.", email: null, phone: null, canEdit: true },
       expectedCloseDate: null,
     },
@@ -163,6 +163,7 @@ function makePanel(overrides: Partial<DealPanelData> = {}): DealPanelData {
     canEdit: true,
     territoryHold: null,
     files: [],
+    links: [],
     notes: [],
     ...overrides,
   };
@@ -246,6 +247,31 @@ describe("Deal panel Files section (Task 24)", () => {
   });
 });
 
+describe("Deal panel Documents section", () => {
+  const pinned = [{ id: "l1", label: "Buyer notes", url: "https://drive.google.com/drive/folders/abc" }];
+
+  it("sits directly above Files and after Next steps, for a Sales deal and a delivery deal alike", () => {
+    for (const kind of ["SALES", "DELIVERY"] as const) {
+      const base = makePanel();
+      const html = renderContent(makePanel({ links: pinned, pipeline: { ...base.pipeline, kind } }));
+      const nextSteps = html.indexOf("Next steps");
+      const documents = html.indexOf(">Documents<");
+      const files = html.indexOf(">Files<");
+      expect(nextSteps).toBeGreaterThan(-1);
+      expect(documents).toBeGreaterThan(nextSteps);
+      expect(files).toBeGreaterThan(documents);
+      expect(html).toContain("Buyer notes");
+    }
+  });
+
+  it("is read-only for someone who cannot edit the deal", () => {
+    const html = renderContent(makePanel({ canEdit: false, links: pinned }));
+
+    expect(html).toContain("Buyer notes");
+    expect(html).not.toContain("Pin document");
+  });
+});
+
 describe("Deal panel Details with editable Organization, Person and Expected close (Task 24)", () => {
   it("labels Organization, Person and Expected close", () => {
     const html = renderContent(makePanel());
@@ -289,7 +315,7 @@ describe("Deal panel Contact card", () => {
       deal: {
         ...base.deal,
         person: { id: "pe1", name: "Sarah K.", email: "sarah@oak.example", phone: "(512) 555-0142", canEdit: true, ...person },
-        organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+        organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", address: null, zip: null },
       },
     });
   };

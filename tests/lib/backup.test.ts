@@ -17,7 +17,7 @@ const TABLE_MODELS = [
   "archivedWorkflowInstance", "archivedClientNote", "archivedMeetingNote", "teamMemberCalendarConnection",
   "teamMemberBusyBlock", "teamMemberGmailConnection",
   "salesPipeline", "salesStage", "salesOrganization", "salesPerson", "salesLead", "salesDeal",
-  "salesActivity", "salesNote", "salesFile", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
+  "salesActivity", "salesNote", "salesFile", "salesDealLink", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
   "botToken", "salesSettings", "salesHistoryEntry", "salesTimelinePin", "hotListEntry", "ghlSyncOutbox", "ghlSyncConfig",
 ];
 const prismaMock: Record<string, { findMany: (...args: unknown[]) => Promise<unknown[]> }> = {};

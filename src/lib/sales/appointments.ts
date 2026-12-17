@@ -436,7 +436,7 @@ async function complete(
   if (meeting.doneAt) return { outcome: "unchanged", activityId: meeting.id, dealId: meeting.dealId };
   const { count } = await tx.salesActivity.updateMany({
     where: { id: meeting.id, doneAt: null },
-    data: { doneAt: now, archivedAt: null },
+    data: { doneAt: now, archivedAt: null, note: withLine(meeting.note, "Closed automatically: the meeting was held (HighLevel marked it completed).") },
   });
   if (count === 0) return { outcome: "unchanged", activityId: meeting.id, dealId: meeting.dealId };
 

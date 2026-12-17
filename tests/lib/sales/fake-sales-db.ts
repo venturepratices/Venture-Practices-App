@@ -27,8 +27,11 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     person: { table: "salesPerson", kind: "one", field: "personId" },
     organization: { table: "salesOrganization", kind: "one", field: "organizationId" },
     convertedFromLead: { table: "salesLead", kind: "reverse-one", field: "convertedDealId" },
+    links: { table: "salesDealLink", kind: "many", field: "dealId" },
   },
+  salesDealLink: { deal: { table: "salesDeal", kind: "one", field: "dealId" } },
   salesActivity: { deal: { table: "salesDeal", kind: "one", field: "dealId" } },
+  salesCustomFieldValue: { field: { table: "salesCustomField", kind: "one", field: "fieldId" } },
 };
 
 const TABLES = [
@@ -41,7 +44,9 @@ const TABLES = [
   "salesDeal",
   "salesActivity",
   "salesNote",
+  "salesDealLink",
   "salesCustomField",
+  "salesCustomFieldValue",
   "salesAuditLog",
 ] as const;
 type TableName = (typeof TABLES)[number];
@@ -192,6 +197,11 @@ export function makeFakeSalesDb() {
         if (!row) throw new Error("Record to update not found.");
         update(row, args.data as Row);
         return project(name, row, args.select);
+      },
+      deleteMany: async (args: Args = {}) => {
+        const hit = rows.filter((row) => matches(name, row, args.where));
+        for (const row of hit) rows.splice(rows.indexOf(row), 1);
+        return { count: hit.length };
       },
       updateMany: async (args: Args) => {
         const hit = rows.filter((row) => matches(name, row, args.where));

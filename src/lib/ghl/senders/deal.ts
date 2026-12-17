@@ -32,7 +32,7 @@ async function loadDeal(ctx: SyncContext, dealId: string) {
       expectedCloseDate: true,
       ghlOpportunityId: true,
       archivedAt: true,
-      pipeline: { select: { key: true } },
+      pipeline: { select: { key: true, kind: true } },
       stage: { select: { key: true } },
       owner: { select: { ghlUserId: true } },
       customValues: { select: { value: true, field: { select: { key: true } } } },
@@ -136,6 +136,8 @@ export const sendDeal: Sender = (row, ctx) =>
   guard(async () => {
     const deal = await loadDeal(ctx, row.entityId);
     if (!deal) return skip("deal no longer exists");
+    // Delivery pipelines are only in this app; HighLevel has no pipeline for them, so nothing is sent and nothing is an error.
+    if (deal.pipeline.kind === "DELIVERY") return skip("Delivery pipelines are not mirrored to HighLevel");
 
     switch (row.kind) {
       case "deal.created":

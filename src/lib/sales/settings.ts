@@ -212,11 +212,11 @@ export type StageSettings = {
   id: string;
   key: string;
   name: string;
-  kind: "SALES" | "CONSULTING";
+  kind: "SALES" | "CONSULTING" | "DELIVERY";
   stages: { id: string; name: string; probability: number; isWon: boolean; isLost: boolean; rottingDays: number | null }[];
 };
 
-/** The Sales and Consulting pipelines with their live stages, in board order, for "Pipelines and stages". */
+/** The Sales, Consulting and Delivery pipelines with their live stages, in board order, for "Pipelines and stages". */
 export async function loadStageSettings(db: Pick<typeof prisma, "salesPipeline"> = prisma): Promise<StageSettings[]> {
   const pipelines = await db.salesPipeline.findMany({
     where: { archivedAt: null, kind: { in: [...BOARD_PIPELINE_KINDS] } },
@@ -233,8 +233,7 @@ export async function loadStageSettings(db: Pick<typeof prisma, "salesPipeline">
       },
     },
   });
-  // The query already keeps only these two kinds; this tells the type the same.
-  return pipelines.flatMap((pipeline) => (pipeline.kind === "DELIVERY" ? [] : [{ ...pipeline, kind: pipeline.kind }]));
+  return pipelines;
 }
 
 const rottingDays = z

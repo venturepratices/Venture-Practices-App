@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // database, Slack or email.
 
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
+const reportCronFailure = vi.fn(async () => {});
+vi.mock("@/lib/cron-failure", () => ({ reportCronFailure }));
 
 type Row = Record<string, unknown>;
 type Args = { where: Row; data: Row; select?: Row; [key: string]: unknown };
@@ -59,6 +61,11 @@ const state = {
   audits: [] as Row[],
   /** Import runs (mode and startedAt) the rule reads its imported-meeting boundary from. */
   importRuns: [] as Row[],
+  /** Makes one of the route's two jobs throw, to prove a failure in one never hides the other's result. */
+  noShowFails: false,
+  deliveryFails: false,
+  /** Open Client Delivery cards the in-home-week check finds (none by default). */
+  deliveryCards: [] as Row[],
 };
 
 /** Applies the rule's imported-meeting exclusion the way Postgres would. */
@@ -70,7 +77,12 @@ function keptByImportBoundary(m: Row, where: Row): boolean {
 }
 
 const db = {
-  salesStage: { findMany: vi.fn<(args: Args) => Promise<Row[]>>(async () => state.noShowStages) },
+  salesStage: {
+    findMany: vi.fn<(args: Args) => Promise<Row[]>>(async () => {
+      if (state.noShowFails) throw new Error("database unreachable");
+      return state.noShowStages;
+    }),
+  },
   salesActivity: {
     findMany: vi.fn(async (args: Args) => {
       if (args.where.type === "MEETING" && args.where.id) {
@@ -79,6 +91,8 @@ const db = {
         return state.missed.filter((m) => ids.includes(m.id as string) && m.doneAt === null && m.archivedAt === null);
       }
       if (args.where.type === "MEETING") return state.missed.filter((m) => keptByImportBoundary(m, args.where));
+      // The in-home-week check's read of its cards' rule tasks: none here.
+      if (args.where.OR) return [];
       const createdBy = (args.where.createdBy as { in: string[] }).in;
       return state.open.filter(
         (a) => a.dealId === args.where.dealId && createdBy.includes(a.createdBy as string) && a.doneAt === null && a.archivedAt === null,
@@ -94,6 +108,11 @@ const db = {
     create: vi.fn(async (args: Args) => ({ id: `call-${args.data.dealId}`, ...args.data })),
   },
   salesDeal: {
+    // The daily in-home-week check's read of open Client Delivery cards: none here, so it makes nothing.
+    findMany: vi.fn<(args: Args) => Promise<Row[]>>(async () => {
+      if (state.deliveryFails) throw new Error("database unreachable");
+      return state.deliveryCards;
+    }),
     findFirst: vi.fn(async (args: Args) => {
       if (state.failing.has(args.where.id as string)) throw new Error("connection reset");
       const row = state.deals.find(
@@ -122,6 +141,7 @@ const db = {
     }),
   },
   salesAuditLog: { create: vi.fn(async (args: { data: Row }) => state.audits.push(args.data)) },
+  $executeRaw: vi.fn(async () => 0),
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
 };
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -156,6 +176,10 @@ beforeEach(() => {
   state.failing = new Set();
   state.audits = [];
   state.importRuns = [];
+  state.noShowFails = false;
+  state.deliveryFails = false;
+  state.deliveryCards = [];
+  reportCronFailure.mockClear();
 });
 
 afterEach(() => {
@@ -440,9 +464,62 @@ describe("GET /api/cron/sales-no-show", () => {
     const res = await get({ authorization: "Bearer s3cret" });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, moved: 1, meetingsMarked: 1 });
+    expect(await res.json()).toEqual({ ok: true, moved: 1, meetingsMarked: 1, planCreated: 0, flagCreated: 0, deliveryCardsFailed: 0 });
     expect(db.salesDeal.updateMany.mock.calls[0][0].data).toEqual({ stageId: "s3", stageEnteredAt: now });
     expect(cronRoute.runtime).toBe("nodejs");
     expect(cronRoute.dynamic).toBe("force-dynamic");
+  });
+
+  it("also runs the daily in-home-week check", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    await get({ authorization: "Bearer s3cret" });
+
+    expect(db.salesDeal.findMany).toHaveBeenCalledTimes(1);
+    expect(db.salesDeal.findMany.mock.calls[0][0].where).toMatchObject({ status: "OPEN", pipeline: { key: "client-delivery" } });
+  });
+
+  it("a failed in-home-week check is reported and answers 500, yet the missed-meeting result still shows", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    state.deliveryFails = true;
+    const res = await get({ authorization: "Bearer s3cret" });
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ ok: false, moved: 1, meetingsMarked: 1 });
+    expect(reportCronFailure).toHaveBeenCalledWith("sales-delivery-check", expect.any(Error));
+  });
+
+  it("a card that fails its check is counted, reported to Sentry once, and answers 500 (the others still ran)", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    state.deliveryCards = [
+      { id: "c1", ownerId: "r", organizationId: null, customValues: [] },
+      { id: "c2", ownerId: "r", organizationId: null, customValues: [] },
+    ];
+    state.failing = new Set(["c1", "c2"]);
+    const res = await get({ authorization: "Bearer s3cret" });
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ ok: false, moved: 1, meetingsMarked: 1, deliveryCardsFailed: 2 });
+    expect(reportCronFailure).toHaveBeenCalledTimes(1);
+    expect(reportCronFailure).toHaveBeenCalledWith("sales-delivery-check", expect.objectContaining({ message: "2 Client Delivery cards failed the in-home-week check." }));
+  });
+
+  it("reports nothing when every card was checked", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    state.deliveryCards = [{ id: "c1", ownerId: "r", organizationId: null, customValues: [] }];
+    const res = await get({ authorization: "Bearer s3cret" });
+
+    expect(res.status).toBe(200);
+    expect(reportCronFailure).not.toHaveBeenCalled();
+  });
+
+  it("a failed missed-meeting rule is reported and answers 500, yet the in-home-week check still runs", async () => {
+    process.env.CRON_SECRET = "s3cret";
+    state.noShowFails = true;
+    const res = await get({ authorization: "Bearer s3cret" });
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ ok: false, planCreated: 0, flagCreated: 0 });
+    expect(reportCronFailure).toHaveBeenCalledWith("sales-no-show", expect.any(Error));
+    expect(db.salesDeal.findMany).toHaveBeenCalledTimes(1);
   });
 });

@@ -5,8 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { isPrismaError } from "@/lib/prisma-errors";
 import { SALES_MEMBER_WHERE, type SalesActor } from "@/lib/sales/access";
 import type { SalesRequestMeta } from "@/lib/sales/audit";
-import { isBoardPipeline } from "@/lib/sales/board";
-import { BOARD_PIPELINE_KINDS, BULK_CONVERT_MAX, CONVERT_FIRST_CALL_SUBJECT, WEBHOOK_ACTIVITY_CREATOR } from "@/lib/sales/constants";
+import { isLeadTargetPipeline } from "@/lib/sales/board";
+import { BULK_CONVERT_MAX, CONVERT_FIRST_CALL_SUBJECT, LEAD_TARGET_PIPELINE_KINDS, WEBHOOK_ACTIVITY_CREATOR } from "@/lib/sales/constants";
 import { checkContactRefs, contactRefSchema, createContacts, type ResolvedContacts } from "@/lib/sales/contact-write";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { moneySchema } from "@/lib/sales/deals";
@@ -39,7 +39,7 @@ const PICK_STAGE_NO_VALUE = "Pick a stage that does not need a value.";
 const OWNER_NO_ACCESS = "The lead's owner no longer has Sales access. Give the lead to someone else first.";
 const NEED_CONTACT = "Add a person or an organization.";
 const PICK_PIPELINE = "Pick a pipeline.";
-const NO_DELIVERY = "Deals can't be added to a delivery pipeline yet.";
+const NO_DELIVERY = "A lead can't be converted into a delivery pipeline.";
 const ID_MAX = 64;
 
 /** What an attempt answers when its guarded lead write matched nothing: another request changed the lead first. */
@@ -110,7 +110,7 @@ const TARGET_STAGE_SELECT = { id: true, name: true, requiresValue: true } satisf
 /** The Sales and Consulting pipelines in board order, each with the stages a lead may be converted into, in order. */
 export async function loadConvertTargets(db: Pick<typeof prisma, "salesPipeline"> = prisma): Promise<ConvertTarget[]> {
   return db.salesPipeline.findMany({
-    where: { archivedAt: null, kind: { in: [...BOARD_PIPELINE_KINDS] } },
+    where: { archivedAt: null, kind: { in: [...LEAD_TARGET_PIPELINE_KINDS] } },
     orderBy: { position: "asc" },
     select: {
       id: true,
@@ -137,7 +137,7 @@ async function findTarget(
     select: { id: true, key: true, name: true, kind: true },
   });
   if (!pipeline) return fail(400, PICK_PIPELINE);
-  if (!isBoardPipeline(pipeline)) return fail(400, NO_DELIVERY);
+  if (!isLeadTargetPipeline(pipeline)) return fail(400, NO_DELIVERY);
 
   const stage = await db.salesStage.findFirst({
     where: { id: stageId, pipelineId: pipeline.id, ...CONVERT_STAGE_WHERE },

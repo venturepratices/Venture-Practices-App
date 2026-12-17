@@ -240,15 +240,38 @@ describe("POST /api/sales/deals", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("refuses a delivery pipeline, and a pipeline that does not exist", async () => {
+  it("adds a card to a delivery pipeline, in its first stage, and refuses a pipeline that does not exist", async () => {
     const delivery = await post({ ...NEW_DEAL, pipelineId: "p3" });
-    expect(delivery.status).toBe(400);
-    expect(await delivery.json()).toEqual({ error: "Deals can't be added to a delivery pipeline yet." });
+    expect(delivery.status).toBe(201);
+    expect(await delivery.json()).toEqual({ deal: { id: "deal-new", pipelineKey: "client-delivery" } });
+    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "p3", stageId: "s9", valueCents: 0 });
 
+    db.salesDeal.create.mockClear();
     const missing = await post({ ...NEW_DEAL, pipelineId: "gone" });
     expect(missing.status).toBe(400);
     expect(await missing.json()).toEqual({ error: "Pick a pipeline." });
-    expect(writes()).toEqual([]);
+    expect(db.salesDeal.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps a delivery card's value, never a monthly value, and gives it no first activity (F2)", async () => {
+    const res = await post({ ...NEW_DEAL, pipelineId: "p3", valueCents: 264_702 });
+
+    expect(res.status).toBe(201);
+    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "p3", valueCents: 264_702, mrrCents: 0 });
+    expect(db.salesActivity.create).not.toHaveBeenCalled();
+    const audits = state.audits.map((row) => row.action);
+    expect(audits).not.toContain("activity_added");
+    expect(state.audits.find((row) => row.action === "created" && row.entityType === "SalesDeal")).toMatchObject({
+      after: { valueCents: 264_702, mrrCents: 0 },
+    });
+  });
+
+  it("keeps the value and the first activity for a sales pipeline", async () => {
+    const res = await post({ ...NEW_DEAL, valueCents: 5_000_000 });
+
+    expect(res.status).toBe(201);
+    expect(db.salesDeal.create.mock.calls[0][0].data).toMatchObject({ pipelineId: "p1", valueCents: 5_000_000 });
+    expect(db.salesActivity.create).toHaveBeenCalledTimes(1);
   });
 
   it("caps the value at $10,000,000 and rejects unknown keys", async () => {

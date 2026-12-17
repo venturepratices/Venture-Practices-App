@@ -11,6 +11,13 @@ import { contrast, shown, utilityColour } from "./theme-colours";
 // canned data. Node has no browser, so this cannot tap a stage; it proves the
 // caption under the stage bar and the stage bar's markup on every screen size.
 
+// The header's Hot 100 button reads the router; Node has no app router mounted.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/sales/deals",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
 const { DealPanelHeader } = await import("@/components/sales/deal-panel-header");
 const { Sheet } = await import("@/components/ui/sheet");
 
@@ -59,7 +66,7 @@ function panel(deal: Partial<DealPanelData["deal"]> = {}): DealPanelData {
       lostComment: null,
       source: null,
       owner: MEMBERS[0],
-      organization: { id: "o1", name: "Bright Smile Dental", phone: null },
+      organization: { id: "o1", name: "Bright Smile Dental", phone: null, address: null, zip: null },
       person: { id: "pe1", name: "Sarah K.", email: null, phone: null, canEdit: true },
       expectedCloseDate: null,
       ...deal,
@@ -72,6 +79,7 @@ function panel(deal: Partial<DealPanelData["deal"]> = {}): DealPanelData {
     canEdit: true,
     territoryHold: null,
     files: [],
+    links: [],
     notes: [],
   };
 }
@@ -121,31 +129,30 @@ describe("deal panel header: the stage bar on phones (C4)", () => {
     }
   });
 
-  // The readable bar (whole names, scrolling sideways inside itself) is for every
-  // screen under the md breakpoint and for every touch screen, tablets included:
-  // a touch can never show the `title` that holds a cut-off name (M11).
-  const READABLE_WHEN = ["max-md", "pointer-coarse"];
+  // Since #39 the bar is the readable one on every screen (C4, M11): whole names
+  // at 12px, scrolling sideways inside itself. The panel is narrower than the
+  // viewport everywhere, so no breakpoint or pointer variant switches it off.
 
-  it.each(READABLE_WHEN)("scrolls sideways inside itself (%s)", (when) => {
+  it("scrolls sideways inside itself on every screen", () => {
     const { classes } = stageBar(render(panel()));
-    // Its own scroller: the page itself never scrolls sideways.
-    expect(classes).toEqual(expect.arrayContaining(["relative", `${when}:overflow-x-auto`, `${when}:overscroll-x-contain`]));
+    // Its own scroller (and a positioned one): the page itself never scrolls sideways.
+    expect(classes).toEqual(expect.arrayContaining(["relative", "overflow-x-auto", "overscroll-x-contain"]));
   });
 
-  it.each(READABLE_WHEN)("gives each chevron its whole name at 12px (%s)", (when) => {
+  it("gives each chevron its whole name at 12px on every screen", () => {
     for (const { button, name } of stageBar(render(panel())).chevrons) {
       // A chevron that grows but never shrinks keeps its whole name, and a short pipeline still fills the bar.
-      expect(button, name).toEqual(
-        expect.arrayContaining([`${when}:flex-[1_0_auto]`, `${when}:min-w-20`, `${when}:px-3.5`, `${when}:text-xs`]),
-      );
+      expect(button, name).toEqual(expect.arrayContaining(["flex-[1_0_auto]", "min-w-20", "px-3.5", "text-xs"]));
     }
   });
 
-  it("shares the width out as the mockup does for a mouse on a wider screen", () => {
+  it("never switches back to the squeezed bar by screen size or pointer", () => {
     const { classes, chevrons } = stageBar(render(panel()));
-    expect(classes.filter((className) => className.startsWith("overflow-"))).toEqual([]);
+    const sized = /^(?:max-md|md|pointer-coarse|pointer-fine):(?:overflow|overscroll|flex|min-w|px|text)/;
+    expect(classes.filter((className) => sized.test(className))).toEqual([]);
     for (const { button, name } of chevrons) {
-      expect(button, name).toEqual(expect.arrayContaining(["flex-1", "min-w-0", "px-2.5", "text-[10.5px]"]));
+      expect(button.filter((className) => sized.test(className)), name).toEqual([]);
+      expect(button, name).not.toEqual(expect.arrayContaining(["text-[10.5px]"]));
     }
   });
 });
@@ -200,5 +207,140 @@ describe("deal panel header: the monthly value on the value's hover fill (K3, sp
 
   it("keeps the muted grey while the value is not pointed at", () => {
     expect(valueButton(render(panel())).monthly).toContain("text-muted-foreground");
+  });
+});
+
+// --- Delivery cards (Task 7): breadcrumb, no money, practice address and ZIP ---
+
+const DELIVERY_STAGES = [
+  stage("c1", "Agreement Signed", 0, 0, { key: "agreement-signed", rottingDays: null }),
+  stage("c2", "Payment Confirmed", 1, 0, { key: "payment-confirmed", rottingDays: null }),
+  stage("c5", "Production", 4, 0, { key: "production", rottingDays: null }),
+];
+
+function deliveryPanel(deal: Partial<DealPanelData["deal"]> = {}): DealPanelData {
+  const data = panel({
+    title: "Lumos Dental Studio Mailing 01",
+    stageId: "c1",
+    valueCents: 264_702,
+    mrrCents: 50_000,
+    expectedCloseDate: "2027-01-15",
+    person: null,
+    organization: { id: "o9", name: "Lumos Dental Studio", phone: null, address: "100 Test Lane, Charlotte NC", zip: "28270" },
+    ...deal,
+  });
+  return {
+    ...data,
+    pipeline: { id: "p9", key: "client-delivery", name: "Client Delivery", kind: "DELIVERY" },
+    stages: DELIVERY_STAGES,
+    fields: [{ key: "in-home-week", label: "In-Home Week", fieldType: "DATE", options: [], value: "2027-02-07" }],
+  };
+}
+
+describe("deal panel header: a delivery card (Task 7)", () => {
+  it("opens with a Pipeline › Stage breadcrumb", () => {
+    expect(render(deliveryPanel())).toContain("Client Delivery › Agreement Signed");
+  });
+
+  it("shows the editable value, never a monthly value (F2)", () => {
+    const html = render(deliveryPanel());
+    expect(html).toMatch(/<button[^>]*title="Edit value"[^>]*aria-label="\$2,647\.02, edit value"[^>]*><span class="[^"]*">\$2,647\.02<\/span><\/button>/);
+    expect(html).not.toContain("/mo");
+    expect(html).not.toContain("$500");
+  });
+
+  it("keeps the value button read-only for someone who cannot edit the card", () => {
+    expect(render({ ...deliveryPanel(), canEdit: false })).toMatch(/<button[^>]*title="Edit value"[^>]*disabled=""/);
+  });
+
+  it("keeps Won and Lost, and the stage bar", () => {
+    const html = render(deliveryPanel());
+    expect(html).toMatch(/>Won<\/button>/);
+    expect(html).toMatch(/>Lost<\/button>/);
+    expect(stageBar(html).chevrons.map((chevron) => chevron.name)).toEqual(DELIVERY_STAGES.map((s) => s.name));
+  });
+
+  it("keeps Reopen on a closed delivery card", () => {
+    expect(render(deliveryPanel({ status: "WON" }))).toMatch(/>Reopen<\/button>/);
+  });
+
+  it("leaves a Sales deal's header as it was: value button, arrow, no breadcrumb text", () => {
+    const html = render(panel());
+    expect(html).toContain('title="Edit value"');
+    expect(html).toContain("$1,200/mo");
+    expect(html).not.toContain("Direct Mail › ");
+  });
+});
+
+describe("deal details: a delivery card (Task 7)", () => {
+  async function details(data: DealPanelData) {
+    const { DealDetails } = await import("@/components/sales/deal-details");
+    return renderToString(createElement(DealDetails, { data, onSaved: vi.fn(), onEditValue: vi.fn() })).replaceAll("<!-- -->", "");
+  }
+
+  it("shows the practice's address and ZIP read-only, above the delivery fields", async () => {
+    const html = await details(deliveryPanel());
+    expect(html).toContain(">Address</dt>");
+    expect(html).toContain("100 Test Lane, Charlotte NC");
+    expect(html).toContain(">ZIP</dt>");
+    expect(html).toContain("28270");
+    expect(html.indexOf("28270")).toBeLessThan(html.indexOf("In-Home Week"));
+  });
+
+  it("says Not set when the practice has no address or ZIP", async () => {
+    const html = await details(deliveryPanel({ organization: { id: "o9", name: "Lumos Dental Studio", phone: null, address: null, zip: null } }));
+    expect(html).toContain(">Address</dt>");
+    expect(html).toContain("Not set");
+  });
+
+  it("hides Monthly value and Expected close", async () => {
+    const html = await details(deliveryPanel());
+    expect(html).not.toContain("Monthly value");
+    expect(html).not.toContain("Expected close");
+    expect(html).not.toContain("$");
+  });
+
+  it("leaves a Sales deal's details as they were", async () => {
+    const html = await details(panel());
+    expect(html).toContain("Monthly value");
+    expect(html).toContain("Expected close");
+    expect(html).not.toContain(">Address</dt>");
+  });
+});
+
+// --- Final fix wave: F1 (handoff button on won deals) and F4 (no cross-family moves from a delivery card) ---
+
+describe("deal panel header: Create delivery card (F1)", () => {
+  it.each(["OPEN", "WON"] as const)("shows it on a %s Sales deal", (status) => {
+    expect(render(panel({ status, stageId: status === "WON" ? "s5" : "s3" }))).toMatch(/>Create delivery card<\/button>/);
+  });
+
+  it("hides it on a lost Sales deal", () => {
+    expect(render(panel({ status: "LOST", stageId: "s3", lostReason: "Price" }))).not.toContain("Create delivery card");
+  });
+
+  it("keeps it disabled for someone who cannot edit the deal", () => {
+    const html = render({ ...panel({ status: "WON", stageId: "s5" }), canEdit: false });
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Create delivery card<\/button>/);
+  });
+
+  it("hides it on a Consulting deal and on a delivery card", () => {
+    const consulting = { ...panel(), pipeline: { id: "p2", key: "consulting", name: "Consulting", kind: "CONSULTING" as const } };
+    expect(render(consulting)).not.toContain("Create delivery card");
+    expect(render(deliveryPanel())).not.toContain("Create delivery card");
+  });
+});
+
+describe("deal panel header: Move pipeline and Hot 100 (F4)", () => {
+  it("shows both on an open Sales deal", () => {
+    const html = render(panel());
+    expect(html).toMatch(/>Move pipeline<\/button>/);
+    expect(html).toContain("Hot 100");
+  });
+
+  it("hides both on an open delivery card", () => {
+    const html = render(deliveryPanel());
+    expect(html).not.toContain("Move pipeline");
+    expect(html).not.toContain("Hot 100");
   });
 });

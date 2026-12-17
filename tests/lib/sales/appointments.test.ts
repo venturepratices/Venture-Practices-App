@@ -687,6 +687,20 @@ describe("a completed appointment", () => {
     expect(audits("SalesActivity", "completed")).toHaveLength(1);
   });
 
+  it("writes a note naming the event, so the closed meeting says why", async () => {
+    const before = meetings()[0].note as string;
+    await applyAppointment(appointment({ event: "completed" }), META, later);
+
+    expect(meetings()[0].note).toBe(`${before}\nClosed automatically: the meeting was held (HighLevel marked it completed).`);
+  });
+
+  it("adds the line under a note the team already wrote", async () => {
+    meetings()[0].note = "Bring the sample piece.";
+    await applyAppointment(appointment({ event: "completed" }), META, later);
+
+    expect(meetings()[0].note).toBe("Bring the sample piece.\nClosed automatically: the meeting was held (HighLevel marked it completed).");
+  });
+
   it("does nothing the second time", async () => {
     await applyAppointment(appointment({ event: "completed" }), META, later);
     const after = snapshot();

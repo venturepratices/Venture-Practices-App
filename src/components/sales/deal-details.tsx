@@ -42,6 +42,8 @@ export function DealDetails({
 }) {
   const { deal, fields, canEdit } = data;
   const id = useId();
+  // A delivery card shows no money and no close date (its revenue and forecast belong to Sales), and the practice's address and ZIP.
+  const delivery = data.pipeline.kind === "DELIVERY";
 
   return (
     <section aria-labelledby={`${id}-heading`} className="grid gap-2">
@@ -67,6 +69,15 @@ export function DealDetails({
           onSaved={onSaved}
         />
 
+        {delivery ? (
+          <>
+            <dt className={LABEL_CELL}>Address</dt>
+            <ReadOnlyCell value={deal.organization?.address ?? null} />
+            <dt className={LABEL_CELL}>ZIP</dt>
+            <ReadOnlyCell value={deal.organization?.zip ?? null} tabular />
+          </>
+        ) : null}
+
         <dt className={LABEL_CELL} id={`${id}-source`}>
           Source
         </dt>
@@ -74,36 +85,40 @@ export function DealDetails({
           <SourceSelect dealId={deal.id} source={deal.source} canEdit={canEdit} labelId={`${id}-source`} onSaved={onSaved} />
         </dd>
 
-        <dt className={LABEL_CELL}>Monthly value</dt>
-        <dd className="m-0 min-w-0 border-b">
-          <button
-            type="button"
-            onClick={onEditValue}
-            disabled={!canEdit}
-            aria-disabled={!canEdit || undefined}
-            aria-label={deal.mrrCents > 0 ? `Monthly value ${formatMoney(deal.mrrCents)}, edit value` : "Add the monthly value"}
-            className="flex min-h-[34px] w-full items-center px-2.5 py-[7px] text-left tabular-nums outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:hover:bg-transparent pointer-coarse:min-h-10"
-          >
-            {deal.mrrCents > 0 ? (
-              formatMoney(deal.mrrCents)
-            ) : (
-              <span className="text-muted-foreground">{canEdit ? "Add" : "Not set"}</span>
-            )}
-          </button>
-        </dd>
+        {delivery ? null : (
+          <>
+            <dt className={LABEL_CELL}>Monthly value</dt>
+            <dd className="m-0 min-w-0 border-b">
+              <button
+                type="button"
+                onClick={onEditValue}
+                disabled={!canEdit}
+                aria-disabled={!canEdit || undefined}
+                aria-label={deal.mrrCents > 0 ? `Monthly value ${formatMoney(deal.mrrCents)}, edit value` : "Add the monthly value"}
+                className="flex min-h-[34px] w-full items-center px-2.5 py-[7px] text-left tabular-nums outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:hover:bg-transparent pointer-coarse:min-h-10"
+              >
+                {deal.mrrCents > 0 ? (
+                  formatMoney(deal.mrrCents)
+                ) : (
+                  <span className="text-muted-foreground">{canEdit ? "Add" : "Not set"}</span>
+                )}
+              </button>
+            </dd>
 
-        <dt className={LABEL_CELL} id={`${id}-close`}>
-          Expected close
-        </dt>
-        <dd className="m-0 min-w-0 border-b">
-          <ExpectedCloseInput
-            dealId={deal.id}
-            value={deal.expectedCloseDate}
-            canEdit={canEdit}
-            labelId={`${id}-close`}
-            onSaved={onSaved}
-          />
-        </dd>
+            <dt className={LABEL_CELL} id={`${id}-close`}>
+              Expected close
+            </dt>
+            <dd className="m-0 min-w-0 border-b">
+              <ExpectedCloseInput
+                dealId={deal.id}
+                value={deal.expectedCloseDate}
+                canEdit={canEdit}
+                labelId={`${id}-close`}
+                onSaved={onSaved}
+              />
+            </dd>
+          </>
+        )}
 
         {fields.map((field) => (
           <CustomFieldRow
@@ -116,6 +131,15 @@ export function DealDetails({
         ))}
       </dl>
     </section>
+  );
+}
+
+/** The practice's own detail, shown read-only on a delivery card: it is edited on the organization. */
+function ReadOnlyCell({ value, tabular = false }: { value: string | null; tabular?: boolean }) {
+  return (
+    <dd className="m-0 flex min-h-[34px] min-w-0 items-center border-b px-2.5 py-[7px] break-words">
+      {value ? <span className={cn("min-w-0", tabular && "tabular-nums")}>{value}</span> : <span className="text-muted-foreground">Not set</span>}
+    </dd>
   );
 }
 

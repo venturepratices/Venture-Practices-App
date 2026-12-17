@@ -151,4 +151,14 @@ describe("create-missing-opportunities", () => {
     ]);
     expect(prismaMock.salesDeal.findMany.mock.calls[0][0].where).toMatchObject({ status: "OPEN", ghlOpportunityId: null });
   });
+
+  it("leaves delivery cards out: the HighLevel sender skips them, so they would stay 'without an opportunity' forever", async () => {
+    prismaMock.salesDeal.findMany.mockResolvedValue([]);
+    prismaMock.ghlSyncOutbox.createMany.mockResolvedValue({ count: 0 });
+
+    await opportunities.POST(req("create-missing-opportunities"));
+    expect(prismaMock.salesDeal.findMany.mock.calls[0][0].where).toMatchObject({
+      pipeline: { kind: { in: ["SALES", "CONSULTING"] } },
+    });
+  });
 });

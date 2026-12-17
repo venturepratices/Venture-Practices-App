@@ -20,22 +20,24 @@ import {
   type KeyboardCoordinateGetter,
   type UniqueIdentifier,
 } from "@dnd-kit/core";
-import { Check, Plus, X } from "lucide-react";
+import { Check, Lock, Plus, X } from "lucide-react";
 
-import type { BoardCard, BoardColumn, BoardStage } from "@/lib/sales/board";
+import type { BoardCard, BoardColumn, BoardPipeline, BoardStage } from "@/lib/sales/board";
 import {
   applyOptimisticMove,
   applyOptimisticRemove,
+  cardsSummary,
   dealsSummary,
-  DRAG_INSTRUCTIONS,
+  dragInstructions,
   dragAnnouncements,
   needsValueFirst,
   nextColumnIndex,
 } from "@/lib/sales/board-client";
 import { daysInStage, isRotting } from "@/lib/sales/format";
+import { DELIVERY_GATE_MESSAGE, DELIVERY_GATE_PIPELINE_KEY, DELIVERY_GATE_TAG_STAGE_KEY } from "@/lib/sales/rules";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { CARD_CLASS, DealCard, DealCardFace } from "@/components/sales/deal-card";
+import { CARD_CLASS, DealCard, DealCardFace, type DeliveryFace } from "@/components/sales/deal-card";
 import { MUTED_TEXT } from "@/components/sales/sales-pills";
 import type { CardActions, DealsViewer } from "@/components/sales/deal-quick-actions";
 import type { MoveHooks } from "@/components/sales/use-deal-moves";
@@ -59,6 +61,9 @@ const isZone = (id: UniqueIdentifier): id is ZoneId => id in STATUS_ZONES;
 
 export function DealsBoard({
   columns: serverColumns,
+  pipelineKey,
+  pipelineKind,
+  gatedStageIds,
   now,
   viewer,
   ownerNames,
@@ -72,6 +77,12 @@ export function DealsBoard({
   onNewDeal,
 }: {
   columns: BoardColumn[];
+  /** The shown pipeline's key: Client Delivery tags its Payment Confirmed column as a hard gate. */
+  pipelineKey: string;
+  /** Delivery pipelines draw delivery cards (value only, no monthly value) and count-only column headers. */
+  pipelineKind: BoardPipeline["kind"];
+  /** Client Delivery stages before Production, read among all the pipeline's stages (rules.ts stagesBeforeDeliveryGate). */
+  gatedStageIds: ReadonlySet<string>;
   now: Date;
   viewer: DealsViewer;
   ownerNames: Map<string, string>;
@@ -110,20 +121,25 @@ export function DealsBoard({
   };
   const stageById = (id: UniqueIdentifier) => stages.find((stage) => stage.id === id) ?? null;
   const ownerName = (ownerId: string) => ownerNames.get(ownerId) ?? "No longer in Sales";
+  const isDelivery = pipelineKind === "DELIVERY";
+  /** How a card is drawn: delivery cards before Production warn while the gate is not cleared. */
+  const deliveryFace = (card: BoardCard): DeliveryFace =>
+    isDelivery ? { gated: card.status === "OPEN" && !card.gateCleared && gatedStageIds.has(card.stageId) } : null;
 
-  /** What an empty column says (Decision 20, spec 7.12). Add deal starts every deal in the first stage (spec rule 1). */
+  /** What an empty column says (Decision 20, spec 7.12). Add deal starts every deal in the first stage (spec rule 1). A delivery board calls them cards, like its summaries. */
   function emptyColumn(index: number, stageName: string): React.ReactNode {
+    const things = isDelivery ? "cards" : "deals";
     // Filters on, the stage may still hold deals they hide; clearing the filters is the action then, not Add deal.
-    if (filtered) return <EmptyColumn title={`No matching deals in ${stageName}.`} />;
+    if (filtered) return <EmptyColumn title={`No matching ${things} in ${stageName}.`} />;
     if (index === 0 && emptyState) return emptyState;
     // Just me: the stage is empty of your deals, not everyone's (matches the empty pipeline's line).
-    const title = justMine ? `No deals of yours in ${stageName} yet.` : `No deals in ${stageName} yet.`;
+    const title = justMine ? `No ${things} of yours in ${stageName} yet.` : `No ${things} in ${stageName} yet.`;
     // The empty pipeline already offers "+ Deal" once, in the first column.
     if (emptyState) return <EmptyColumn title={title} />;
-    if (index === 0) return <EmptyColumn title={title} note="New deals start here." onNewDeal={onNewDeal} />;
+    if (index === 0) return <EmptyColumn title={title} note={`New ${things} start here.`} onNewDeal={onNewDeal} />;
     // No "+ Deal" here: in this column it read as "add one here", and the deal then landed in the first column.
     const firstStageName = stages[0].name;
-    return <EmptyColumn title={title} note={`New deals start in ${firstStageName}. Move them here when they reach this stage.`} />;
+    return <EmptyColumn title={title} note={`New ${things} start in ${firstStageName}. Move them here when they reach this stage.`} />;
   }
 
   function moveHooks(dealId: string, toStageId: string): MoveHooks {
@@ -250,7 +266,7 @@ export function DealsBoard({
       sensors={sensors}
       collisionDetection={collisionDetection}
       measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
-      accessibility={{ announcements, screenReaderInstructions: { draggable: DRAG_INSTRUCTIONS } }}
+      accessibility={{ announcements, screenReaderInstructions: { draggable: dragInstructions(isDelivery ? "card" : "deal") } }}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
       onDragCancel={endDrag}
@@ -260,6 +276,8 @@ export function DealsBoard({
           <StageColumn
             key={column.stage.id}
             column={column}
+            hardGate={pipelineKey === DELIVERY_GATE_PIPELINE_KEY && column.stage.key === DELIVERY_GATE_TAG_STAGE_KEY}
+            delivery={isDelivery}
             highlight={activeCard !== null && activeCard.stageId !== column.stage.id}
             onOpenList={onOpenList}
             empty={emptyColumn(index, column.stage.name)}
@@ -274,6 +292,7 @@ export function DealsBoard({
                   ownerName={ownerName(card.ownerId)}
                   viewer={viewer}
                   actions={actions}
+                  delivery={deliveryFace(card)}
                 />
               </li>
             ))}
@@ -290,6 +309,7 @@ export function DealsBoard({
               rotting={activeRotting}
               now={now}
               ownerName={ownerName(activeCard.ownerId)}
+              delivery={deliveryFace(activeCard)}
             />
           </div>
         ) : null}
@@ -302,12 +322,18 @@ export function DealsBoard({
 
 function StageColumn({
   column,
+  hardGate,
+  delivery,
   highlight,
   onOpenList,
   empty,
   children,
 }: {
   column: BoardColumn;
+  /** Payment Confirmed on Client Delivery: cards cannot go past it until the agreement and payment are set. */
+  hardGate: boolean;
+  /** A Delivery pipeline: the header counts cards and shows no money. */
+  delivery: boolean;
   /** A card from another column is being dragged: show this one can take it. */
   highlight: boolean;
   onOpenList: () => void;
@@ -321,21 +347,27 @@ function StageColumn({
   return (
     <section
       ref={setNodeRef}
-      aria-label={`${stage.name}, ${count} ${count === 1 ? "deal" : "deals"}`}
+      aria-label={`${stage.name}, ${count} ${delivery ? (count === 1 ? "card" : "cards") : count === 1 ? "deal" : "deals"}`}
       className={cn(
         "flex min-h-0 max-w-[300px] flex-[1_0_240px] flex-col rounded-[10px] bg-muted/40 transition-[background-color,outline-color] duration-100",
         "max-sm:max-w-none max-sm:flex-[0_0_84%] max-sm:snap-center",
         highlight && isOver && "bg-accent outline-2 -outline-offset-2 outline-primary outline-dashed",
       )}
     >
-      <header className="relative border-b-2 px-[11px] pt-[9px] pb-2" title={`Win chance ${stage.probability}%`}>
-        <h2 className="truncate text-[13px] font-semibold">{stage.name}</h2>
-        <p className={cn("text-xs tabular-nums", MUTED_TEXT)}>{dealsSummary(totalCents, count)}</p>
-        <span
-          aria-hidden="true"
-          className="absolute -bottom-0.5 left-0 h-0.5 bg-primary"
-          style={{ width: `${stage.probability}%` }}
-        />
+      {/* Delivery stages carry no win chance (all 0%): no tooltip and no underline bar for them. */}
+      <header className="relative border-b-2 px-[11px] pt-[9px] pb-2" title={delivery ? undefined : `Win chance ${stage.probability}%`}>
+        <div className="flex items-center justify-between gap-1.5">
+          <h2 className="min-w-0 truncate text-[13px] font-semibold">{stage.name}</h2>
+          {hardGate ? <HardGateTag /> : null}
+        </div>
+        <p className={cn("text-xs tabular-nums", MUTED_TEXT)}>{delivery ? cardsSummary(count) : dealsSummary(totalCents, count)}</p>
+        {delivery ? null : (
+          <span
+            aria-hidden="true"
+            className="absolute -bottom-0.5 left-0 h-0.5 bg-primary"
+            style={{ width: `${stage.probability}%` }}
+          />
+        )}
       </header>
       <div className="relative flex min-h-[120px] flex-1 flex-col overflow-y-auto overscroll-y-contain p-2">
         {cards.length > 0 ? (
@@ -355,6 +387,26 @@ function StageColumn({
         </footer>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * "Hard gate" on the Payment Confirmed column (the delivery mockup's coral `.gate`): coral outline
+ * and tint, the words in dark red (white on coral is only 3:1) in light and in
+ * coral on the dark fill. The lock icon and the words carry it, not the colour.
+ */
+function HardGateTag() {
+  return (
+    // A title alone is not read on touch screens or by most screen readers, so the rule is also the tag's label. The role lets a plain span carry one.
+    <span
+      role="note"
+      aria-label="Hard gate: needs a signed agreement and a processed payment before Production"
+      title={DELIVERY_GATE_MESSAGE}
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-secondary-accent bg-secondary-accent/15 px-[7px] py-0.5 text-[11px] leading-[1.4] font-semibold whitespace-nowrap text-red-800 dark:text-secondary-accent [&_svg]:size-3 [&_svg]:shrink-0"
+    >
+      <Lock aria-hidden="true" />
+      Hard gate
+    </span>
   );
 }
 

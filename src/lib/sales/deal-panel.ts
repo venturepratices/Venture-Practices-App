@@ -12,7 +12,7 @@ import {
   type BoardStage,
   type SalesMemberOption,
 } from "@/lib/sales/board";
-import { ACTIVITIES_PAGE_SIZE, FILES_PER_DEAL_MAX, TERRITORY_HOLD_FIELD_KEY } from "@/lib/sales/constants";
+import { ACTIVITIES_PAGE_SIZE, DEAL_LINKS_MAX, FILES_PER_DEAL_MAX, TERRITORY_HOLD_FIELD_KEY } from "@/lib/sales/constants";
 import { visibleDealWhere } from "@/lib/sales/deal-access";
 import { shortName } from "@/lib/sales/format";
 import { loadRelatedNotes, type RelatedNote } from "@/lib/sales/related-notes";
@@ -25,7 +25,7 @@ import { dateInputValue } from "@/lib/utils";
 
 type PanelDb = Pick<
   typeof prisma,
-  "salesDeal" | "salesStage" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesFile" | "salesNote"
+  "salesDeal" | "salesStage" | "salesActivity" | "salesCustomField" | "salesCustomFieldValue" | "teamMember" | "salesFile" | "salesNote" | "salesDealLink" | "salesOrganization"
 >;
 
 export type PanelActivity = {
@@ -83,6 +83,9 @@ export function toPanelFile(row: Prisma.SalesFileGetPayload<{ select: typeof PAN
   };
 }
 
+/** One pinned document link in the Documents section (deal-links.ts adds and removes them). */
+export type PanelLink = { id: string; label: string; url: string };
+
 export type PanelField = {
   key: string;
   label: string;
@@ -105,8 +108,8 @@ export type DealPanelData = {
     lostComment: string | null;
     source: string | null;
     owner: SalesMemberOption;
-    /** The practice, with its phone for the Contact card. */
-    organization: { id: string; name: string; phone: string | null } | null;
+    /** The practice, with its phone for the Contact card, and its address and ZIP (shown read-only on a delivery card). */
+    organization: { id: string; name: string; phone: string | null; address: string | null; zip: string | null } | null;
     /** The person, with the email and phone the Contact card shows. `canEdit`: the contact's owner or an admin may fill them in from the card. */
     person: { id: string; name: string; email: string | null; phone: string | null; canEdit: boolean } | null;
     /** The app-time day the deal should close, "YYYY-MM-DD", or null when none is set (the forecast counts it under "No close date"). */
@@ -123,6 +126,8 @@ export type DealPanelData = {
   territoryHold: { expiry: string; checkDueAt: string | null } | null;
   /** The live final-version files, newest first, at most FILES_PER_DEAL_MAX. */
   files: PanelFile[];
+  /** The pinned document links, oldest first, at most DEAL_LINKS_MAX. */
+  links: PanelLink[];
   /** Notes on the deal, its person and its organization, newest first (read-only). */
   notes: RelatedNote[];
 };
@@ -142,6 +147,7 @@ const PANEL_DEAL_SELECT = {
   personId: true,
   organizationId: true,
   owner: { select: { id: true, name: true } },
+  // Only id, name and phone: the address and ZIP are read for a delivery card alone (loadDealPanel).
   organization: { select: { id: true, name: true, phone: true } },
   // ownerId only decides `canEdit`; it is never sent on.
   person: { select: { id: true, name: true, email: true, phone: true, ownerId: true } },
@@ -166,7 +172,7 @@ export async function loadDealPanel(
   const pipeline = deal.pipeline;
   if (!isBoardPipeline(pipeline)) return null;
 
-  const [stages, activities, customFields, values, members, files, notes] = await Promise.all([
+  const [stages, activities, customFields, values, members, files, links, notes, address] = await Promise.all([
     loadBoardStages(pipeline.id, db),
     db.salesActivity.findMany({
       where: { dealId, doneAt: null, archivedAt: null },
@@ -187,7 +193,17 @@ export async function loadDealPanel(
       take: FILES_PER_DEAL_MAX,
       select: PANEL_FILE_SELECT,
     }),
+    db.salesDealLink.findMany({
+      where: { dealId },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: DEAL_LINKS_MAX,
+      select: { id: true, label: true, url: true },
+    }),
     loadRelatedNotes(db, { dealId, personId: deal.personId, organizationId: deal.organizationId }),
+    // The practice's address and ZIP show read-only on a delivery card, and nowhere else, so only that card reads them.
+    pipeline.kind === "DELIVERY" && deal.organizationId
+      ? db.salesOrganization.findFirst({ where: { id: deal.organizationId }, select: { address: true, zip: true } })
+      : null,
   ]);
   const canEdit = canEditDeal(actor, deal);
 
@@ -224,7 +240,7 @@ export async function loadDealPanel(
       lostComment: deal.lostComment,
       source: deal.source,
       owner: deal.owner,
-      organization: deal.organization,
+      organization: deal.organization ? { ...deal.organization, address: address?.address ?? null, zip: address?.zip ?? null } : null,
       person: deal.person
         ? {
             id: deal.person.id,
@@ -244,6 +260,7 @@ export async function loadDealPanel(
     canEdit,
     territoryHold: holdExpiry ? { expiry: holdExpiry, checkDueAt: holdCheck?.dueAt ?? null } : null,
     files: files.map((file) => toPanelFile(file, canEdit)),
+    links,
     notes,
   };
 }

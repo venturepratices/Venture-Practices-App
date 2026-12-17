@@ -4,11 +4,25 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { SalesActor } from "@/lib/sales/access";
 import type { SalesRequestMeta } from "@/lib/sales/audit";
-import { LOST_COMMENT_MAX, LOST_REASONS, MAX_DEAL_CENTS } from "@/lib/sales/constants";
+import {
+  LOST_COMMENT_MAX,
+  LOST_FOLLOW_UP_RULE,
+  LOST_FOLLOW_UP_SUBJECT,
+  LOST_REASONS,
+  MAX_DEAL_CENTS,
+} from "@/lib/sales/constants";
 import { findDealForEdit } from "@/lib/sales/deal-access";
 import { recordDealAudit } from "@/lib/sales/deal-audit";
 import { fail, type SalesFail } from "@/lib/sales/http";
-import { activitiesOnStageEntry, checkStageMove } from "@/lib/sales/rules";
+import {
+  activitiesOnStageEntry,
+  checkDeliveryGate,
+  checkStageMove,
+  DELIVERY_GATE_FIELD_KEYS,
+  DELIVERY_GATE_PIPELINE_KEY,
+  lostFollowUpDueAt,
+  type RuleViolation,
+} from "@/lib/sales/rules";
 
 // Moving a deal between stages, and marking it won, lost or open again. Each
 // change runs in one transaction with its history rows, and every check that
@@ -154,10 +168,12 @@ const MOVE_DEAL_SELECT = {
   valueCents: true,
   mrrCents: true,
   stage: { select: { name: true } },
+  pipeline: { select: { key: true } },
 } satisfies Prisma.SalesDealSelect;
 
 const TARGET_STAGE_SELECT = {
   id: true,
+  key: true,
   name: true,
   isWon: true,
   isLost: true,
@@ -184,6 +200,40 @@ export async function moveDealStage(
   now: Date,
 ): Promise<MoveResult | SalesFail> {
   return prisma.$transaction((tx) => retryIfRaced(() => attemptMove(tx, actor, dealId, input, meta, now)));
+}
+
+/**
+ * The Payment Confirmed gate for a deal about to enter `target` of the pipeline
+ * `pipeline` (the one it is in now, or the one it is moving to). Reads, inside
+ * the caller's transaction, the deal's two flag values in one query and the
+ * pipeline's live stage keys in order; any other pipeline answers null without
+ * reading anything. Shared by the stage move and the move to another pipeline,
+ * so both refuse in the same words.
+ */
+export async function deliveryGateViolation(
+  tx: Prisma.TransactionClient,
+  dealId: string,
+  pipeline: { id: string; key: string },
+  target: { key: string },
+): Promise<RuleViolation | null> {
+  if (pipeline.key !== DELIVERY_GATE_PIPELINE_KEY) return null;
+  const [stages, values] = await Promise.all([
+    tx.salesStage.findMany({
+      where: { pipelineId: pipeline.id, archivedAt: null },
+      orderBy: { position: "asc" },
+      select: { key: true },
+    }),
+    tx.salesCustomFieldValue.findMany({
+      where: { dealId, field: { key: { in: [...DELIVERY_GATE_FIELD_KEYS] } } },
+      select: { value: true, field: { select: { key: true } } },
+    }),
+  ]);
+  return checkDeliveryGate({
+    pipelineKey: pipeline.key,
+    targetStageKey: target.key,
+    stageKeysInOrder: stages.map((stage) => stage.key),
+    fieldValues: Object.fromEntries(values.map((row) => [row.field.key, row.value])),
+  });
 }
 
 /** One try at a move: every check on a fresh read, then the guarded write, its history and the rule's follow-ups. */
@@ -235,6 +285,9 @@ async function attemptMove(
   const value = { valueCents: input.valueCents ?? deal.valueCents, mrrCents: input.mrrCents ?? deal.mrrCents };
   const violation = checkStageMove(value, target);
   if (violation) return fail(422, violation.message, violation.code);
+  // The Client Delivery gate, on the stage the card is going to, before anything is written.
+  const gate = await deliveryGateViolation(tx, deal.id, { id: deal.pipelineId, key: deal.pipeline.key }, target);
+  if (gate) return fail(422, gate.message, gate.code);
 
   // Only a time the server read back from the move being undone; null means an ordinary move.
   const restoredEnteredAt = input.undo ? await undoneStageEnteredAt(tx, deal, target.id, now) : null;
@@ -433,7 +486,8 @@ const STATUS_DEAL_SELECT = {
  * and may carry a comment. Each status clears the dates and reason of the
  * others, so a reopened deal is plainly open. The status it already has
  * changes nothing (Review Focus 4), also when two clicks arrive at once. The
- * deal stays in its stage throughout.
+ * deal stays in its stage throughout. Lost also starts the lost follow-up rule
+ * (addLostFollowUp), and leaving Lost takes its open task away.
  */
 export async function setDealStatus(
   actor: SalesActor,
@@ -443,6 +497,64 @@ export async function setDealStatus(
   now: Date,
 ): Promise<SetStatusResult> {
   return prisma.$transaction((tx) => retryIfRaced(() => attemptStatus(tx, actor, dealId, input, meta, now)));
+}
+
+/**
+ * Robert's lost rule: a deal marked Lost with nothing open on it gets one task
+ * for the deal owner, due a month after the lost date. Any open activity (a
+ * call, meeting, task) is already a next step, so none is added. Recorded as
+ * the rule's doing, like the other rule activities. Every pipeline kind.
+ */
+async function addLostFollowUp(
+  tx: Prisma.TransactionClient,
+  deal: { id: string; ownerId: string },
+  now: Date,
+): Promise<void> {
+  const open = await tx.salesActivity.findFirst({
+    where: { dealId: deal.id, doneAt: null, archivedAt: null },
+    select: { id: true },
+  });
+  if (open) return;
+
+  const dueAt = lostFollowUpDueAt(now);
+  const task = await tx.salesActivity.create({
+    data: {
+      type: "TASK",
+      subject: LOST_FOLLOW_UP_SUBJECT,
+      dueAt,
+      hasTime: false,
+      ownerId: deal.ownerId,
+      dealId: deal.id,
+      createdBy: LOST_FOLLOW_UP_RULE,
+    },
+    select: { id: true },
+  });
+  await recordDealAudit(tx, RULE, deal.id, {
+    action: "activity_added",
+    after: {
+      activityId: task.id,
+      type: "TASK",
+      subject: LOST_FOLLOW_UP_SUBJECT,
+      dueAt: dueAt.toISOString(),
+      hasTime: false,
+      createdBy: LOST_FOLLOW_UP_RULE,
+    },
+  });
+}
+
+/** A deal that leaves Lost (reopened, or marked won) no longer needs its follow-up: archives the open one, with a rule history row. */
+async function removeLostFollowUp(tx: Prisma.TransactionClient, dealId: string, now: Date): Promise<void> {
+  const removed = await tx.salesActivity.updateManyAndReturn({
+    where: { dealId, createdBy: LOST_FOLLOW_UP_RULE, doneAt: null, archivedAt: null },
+    data: { archivedAt: now },
+    select: { id: true, type: true, subject: true },
+  });
+  for (const task of removed) {
+    await recordDealAudit(tx, RULE, dealId, {
+      action: "activity_removed",
+      before: { activityId: task.id, type: task.type, subject: task.subject },
+    });
+  }
 }
 
 /** One try at a status change: the checks on a fresh read, then the guarded write and its history row. */
@@ -493,6 +605,11 @@ async function attemptStatus(
   const { count } = await tx.salesDeal.updateMany({ where: { ...asChecked(deal), status: deal.status }, data });
   if (count === 0) return RACED;
   await recordDealAudit(tx, actor, deal.id, { action: "status_changed", before: { status: deal.status }, after }, meta);
+
+  // The guarded write above holds the deal's row lock, so this runs once per change.
+  // Closing a deal never closes its activities, so "nothing open" is judged as it stands.
+  if (input.status === "LOST") await addLostFollowUp(tx, deal, now);
+  else if (deal.status === "LOST") await removeLostFollowUp(tx, deal.id, now);
 
   return {
     ok: true,

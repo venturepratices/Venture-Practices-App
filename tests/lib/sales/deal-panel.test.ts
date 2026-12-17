@@ -102,8 +102,11 @@ const signedContract = {
   uploadedBy: { name: "Sarah K." },
 };
 
-function fakeDb(opts: { deal?: Row | null; values?: Row[]; activities?: Row[]; files?: Row[]; notes?: Row[] } = {}) {
+function fakeDb(opts: { deal?: Row | null; values?: Row[]; activities?: Row[]; files?: Row[]; links?: Row[]; notes?: Row[] } = {}) {
   return {
+    // The practice's address and ZIP, read only for a delivery card.
+    salesOrganization: { findFirst: vi.fn<(args: Args) => Promise<unknown>>(async () => ({ address: "100 Test Lane, Charlotte NC", zip: "28270" })) },
+    salesDealLink: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.links ?? []) },
     salesNote: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.notes ?? []) },
     salesFile: { findMany: vi.fn<(args: Args) => Promise<unknown>>(async () => opts.files ?? []) },
     salesDeal: { findFirst: vi.fn<(args: Args) => Promise<unknown>>(async () => (opts.deal === undefined ? deal() : opts.deal)) },
@@ -134,10 +137,13 @@ describe("loadDealPanel", () => {
     expect(db.salesActivity.findMany).not.toHaveBeenCalled();
   });
 
-  it("returns null for a deal in a pipeline the board does not show", async () => {
+  it("loads a deal that sits in a Delivery pipeline", async () => {
     const db = fakeDb({ deal: deal({ pipeline: { ...PIPELINE, kind: "DELIVERY" } }) });
 
-    expect(await loadDealPanel(admin, "d1", db as never)).toBeNull();
+    const panel = await loadDealPanel(admin, "d1", db as never);
+
+    expect(panel?.deal.id).toBe("d1");
+    expect(panel?.pipeline.kind).toBe("DELIVERY");
   });
 
   it("reads the person's email and phone and the practice's phone, for the Contact card", async () => {
@@ -150,6 +156,39 @@ describe("loadDealPanel", () => {
     const select = db.salesDeal.findFirst.mock.calls[0][0].select as { person: { select: Row }; organization: { select: Row } };
     expect(select.person.select).toMatchObject({ id: true, name: true, email: true, phone: true, ownerId: true });
     expect(select.organization.select).toMatchObject({ id: true, name: true, phone: true });
+  });
+
+  it("does not read the practice's address or ZIP for a Sales deal: the select is only id, name and phone", async () => {
+    const db = fakeDb();
+    const panel = await loadDealPanel(rep, "d1", db as never);
+
+    const select = db.salesDeal.findFirst.mock.calls[0][0].select as { organization: { select: Row } };
+    expect(select.organization.select).toEqual({ id: true, name: true, phone: true });
+    expect(db.salesOrganization.findFirst).not.toHaveBeenCalled();
+    expect(panel?.deal.organization).toEqual({ id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", address: null, zip: null });
+  });
+
+  it("reads the practice's address and ZIP for a delivery card, and only its own", async () => {
+    const db = fakeDb({ deal: deal({ pipeline: { ...PIPELINE, kind: "DELIVERY" } }) });
+    const panel = await loadDealPanel(rep, "d1", db as never);
+
+    expect(db.salesOrganization.findFirst).toHaveBeenCalledTimes(1);
+    expect(db.salesOrganization.findFirst.mock.calls[0][0]).toEqual({ where: { id: "o1" }, select: { address: true, zip: true } });
+    expect(panel?.deal.organization).toEqual({
+      id: "o1",
+      name: "Oak Creek Dental",
+      phone: "(512) 555-0100",
+      address: "100 Test Lane, Charlotte NC",
+      zip: "28270",
+    });
+  });
+
+  it("reads no address for a delivery card that has no practice", async () => {
+    const db = fakeDb({ deal: deal({ pipeline: { ...PIPELINE, kind: "DELIVERY" }, organizationId: null, organization: null }) });
+    const panel = await loadDealPanel(rep, "d1", db as never);
+
+    expect(db.salesOrganization.findFirst).not.toHaveBeenCalled();
+    expect(panel?.deal.organization).toBeNull();
   });
 
   it("lets the contact's owner or an admin fill in the person's details from the card, nobody else", async () => {
@@ -188,7 +227,7 @@ describe("loadDealPanel", () => {
       lostComment: null,
       source: "Referral",
       owner: { id: "r", name: "Rachel P." },
-      organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100" },
+      organization: { id: "o1", name: "Oak Creek Dental", phone: "(512) 555-0100", address: null, zip: null },
       person: { id: "pe1", name: "Sarah K.", email: "sarah@oakcreek.example", phone: "(512) 555-0142", canEdit: true },
       expectedCloseDate: null,
     });
@@ -292,5 +331,23 @@ describe("loadDealPanel", () => {
     expect((await loadDealPanel(admin, "d1", fakeDb(othersDeal) as never))?.files).toEqual([
       expect.objectContaining({ id: "f1", canRemove: true }),
     ]);
+  });
+
+  it("gives the pinned document links, oldest first and capped, to everyone who can see the deal", async () => {
+    const pinned = [{ id: "l1", label: "Deck", url: "https://docs.google.com/presentation/d/x" }];
+    const db = fakeDb({ deal: deal({ ownerId: "b" }), links: pinned });
+
+    const panel = await loadDealPanel(seesAll, "d1", db as never);
+
+    expect(panel?.links).toEqual(pinned);
+    expect(db.salesDealLink.findMany.mock.calls[0][0]).toMatchObject({
+      where: { dealId: "d1" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: 20,
+    });
+  });
+
+  it("gives an empty link list when none are pinned", async () => {
+    expect((await loadDealPanel(rep, "d1", fakeDb() as never))?.links).toEqual([]);
   });
 });

@@ -5,7 +5,18 @@ sessions (and refreshed before any context compaction) so nothing here gets
 silently dropped. It is NOT a feature spec — see the Claude Code plan file for
 full build history and detailed designs. This is just the punch list.
 
-Last updated: 2026-11-24
+Last updated: 2026-12-16
+
+## Delivery pipeline board (Robert's spec) — BUILT, branch `sales/delivery-pipeline-board`, NOT pushed, no PR
+
+Robert's Muse zip (`venture-portal-pipeline-mockup-2026-12-15/`) replaced my earlier "Client Delivery urgency board" (reverted, never merged). Plan: `docs/superpowers/plans/2026-12-16-delivery-pipeline-board.md`. 10 tasks + hardening batch + final fix wave, each reviewed. Full suite green except 3 known failures already on master (ghl-outbox-drain cron guard, 2 in sales/http.test for hot-100/demo). Clean-worktree `build:ci` + `check:sales-secrecy` passed (before the final fix wave). Browser-checked at 1280 and 375 with dummy data.
+- What it does: Deals board/panel now open for Client Delivery + Consulting Delivery (forecasts/insights stay Sales+Consulting only); Payment Confirmed hard gate (needs `signed-agreement` + `payment-processed` = Yes before Production/First Mailing Live/Reporting); In-Home Week + 60-day "Build the next mailing plan" task + 7-day no-date flag, run by the existing daily `sales-no-show` cron; a later mailing closes earlier cards' plan task; pinned https document links (new table `SalesDealLink`); "Create delivery card" from a non-lost Sales deal; follow-up task one month after Lost (all pipelines); delivery cards show value (no MRR/rotting); no moves between delivery and sales pipelines; go-live seed script.
+- Two migrations (auto-run on deploy): `20261216000001_delivery_fields` (start options renamed to Build My Annual Plan / Start My 90-Day Trial / Not sure yet, values remapped, delivery stage rotting NULL, mailing-number also on client-delivery) and `20261216000002_sales_deal_link`.
+- DJ's steps after merge: (1) run `scripts/seed-sales.ts` (adds Product, In-Home Week, Signed agreement, Payment processed fields) BEFORE any Pipedrive import; (2) `scripts/seed-delivery-cards.ts` (dry run, then `--apply`; read the dry run first, org names may duplicate real practices); (3) turn on Robert's Sales access; (4) check whether the HighLevel "How would you like to start" field is mapped in GhlSyncConfig.customFieldMap, and if so rename the HighLevel dropdown options to the exact new texts before deploy, or new-deal syncs can fail.
+- NOT built (own later plan): auto-close of waiting tasks when a reply/booking lands (brief item 8; only a note on the meeting auto-close). Not built: Drive-folder-to-Archive on Lost.
+- Open questions for Robert: Should marking a delivery card Won also require the gate flags? Do Garg and Somerset exist in production (acceptance says closable Lost)? Delivery cards show cents ($2,647.02) vs mockup $2,647. A card with no next step shows the amber warning (by spec). Archived/deleted plan tasks are recreated next morning (tick done, do not delete).
+- Never verified on real Postgres (fake-DB tests only): nested custom-value filters, advisory-lock flow, seed. Run the plan's Task 10 acceptance walk-through on dummy data after deploy.
+- Ledger and per-task reports (git-ignored): `.superpowers/sdd/2026-12-16-delivery-pipeline-board/`.
 
 ## In progress — Marketing > Follow-up System screen (new area)
 

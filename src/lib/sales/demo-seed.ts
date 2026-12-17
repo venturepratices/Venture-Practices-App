@@ -129,14 +129,14 @@ const DEALS: DealSeed[] = [
   {
     ref: "D08", pipeline: "direct-mail", stage: "proposal-sent", org: 7, owner: "dj", createdAgo: 30, enteredAgo: 8,
     valueCents: 450000, mrrCents: 37500, source: "Check Availability form", closeIn: 14,
-    fields: { "target-start-date": "+40", "mailing-count": "3", "how-would-you-like-to-start": "90-day trial" },
+    fields: { "target-start-date": "+40", "mailing-count": "3", "how-would-you-like-to-start": "Start My 90-Day Trial" },
   },
   // The one that sits too long in its stage: 34 days in Follow-Up (a stage turns amber at 14).
   { ref: "D09", pipeline: "direct-mail", stage: "follow-up", org: 8, owner: "ben", createdAgo: 41, enteredAgo: 34, valueCents: 360000, mrrCents: 30000, source: "Direct inquiry", closeIn: 9 },
   {
     ref: "D10", pipeline: "direct-mail", stage: "contract-signed", org: 9, owner: "dj", createdAgo: 33, enteredAgo: 3,
     valueCents: 480000, mrrCents: 40000, source: "Referral", closeIn: -3, won: { ago: 3 },
-    fields: { "target-start-date": "+20", "mailing-count": "6", "mailing-number": "1", "how-would-you-like-to-start": "Full program" },
+    fields: { "target-start-date": "+20", "mailing-count": "6", "mailing-number": "1", "how-would-you-like-to-start": "Build My Annual Plan" },
   },
   { ref: "D11", pipeline: "direct-mail", stage: "sent-to-onboarding", org: 10, owner: "ben", createdAgo: 40, enteredAgo: 12, valueCents: 390000, mrrCents: 32500, source: "Check Availability form", closeIn: -12, won: { ago: 12 } },
   {

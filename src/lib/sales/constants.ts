@@ -54,6 +54,19 @@ export const FILE_MAX_BYTES = 4 * 1024 * 1024;
 export const FORM_OVERHEAD_BYTES = 64 * 1024;
 /** Live (not removed) files one deal may hold; the panel lists at most this many. */
 export const FILES_PER_DEAL_MAX = 50;
+/** Pinned document links one deal card may carry (deal-links.ts). */
+export const DEAL_LINKS_MAX = 20;
+export const DEAL_LINK_LABEL_MAX = 80;
+export const DEAL_LINK_URL_MAX = 2000;
+/** The labels the Documents section offers first; a link may also carry any free label. */
+export const DEAL_LINK_PRESET_LABELS = [
+  "Drive client folder",
+  "Buyer notes",
+  "Deck",
+  "Talk track",
+  "Analysis",
+  "Signed agreement",
+] as const;
 /** Files one person may add per app-time day, removed ones included. */
 export const FILES_PER_PERSON_DAY = 30;
 /** Bytes one person may add per app-time day, removed ones included. */
@@ -87,14 +100,62 @@ export const MISSED_MEETING_BATCH = 200;
 /** Key of the custom field that drives the territory hold check (spec rule 4). */
 export const TERRITORY_HOLD_FIELD_KEY = "territory-hold-expiry";
 
+/** Key of the deal custom field that holds a Client Delivery card's In-Home Week (its last scheduled mailing date). */
+export const IN_HOME_WEEK_FIELD_KEY = "in-home-week";
+/** `createdBy` on the task the next-plan rule makes (In-Home Week is 60 days away or past, nothing planned after it). */
+export const NEXT_PLAN_RULE = "rule:next-plan";
+/** `createdBy` on the task that flags a card with no In-Home Week and no open next step. */
+export const NO_DATE_RULE = "rule:in-home-week-missing";
+export const NEXT_PLAN_SUBJECT = "Build the next mailing plan";
+export const NO_DATE_SUBJECT = "Add the in-home date";
+/** `createdBy` on the task made when a deal is marked Lost with nothing else open: a follow-up touch one month later (Robert's rule). */
+export const LOST_FOLLOW_UP_RULE = "rule:lost-follow-up";
+export const LOST_FOLLOW_UP_SUBJECT = "Follow up with a lost deal";
+/** Months after the lost date that the follow-up is due. */
+export const LOST_FOLLOW_UP_MONTHS = 1;
+/** Days before In-Home Week that the next mailing plan is due to be built (the rule fires from this day on). */
+export const NEXT_PLAN_DAYS = 60;
+/** Days the "Add the in-home date" task is given. */
+export const NO_DATE_DUE_DAYS = 7;
+/** Client Delivery cards the daily in-home-week check reads per page. */
+export const DELIVERY_CHECK_PAGE = 200;
+
 /** Key of the lead custom field that holds the practice's ZIP (the Inbox's "· ZIP {zip}" line). */
 export const PRACTICE_ZIP_FIELD_KEY = "practice-zip";
 
 /** `createdBy` on an activity the HighLevel link made on its own (a new lead's first call, a booked meeting), the way "rule:no-show" names a rule's. */
 export const WEBHOOK_ACTIVITY_CREATOR = "webhook:highlevel";
 
-/** Delivery pipelines hold deals that are already won, so the board lists only these kinds. */
-export const BOARD_PIPELINE_KINDS = ["SALES", "CONSULTING"] as const;
+/** Every pipeline kind the Deals board, list, panel and settings show. */
+export const BOARD_PIPELINE_KINDS = ["SALES", "CONSULTING", "DELIVERY"] as const;
+
+/**
+ * The kinds that count toward the dashboard forecast, "Expected to close" and
+ * the won totals on Insights. Delivery cards are deals already won in a Sales
+ * pipeline (their revenue is counted there), so they stay out of every sum.
+ * This says nothing about where deals may be added: see LEAD_TARGET_PIPELINE_KINDS.
+ */
+export const FORECAST_PIPELINE_KINDS = ["SALES", "CONSULTING"] as const;
+
+/**
+ * The kinds a converted lead may become a deal in. Delivery is left out: a
+ * lead is not yet a client, so only "Add deal" and the handoff from a Sales
+ * deal (delivery-handoff.ts) create delivery cards.
+ */
+export const LEAD_TARGET_PIPELINE_KINDS = ["SALES", "CONSULTING"] as const;
+
+/**
+ * The stages a Client Delivery card may start in when handed off from a Sales
+ * deal (delivery-handoff.ts), by stage key, with the name the dialog shows. A
+ * first mailing starts at Agreement Signed, a later one at Creative and Approvals.
+ */
+export const HANDOFF_STAGES = [
+  { key: "agreement-signed", name: "Agreement Signed" },
+  { key: "creative-and-approvals", name: "Creative and Approvals" },
+] as const;
+
+/** The most mailings one client has cards for: the handoff dialog offers 1 to this. */
+export const MAILING_NUMBER_MAX = 6;
 
 // --- Activities ---
 

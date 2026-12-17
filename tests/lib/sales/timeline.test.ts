@@ -51,6 +51,9 @@ describe("describeAuditRow", () => {
     ["activity scheduled", describe_("activity_added", call("First call", "2026-11-06", "u1")), "activity", "Call scheduled: First call (Nov 6)"],
     ["activity by the No Show rule", describe_("activity_added", call("Reschedule the missed demo", "2026-11-05", "rule:no-show"), undefined, "SYSTEM"), "activity", "Call added by the No Show rule: Reschedule the missed demo (Nov 5)"],
     ["activity by the territory hold rule", describe_("activity_added", call("Territory hold check", "2026-11-12", "rule:territory-hold", "DEADLINE")), "activity", "Deadline added by the territory hold rule: Territory hold check (Nov 12)"],
+    ["activity by the next-plan rule", describe_("activity_added", call("Build the next mailing plan", "2026-12-16", "rule:next-plan", "TASK")), "activity", "Task added by the next mailing plan rule: Build the next mailing plan (Dec 16)"],
+    ["activity by the missing in-home date rule", describe_("activity_added", call("Add the in-home date", "2026-12-23", "rule:in-home-week-missing", "TASK")), "activity", "Task added by the missing in-home date rule: Add the in-home date (Dec 23)"],
+    ["activity by the lost follow-up rule", describe_("activity_added", call("Follow up with a lost deal", "2027-01-15", "rule:lost-follow-up", "TASK"), undefined, "SYSTEM"), "activity", "Task added by the lost follow-up rule: Follow up with a lost deal (Jan 15)"],
     ["activity done", describe_("activity_done", { activityId: "a1", type: "CALL", subject: "First call" }), "done", "Call done: First call"],
     ["activity reopened", describe_("activity_reopened", { activityId: "a1", type: "CALL", subject: "First call" }), "activity", "Call reopened: First call"],
     ["meeting missed", describe_("activity_missed", { activityId: "a1", type: "MEETING", subject: "Demo" }, undefined, "SYSTEM"), "missed", "Meeting missed: Demo"],
@@ -64,6 +67,9 @@ describe("describeAuditRow", () => {
     ["file removed", describe_("file_removed", undefined, { fileId: "f1", name: "Signed contract.pdf" }), "file", "File removed: Signed contract.pdf"],
     ["file added, name unreadable", describe_("file_added", { fileId: "f1" }), "file", "File added"],
     ["file removed, name unreadable", describe_("file_removed", undefined, "junk"), "file", "File removed"],
+    ["link added", describe_("link_added", { linkId: "l1", label: "Deck", url: "https://example.com/d" }), "file", "Document linked: Deck"],
+    ["link removed", describe_("link_removed", undefined, { linkId: "l1", label: "Deck", url: "https://example.com/d" }), "file", "Document unlinked: Deck"],
+    ["link added, label unreadable", describe_("link_added", { linkId: "l1" }), "file", "Document linked"],
   ])("%s", (_name, result, icon, text) => {
     expect(result).toEqual({ icon, text });
     // No em dash (U+2014) in any History line.
@@ -134,6 +140,7 @@ describe("describeAuditRow", () => {
     ["deal converted from a lead", describeFor("SalesDeal", "created", { title: "Crestview Dental", source: "Referral", fromLeadId: "l1" }), "converted", "Converted from lead (Referral)"],
     ["deal converted from a lead with no source", describeFor("SalesDeal", "created", { title: "Crestview Dental", source: null, fromLeadId: "l1" }), "converted", "Converted from a lead"],
     ["no entity, converted from a lead", describeFor(undefined, "created", { source: "Outbound", fromLeadId: "l1" }), "converted", "Converted from lead (Outbound)"],
+    ["delivery card handed off from a deal", describeFor("SalesDeal", "created", { title: "Lumos Dental Studio — Mailing 01", fromDealId: "d1" }), "created", "Delivery card created from a sales deal"],
     ["lead created, a stray lead id ignored", describeFor("SalesLead", "created", { title: "Oak", fromLeadId: "l1" }), "created", "Lead created"],
   ])("words lead history: %s", (_name, result, icon, text) => {
     expect(result).toEqual({ icon, text });

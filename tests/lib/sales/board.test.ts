@@ -103,13 +103,13 @@ function dealWheres(db: FakeDb): Row[] {
 }
 
 describe("pipelines", () => {
-  it("reads only open Sales and Consulting pipelines, in order", async () => {
+  it("reads the open Sales, Consulting and Delivery pipelines, in order", async () => {
     const db = fakeDb();
     await loadBoardPage(rep, query(), now, db as never);
 
     expect(db.salesPipeline.findMany).toHaveBeenCalledTimes(1);
     expect(db.salesPipeline.findMany.mock.calls[0][0]).toMatchObject({
-      where: { archivedAt: null, kind: { in: ["SALES", "CONSULTING"] } },
+      where: { archivedAt: null, kind: { in: ["SALES", "CONSULTING", "DELIVERY"] } },
       orderBy: { position: "asc" },
     });
   });
@@ -311,10 +311,45 @@ describe("board view", () => {
         ownerId: "r",
         personName: "Sarah K.",
         organizationName: "Oak Creek Dental",
+        inHomeWeek: null,
+        gateCleared: false,
         next: { type: "CALL", subject: "First call", dueAt: endOfDay("2026-11-06").toISOString(), hasTime: false },
       },
       expect.objectContaining({ id: "d2", personName: null, organizationName: null, next: null }),
     ]);
+  });
+
+  it("carries each card's In-Home Week from the same query, with no extra read per card", async () => {
+    const db = fakeDb({
+      stagesByPipeline: { p1: [stage("s1", "Lead In", 1)] },
+      dealsByStage: {
+        s1: [
+          deal("d1", {
+            customValues: [
+              { value: "2027-02-14", field: { key: "in-home-week" } },
+              { value: "Yes", field: { key: "signed-agreement" } },
+              { value: "Yes", field: { key: "payment-processed" } },
+            ],
+          }),
+          deal("d2", { customValues: [{ value: "Yes", field: { key: "signed-agreement" } }, { value: "No", field: { key: "payment-processed" } }] }),
+          deal("d3"),
+        ],
+      },
+    });
+    const page = await loadBoardPage(rep, query(), now, db as never);
+
+    expect(page?.columns?.[0].cards.map((card) => card.inHomeWeek)).toEqual(["2027-02-14", null, null]);
+    // The gate is cleared only when both flags say Yes (Task 7's card face reads it).
+    expect(page?.columns?.[0].cards.map((card) => card.gateCleared)).toEqual([true, false, false]);
+    const select = db.salesDeal.findMany.mock.calls[0][0].select as Row;
+    expect(select.customValues).toEqual({
+      where: { field: { key: { in: ["in-home-week", "signed-agreement", "payment-processed"] }, entity: "DEAL" } },
+      select: { value: true, field: { select: { key: true } } },
+      take: 3,
+    });
+    // Still one deal query per column and one activity query: nothing per card.
+    expect(db.salesDeal.findMany).toHaveBeenCalledTimes(1);
+    expect(db.salesActivity.findMany).toHaveBeenCalledTimes(1);
   });
 
   it("skips the activity lookup when no deal is shown", async () => {

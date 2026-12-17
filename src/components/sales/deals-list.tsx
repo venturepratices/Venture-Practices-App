@@ -8,7 +8,7 @@ import { getDealListPage } from "@/lib/sales/api-client";
 import type { DealListPage } from "@/lib/sales/board";
 import type { BoardQuery } from "@/lib/sales/board-query";
 import { appendPage } from "@/lib/sales/board-client";
-import { formatMoney, shortName } from "@/lib/sales/format";
+import { formatDay, formatMoney, shortName } from "@/lib/sales/format";
 import { Button } from "@/components/ui/button";
 import { NextStepPill, OwnerAvatar } from "@/components/sales/sales-pills";
 
@@ -31,6 +31,7 @@ export function DealsList({
   list,
   query,
   pipelineKey,
+  delivery,
   now,
   ownerNames,
   dealHref,
@@ -40,6 +41,8 @@ export function DealsList({
   query: BoardQuery;
   /** The pipeline the page resolved to, so "Show more" asks for the same one even from a bare /sales/deals. */
   pipelineKey: string;
+  /** A Delivery pipeline: an In-home column takes the Value column's place (no money on delivery cards). */
+  delivery: boolean;
   now: Date;
   ownerNames: Map<string, string>;
   dealHref: (dealId: string) => string;
@@ -81,10 +84,10 @@ export function DealsList({
               <th className={HEAD}>
                 <span className="sr-only">Owner</span>
               </th>
-              <th className={HEAD}>Deal</th>
+              <th className={HEAD}>{delivery ? "Card" : "Deal"}</th>
               <th className={HEAD}>Person</th>
               <th className={HEAD}>Stage</th>
-              <th className={HEAD}>Value</th>
+              <th className={HEAD}>{delivery ? "In-home" : "Value"}</th>
               <th className={HEAD}>Next activity</th>
               <th className={HEAD}>Owner</th>
             </tr>
@@ -126,10 +129,17 @@ export function DealsList({
                     <CardLabel>Stage:</CardLabel>
                     {row.stageName}
                   </td>
-                  <td className={`${CELL} tabular-nums`}>
-                    <CardLabel>Value:</CardLabel>
-                    {formatMoney(row.valueCents)}
-                  </td>
+                  {delivery ? (
+                    <td className={`${CELL} tabular-nums`}>
+                      <CardLabel>In-home:</CardLabel>
+                      {row.inHomeWeek ? formatDay(row.inHomeWeek) : <span className="text-muted-foreground">None</span>}
+                    </td>
+                  ) : (
+                    <td className={`${CELL} tabular-nums`}>
+                      <CardLabel>Value:</CardLabel>
+                      {formatMoney(row.valueCents)}
+                    </td>
+                  )}
                   <td className={CELL}>
                     <CardLabel>Next:</CardLabel>
                     <NextStepPill next={row.next} now={now} />

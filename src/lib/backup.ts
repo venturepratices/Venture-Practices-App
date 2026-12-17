@@ -38,7 +38,7 @@ export const BACKUP_MODEL_KEYS: readonly string[] = [
   "archivedWorkflowInstance", "archivedClientNote", "archivedMeetingNote", "teamMemberCalendarConnection",
   "teamMemberBusyBlock", "teamMemberGmailConnection",
   "salesPipeline", "salesStage", "salesOrganization", "salesPerson", "salesLead", "salesDeal",
-  "salesActivity", "salesNote", "salesFile", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
+  "salesActivity", "salesNote", "salesFile", "salesDealLink", "salesCustomField", "salesCustomFieldValue", "salesAuditLog",
   "botToken", "salesSettings", "salesHistoryEntry", "salesTimelinePin", "hotListEntry", "ghlSyncOutbox", "ghlSyncConfig",
 ];
 
@@ -130,6 +130,7 @@ type SnapshotTables = {
   salesActivities: unknown[];
   salesNotes: unknown[];
   salesFiles: unknown[];
+  salesDealLinks: unknown[];
   salesCustomFields: unknown[];
   salesCustomFieldValues: unknown[];
   salesAuditLogs: unknown[];
@@ -223,6 +224,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     salesActivities,
     salesNotes,
     salesFiles,
+    salesDealLinks,
     salesCustomFields,
     salesCustomFieldValues,
     salesAuditLogs,
@@ -305,6 +307,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     prisma.salesActivity.findMany(),
     prisma.salesNote.findMany(),
     prisma.salesFile.findMany(),
+    prisma.salesDealLink.findMany(),
     prisma.salesCustomField.findMany(),
     prisma.salesCustomFieldValue.findMany(),
     prisma.salesAuditLog.findMany(),
@@ -389,6 +392,7 @@ export async function createDatabaseSnapshot(now: Date = new Date()): Promise<Da
     salesActivities,
     salesNotes,
     salesFiles,
+    salesDealLinks,
     salesCustomFields,
     salesCustomFieldValues,
     salesAuditLogs,

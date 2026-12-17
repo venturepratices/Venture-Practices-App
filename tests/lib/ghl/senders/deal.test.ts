@@ -113,6 +113,25 @@ describe("deal.created", () => {
   });
 });
 
+describe("delivery pipelines", () => {
+  it("skips every kind of row for a deal in a Delivery pipeline, without an error and without calling HighLevel", async () => {
+    const { ctx, client, outbox } = setup(deal({ ghlOpportunityId: null, pipeline: { key: "client-delivery", kind: "DELIVERY" } }));
+    for (const kind of ["deal.created", "deal.stage_changed", "deal.pipeline_changed", "deal.won", "deal.note_added"]) {
+      const result = await sendDeal(makeRow(kind, "d1"), ctx);
+      expect(result).toMatchObject({ ok: true, response: { skipped: expect.stringContaining("Delivery") } });
+    }
+    expect(client.post).not.toHaveBeenCalled();
+    expect(client.put).not.toHaveBeenCalled();
+    expect(outbox.create).not.toHaveBeenCalled();
+  });
+
+  it("still syncs a Sales pipeline deal", async () => {
+    const { ctx, client } = setup(deal({ pipeline: { key: "direct-mail", kind: "SALES" } }));
+    await sendDeal(makeRow("deal.stage_changed", "d1"), ctx);
+    expect(client.put).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("opportunity updates", () => {
   it("moves stage and pipeline in one PUT", async () => {
     const { ctx, client } = setup();

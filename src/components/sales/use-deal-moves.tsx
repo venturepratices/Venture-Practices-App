@@ -24,14 +24,15 @@ export type MoveHooks = { optimistic?: () => void; revert?: () => void };
 
 type ValueRequest =
   | { mode: "move"; deal: MovableDeal; target: BoardStage; hooks?: MoveHooks }
-  | { mode: "edit"; deal: MovableDeal; stage: BoardStage };
+  | { mode: "edit"; deal: MovableDeal; stage: BoardStage; monthly: boolean };
 
 type LostRequest = { deal: MovableDeal; hooks?: MoveHooks };
 
 export function useDealMoves(onChanged: () => void): {
   move(deal: MovableDeal, target: BoardStage, hooks?: MoveHooks): Promise<void>;
   setStatus(deal: MovableDeal, status: "WON" | "LOST" | "OPEN", hooks?: MoveHooks): Promise<void>;
-  editValue(deal: MovableDeal, stage: BoardStage): void;
+  /** `monthly: false` asks for the total only (a delivery card has no monthly value). */
+  editValue(deal: MovableDeal, stage: BoardStage, options?: { monthly?: boolean }): void;
   dialogs: React.ReactNode;
 } {
   // The request stays set while the dialog plays its closing animation, so its text does not blank out.
@@ -84,6 +85,7 @@ export function useDealMoves(onChanged: () => void): {
         setValueRequest({ mode: "move", deal, target, hooks });
         setValueOpen(true);
       } else {
+        // Any other refusal, such as DELIVERY_GATE (Payment Confirmed): the card was put back above; say why.
         toast.error(result.error);
       }
       return;
@@ -121,8 +123,8 @@ export function useDealMoves(onChanged: () => void): {
     onChanged();
   }
 
-  function editValue(deal: MovableDeal, stage: BoardStage) {
-    setValueRequest({ mode: "edit", deal, stage });
+  function editValue(deal: MovableDeal, stage: BoardStage, options: { monthly?: boolean } = {}) {
+    setValueRequest({ mode: "edit", deal, stage, monthly: options.monthly ?? true });
     setValueOpen(true);
   }
 
@@ -174,6 +176,7 @@ export function useDealMoves(onChanged: () => void): {
           requireBoth={valueRequest.mode === "move" ? valueRequest.target.requiresValue : valueRequest.stage.requiresValue}
           initialValueCents={valueRequest.deal.valueCents}
           initialMrrCents={valueRequest.deal.mrrCents}
+          showMonthly={valueRequest.mode === "move" || valueRequest.monthly}
           onSave={(values) => saveValues(valueRequest, values)}
         />
       ) : null}

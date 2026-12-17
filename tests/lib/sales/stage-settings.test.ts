@@ -119,7 +119,7 @@ beforeEach(() => {
 });
 
 describe("loadStageSettings", () => {
-  it("lists Sales and Consulting pipelines with their stages", async () => {
+  it("lists Sales, Consulting and Delivery pipelines with their stages", async () => {
     pipelineFindMany.mockResolvedValue([
       {
         id: "pm1",
@@ -138,13 +138,20 @@ describe("loadStageSettings", () => {
         kind: "CONSULTING",
         stages: [{ id: "s9", name: "Intro Call", probability: 20, isWon: false, isLost: false, rottingDays: 21 }],
       },
+      {
+        id: "pd",
+        key: "client-delivery",
+        name: "Client Delivery",
+        kind: "DELIVERY",
+        stages: [{ id: "d1", name: "Kickoff", probability: 0, isWon: false, isLost: false, rottingDays: 14 }],
+      },
     ]);
 
     const result = await loadStageSettings();
 
     expect(pipelineFindMany).toHaveBeenCalledTimes(1);
     expect(pipelineFindMany.mock.calls[0][0]).toEqual({
-      where: { archivedAt: null, kind: { in: ["SALES", "CONSULTING"] } },
+      where: { archivedAt: null, kind: { in: ["SALES", "CONSULTING", "DELIVERY"] } },
       orderBy: { position: "asc" },
       select: {
         id: true,
@@ -175,6 +182,13 @@ describe("loadStageSettings", () => {
         name: "Consulting",
         kind: "CONSULTING",
         stages: [{ id: "s9", name: "Intro Call", probability: 20, isWon: false, isLost: false, rottingDays: 21 }],
+      },
+      {
+        id: "pd",
+        key: "client-delivery",
+        name: "Client Delivery",
+        kind: "DELIVERY",
+        stages: [{ id: "d1", name: "Kickoff", probability: 0, isWon: false, isLost: false, rottingDays: 14 }],
       },
     ]);
   });
@@ -234,12 +248,19 @@ describe("PATCH /api/sales/pipelines/[pipelineId]/stages", () => {
     await patch("pm1", { stages: [{ id: "s4", rottingDays: 30 }] });
 
     expect(pipelineFindFirst).toHaveBeenCalledWith({
-      where: { id: "pm1", archivedAt: null, kind: { in: ["SALES", "CONSULTING"] } },
+      where: { id: "pm1", archivedAt: null, kind: { in: ["SALES", "CONSULTING", "DELIVERY"] } },
       select: {
         id: true,
         stages: { where: { archivedAt: null }, select: { id: true, isWon: true, isLost: true, rottingDays: true } },
       },
     });
+  });
+
+  it("saves the stale-after days of a Delivery pipeline's stage", async () => {
+    const res = await patch("pd", { stages: [{ id: "d1", rottingDays: 7 }] });
+
+    expect(res.status).toBe(200);
+    expect(stageUpdate.mock.calls).toEqual([[{ where: { id: "d1" }, data: { rottingDays: 7 } }]]);
   });
 
   it("writes one row for each stage that changed, and clears a number with blank", async () => {
@@ -287,7 +308,7 @@ describe("PATCH /api/sales/pipelines/[pipelineId]/stages", () => {
     expect(otherPipeline.status).toBe(400);
     expect(await otherPipeline.json()).toEqual({ error: "That stage is not part of this pipeline." });
 
-    for (const pipelineId of ["pd", "nope"]) {
+    for (const pipelineId of ["nope"]) {
       const res = await patch(pipelineId, { stages: [{ id: "d1", rottingDays: 21 }] });
       expect(res.status, pipelineId).toBe(404);
       expect(await res.json(), pipelineId).toEqual({ error: "Pipeline not found." });

@@ -19,7 +19,9 @@ import type { DealsViewer } from "@/components/sales/deal-quick-actions";
 // /sales/deals?new=1. A deal needs a person or an organization: pick an
 // existing one from the search or type a new name (the shared ContactPicker).
 // It starts in the pipeline's first stage with its first activity (spec rule
-// 1), owned by you unless an admin picks someone else.
+// 1), owned by you unless an admin picks someone else. On a delivery pipeline
+// it adds a card: a value (as on the delivery mockup's cards) but no monthly
+// value, and no first activity.
 
 type FirstActivity = keyof typeof FIRST_ACTIVITY_PRESETS;
 
@@ -60,9 +62,9 @@ export function NewDealDialog({
           members={members}
           viewer={viewer}
           onCancel={() => onOpenChange(false)}
-          onCreated={(pipelineKey) => {
+          onCreated={(pipelineKey, isDelivery) => {
             onOpenChange(false);
-            toast("Deal added with its first activity.");
+            toast(isDelivery ? "Card added." : "Deal added with its first activity.");
             onCreated(pipelineKey);
           }}
         />
@@ -86,7 +88,7 @@ function NewDealForm({
   members: SalesMemberOption[];
   viewer: DealsViewer;
   onCancel: () => void;
-  onCreated: (pipelineKey: string) => void;
+  onCreated: (pipelineKey: string, isDelivery: boolean) => void;
 }) {
   const id = useId();
   const [person, setPerson] = useState<ContactChoice | null>(null);
@@ -100,6 +102,7 @@ function NewDealForm({
   const valueRef = useRef<HTMLInputElement>(null);
   const errorId = `${id}-error`;
 
+  const isDelivery = pipelines.find((pipeline) => pipeline.id === pipelineId)?.kind === "DELIVERY";
   const pipelineItems = Object.fromEntries(pipelines.map((pipeline) => [pipeline.id, pipeline.name]));
   const ownerItems = Object.fromEntries(members.map((member) => [member.id, shortName(member.name)]));
 
@@ -132,15 +135,15 @@ function NewDealForm({
       setSaving(false);
       return;
     }
-    onCreated(result.data.deal.pipelineKey);
+    onCreated(result.data.deal.pipelineKey, isDelivery);
   }
 
   return (
     <form onSubmit={submit} className="grid gap-4" noValidate>
       <DialogHeader>
-        <DialogTitle>Add deal</DialogTitle>
+        <DialogTitle>{isDelivery ? "Add delivery card" : "Add deal"}</DialogTitle>
         <DialogDescription className="sr-only">
-          Pick or type a person or an organization, then choose the first activity.
+          {isDelivery ? "Pick or type a person or an organization for the card." : "Pick or type a person or an organization, then choose the first activity."}
         </DialogDescription>
       </DialogHeader>
 
@@ -173,7 +176,13 @@ function NewDealForm({
           <Label id={`${id}-pipeline`} className="text-xs text-muted-foreground">
             Pipeline
           </Label>
-          <Select items={pipelineItems} value={pipelineId} onValueChange={(next) => typeof next === "string" && setPipelineId(next)}>
+          <Select
+            items={pipelineItems}
+            value={pipelineId}
+            onValueChange={(next) => {
+              if (typeof next === "string") setPipelineId(next);
+            }}
+          >
             <SelectTrigger aria-labelledby={`${id}-pipeline`} className="w-full pointer-coarse:h-10">
               <SelectValue className="truncate" />
             </SelectTrigger>
@@ -219,7 +228,7 @@ function NewDealForm({
           id={`${id}-value`}
           inputMode="decimal"
           autoComplete="off"
-          placeholder="Optional until Proposal Sent"
+          placeholder={isDelivery ? "Optional" : "Optional until Proposal Sent"}
           value={value}
           onChange={(event) => setValue(event.target.value)}
           aria-invalid={error === MONEY_FORMAT || undefined}
@@ -228,29 +237,31 @@ function NewDealForm({
         />
       </div>
 
-      <div className="grid gap-1.5">
-        <Label id={`${id}-first`} className="text-xs text-muted-foreground">
-          First activity
-        </Label>
-        <Select
-          items={FIRST_ACTIVITY_ITEMS}
-          value={firstActivity}
-          onValueChange={(next) => {
-            if (typeof next === "string" && next in FIRST_ACTIVITY_PRESETS) setFirstActivity(next as FirstActivity);
-          }}
-        >
-          <SelectTrigger aria-labelledby={`${id}-first`} className="w-full pointer-coarse:h-10">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(Object.keys(FIRST_ACTIVITY_PRESETS) as FirstActivity[]).map((key) => (
-              <SelectItem key={key} value={key} className="pointer-coarse:min-h-10">
-                {FIRST_ACTIVITY_PRESETS[key].label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      {isDelivery ? null : (
+        <div className="grid gap-1.5">
+          <Label id={`${id}-first`} className="text-xs text-muted-foreground">
+            First activity
+          </Label>
+          <Select
+            items={FIRST_ACTIVITY_ITEMS}
+            value={firstActivity}
+            onValueChange={(next) => {
+              if (typeof next === "string" && next in FIRST_ACTIVITY_PRESETS) setFirstActivity(next as FirstActivity);
+            }}
+          >
+            <SelectTrigger aria-labelledby={`${id}-first`} className="w-full pointer-coarse:h-10">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(Object.keys(FIRST_ACTIVITY_PRESETS) as FirstActivity[]).map((key) => (
+                <SelectItem key={key} value={key} className="pointer-coarse:min-h-10">
+                  {FIRST_ACTIVITY_PRESETS[key].label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
 
       {error ? (
         <p id={errorId} role="alert" className="-mt-2 text-[0.8rem] text-destructive">
