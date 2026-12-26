@@ -33,7 +33,7 @@ vi.mock("@/lib/workflow-advance", () => ({ maybeAdvanceWorkflowStage: h.advanceP
 vi.mock("@/lib/recurring-tasks", () => ({ maybeCreateNextOccurrence: vi.fn() }));
 vi.mock("@/lib/task-status", () => ({
   getTaskStatusOptions: async () => [],
-  isCompleteStatusId: async () => false,
+  isCompleteStatusId: async (id: string) => id === "COMPLETE",
   isValidStatusId: async () => true,
 }));
 vi.mock("@/lib/priority-level", () => ({ getPriorityLevelOptions: async () => [], isValidPriorityLevelId: async () => true }));
@@ -76,6 +76,8 @@ beforeEach(() => {
   stored = { ...TASK };
   h.db.teamMember.findUnique.mockResolvedValue({ id: "member-1", isAdmin: true, allClientsAccess: true, clientAccess: [] });
   h.db.task.findUnique.mockImplementation(async () => stored);
+  h.db.campaign.findUnique.mockResolvedValue({ currentStage: "CREATIVE" });
+  h.db.workflowInstance.findUnique.mockResolvedValue({ currentStageNumber: 1 });
   h.db.task.update.mockImplementation(async ({ data }: { data: object }) => ({ ...stored, ...data }));
 });
 
@@ -86,6 +88,24 @@ describe("DELETE /api/tasks/[taskId]", () => {
     expect(h.advanceCampaign).toHaveBeenCalledWith("campaign-1", "member-1");
     expect(h.advanceProject).toHaveBeenCalledWith("project-1", "member-1");
     expect(h.archiveTask.mock.invocationCallOrder[0]).toBeLessThan(h.advanceProject.mock.invocationCallOrder[0]);
+  });
+
+  it("does not count clearing out a finished task as progress", async () => {
+    stored = { ...TASK, statusId: "COMPLETE" };
+
+    await remove();
+
+    expect(h.advanceCampaign).not.toHaveBeenCalled();
+    expect(h.advanceProject).not.toHaveBeenCalled();
+  });
+
+  it("does not move a project or campaign on when the task was in another stage", async () => {
+    stored = { ...TASK, campaignStage: "REVIEW", workflowStageNumber: 2 };
+
+    await remove();
+
+    expect(h.advanceCampaign).not.toHaveBeenCalled();
+    expect(h.advanceProject).not.toHaveBeenCalled();
   });
 
   it("has nothing to re-check for a loose task", async () => {

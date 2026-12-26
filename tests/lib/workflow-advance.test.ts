@@ -104,6 +104,24 @@ describe("maybeAdvanceWorkflowStage", () => {
     expect(notified("WORKFLOW_STAGE_STARTED")).toEqual(["cat"]);
   });
 
+  // The last stage keeps its number, so only the status stops a second post.
+  it("announces the end once when two saves finish the last stage together", async () => {
+    const row = project([task("a", 1, "COMPLETE")], {
+      stagesSnapshot: [{ name: "Only stage", description: null, sequenceNumber: 1, taskTemplates: [] }],
+    });
+    h.db.workflowInstance.findUnique.mockResolvedValue({ ...row });
+    h.db.workflowInstance.updateMany.mockImplementation(async ({ where, data }: { where: object; data: object }) => {
+      if (Object.entries(where).some(([key, value]) => key !== "id" && (row as Record<string, unknown>)[key] !== value)) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    });
+
+    await maybeAdvanceWorkflowStage("project-1", "actor-1");
+    await maybeAdvanceWorkflowStage("project-1", "actor-2");
+
+    expect(h.notifyChannel).toHaveBeenCalledTimes(1);
+  });
+
   it("stays quiet when someone else's save already moved the stage", async () => {
     project([task("a", 1, "COMPLETE"), task("b", 2, "NEXT_UP")]);
     h.db.workflowInstance.updateMany.mockResolvedValue({ count: 0 });

@@ -120,6 +120,8 @@ export function TeamMemberFormDialog(props: Props) {
                   id="password"
                   name="password"
                   type={showPassword ? "text" : "password"}
+                  // Anything a browser fills in here on save resets this person's password.
+                  autoComplete="new-password"
                   placeholder={isEdit ? "Leave blank to keep current password" : undefined}
                   required={props.mode === "create"}
                   className="pr-9"

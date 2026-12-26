@@ -4,7 +4,7 @@ import Image from "next/image";
 import { useActionState, useState } from "react";
 import { Loader2 } from "lucide-react";
 
-import { changePasswordAction, type ChangePasswordState } from "@/lib/actions/change-password";
+import { changePasswordAction, signOutAction, type ChangePasswordState } from "@/lib/actions/change-password";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -55,6 +55,11 @@ export default function ChangePasswordPage() {
             <Button type="submit" className="w-full" disabled={isPending}>
               {isPending ? <Loader2 className="size-4 animate-spin" /> : null}
               {isPending ? "Saving..." : "Change password"}
+            </Button>
+          </form>
+          <form action={signOutAction} className="mt-2">
+            <Button type="submit" variant="ghost" className="w-full">
+              Sign out
             </Button>
           </form>
         </CardContent>

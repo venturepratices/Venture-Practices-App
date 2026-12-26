@@ -10,10 +10,10 @@ import { Button } from "@/components/ui/button";
 // re-fetches the page from the server. The error ID matches the server log.
 export default function SalesError({
   error,
-  unstable_retry,
+  retry,
 }: {
   error: Error & { digest?: string };
-  unstable_retry: () => void;
+  retry: () => void;
 }) {
   useEffect(() => {
     Sentry.captureException(error);
@@ -25,7 +25,7 @@ export default function SalesError({
       <p className="text-sm text-muted-foreground">
         This page could not load. Try again, and if it keeps happening, send the error ID below to DJ.
       </p>
-      <Button className="pointer-coarse:min-h-10" onClick={() => unstable_retry()}>
+      <Button className="pointer-coarse:min-h-10" onClick={() => retry()}>
         Try again
       </Button>
       {error.digest ? (

@@ -5,7 +5,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
-import { auth, updateSession } from "@/lib/auth";
+import { auth, signOut, updateSession } from "@/lib/auth";
 import { logActivity } from "@/lib/activity-log";
 import { recheckPassword } from "@/lib/password-recheck";
 import { passwordStamp } from "@/lib/password-stamp";
@@ -17,6 +17,15 @@ const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, "Enter your current password"),
   newPassword: z.string().min(8, "New password must be at least 8 characters"),
 });
+
+/**
+ * The way out of /change-password for someone who can't finish it (no temporary
+ * password, or the account is gone). The proxy sends every other page back
+ * here, so signing out has to work from this one.
+ */
+export async function signOutAction(): Promise<void> {
+  await signOut({ redirectTo: "/login" });
+}
 
 export async function changePasswordAction(
   _prevState: ChangePasswordState,

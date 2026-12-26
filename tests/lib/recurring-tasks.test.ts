@@ -122,6 +122,7 @@ describe("maybeCreateNextOccurrence", () => {
       deadline: deadlineFromDateInput("2026-11-04"),
       isPrivate: true,
       createdById: "owner-1",
+      privateProjectId: null,
       assignees: { every: { teamMemberId: { in: ["ann", "bob"] } } },
       AND: [{ assignees: { some: { teamMemberId: "ann" } } }, { assignees: { some: { teamMemberId: "bob" } } }],
     });

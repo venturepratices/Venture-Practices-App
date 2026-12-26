@@ -1,5 +1,5 @@
 import type { NextConfig } from "next";
-import { withSentryConfig } from "@sentry/nextjs";
+import { withSentryConfig } from "@sentry/nextjs/config";
 
 import { assetImageRemotePatterns } from "./src/lib/image-remote-patterns";
 import { SECURITY_HEADERS } from "./src/lib/security-headers";

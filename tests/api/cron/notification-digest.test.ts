@@ -27,7 +27,7 @@ async function run() {
 
 beforeEach(() => {
   vi.stubEnv("CRON_SECRET", SECRET);
-  h.findMany.mockResolvedValue([{ id: "n1", recipientId: "m1", message: "hi", linkPath: null }]);
+  h.findMany.mockResolvedValue([{ id: "n1", recipientId: "m1", message: "hi", linkPath: null, createdAt: new Date() }]);
   h.members.mockResolvedValue([{ id: "m1", email: "s@example.com", slackUserId: "U1", notificationPreferences: null }]);
 });
 
@@ -42,6 +42,18 @@ describe("GET /api/cron/notification-digest", () => {
     const body = await run();
     expect(h.updateMany).not.toHaveBeenCalled();
     expect(body).toMatchObject({ recipients: 0, recipientsSkipped: 1, notifications: 0 });
+  });
+
+  it("gives up on rows Slack has refused for more than a week", async () => {
+    const days = (n: number) => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
+    h.findMany.mockResolvedValue([
+      { id: "old", recipientId: "m1", message: "hi", linkPath: null, createdAt: days(8) },
+      { id: "new", recipientId: "m1", message: "hi", linkPath: null, createdAt: days(1) },
+    ]);
+    h.postSlackDM.mockResolvedValue(false);
+    await run();
+    expect(h.updateMany).toHaveBeenCalledTimes(1);
+    expect(h.updateMany.mock.calls[0][0].where).toEqual({ id: { in: ["old"] } });
   });
 
   it("marks rows digested once the post went through", async () => {

@@ -107,7 +107,7 @@ describe("icon-only buttons", () => {
 describe("page error screen", () => {
   it("offers Try again and never prints the error", () => {
     const error = Object.assign(new Error("db password leaked"), { digest: "abc123" });
-    const html = renderToString(createElement(PageError, { error, unstable_retry: vi.fn() }));
+    const html = renderToString(createElement(PageError, { error, retry: vi.fn() }));
 
     expect(html).toContain("Try again");
     expect(html).not.toContain("db password");

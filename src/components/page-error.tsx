@@ -10,10 +10,10 @@ import { Button } from "@/components/ui/button";
 // offers a retry. Never prints the error itself, since clients and guests see it.
 export function PageError({
   error,
-  unstable_retry,
+  retry,
 }: {
   error: Error & { digest?: string };
-  unstable_retry: () => void;
+  retry: () => void;
 }) {
   useEffect(() => {
     Sentry.captureException(error);
@@ -23,7 +23,7 @@ export function PageError({
     <div role="alert" className="mx-auto flex max-w-md flex-col items-center gap-3 px-4 py-16 text-center">
       <h1 className="text-lg font-semibold">Something went wrong</h1>
       <p className="text-sm text-muted-foreground">This page could not load. Please try again.</p>
-      <Button className="pointer-coarse:min-h-10" onClick={() => unstable_retry()}>
+      <Button className="pointer-coarse:min-h-10" onClick={() => retry()}>
         Try again
       </Button>
     </div>

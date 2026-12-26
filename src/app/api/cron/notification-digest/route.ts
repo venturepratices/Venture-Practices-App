@@ -25,6 +25,8 @@ export const dynamic = "force-dynamic";
  * not accept the post — a row is only marked digested once it was delivered,
  * so nothing silently disappears into a batch nobody ever saw.
  */
+const GIVE_UP_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
 export async function GET(request: Request) {
   if (!checkBearer(request, process.env.CRON_SECRET)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -33,7 +35,7 @@ export async function GET(request: Request) {
   const pending = await prisma.notification.findMany({
     where: { type: { in: ambientNotificationTypes() }, digestedAt: null },
     orderBy: { createdAt: "asc" },
-    select: { id: true, recipientId: true, message: true, linkPath: true },
+    select: { id: true, recipientId: true, message: true, linkPath: true, createdAt: true },
   });
 
   if (pending.length === 0) {
@@ -74,8 +76,15 @@ export async function GET(request: Request) {
 
     const lines = items.map((n) => (n.linkPath ? `<${absoluteUrlFor(n.linkPath)}|${n.message}>` : n.message));
     const text = `*🔵 Digest — ${items.length} update${items.length === 1 ? "" : "s"}*\n${lines.map((l) => `• ${l}`).join("\n")}`;
-    // Slack refused or is down: leave undigested so a later run retries.
-    if (!(await postSlackDM(slackUserId, text))) continue;
+    // Slack refused or is down: leave undigested so a later run retries, for a
+    // week. After that the account is not coming back, and the rows are still in the app.
+    if (!(await postSlackDM(slackUserId, text))) {
+      const tooOld = items.filter((n) => now.getTime() - n.createdAt.getTime() > GIVE_UP_AFTER_MS).map((n) => n.id);
+      if (tooOld.length > 0) {
+        await prisma.notification.updateMany({ where: { id: { in: tooOld } }, data: { digestedAt: now } });
+      }
+      continue;
+    }
     sentCount++;
 
     await prisma.notification.updateMany({

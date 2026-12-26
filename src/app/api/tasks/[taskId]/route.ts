@@ -502,10 +502,24 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
     });
   }
 
-  // Deleting the last open task in a stage finishes that stage, same as
-  // completing it would.
-  if (task.campaignId) await maybeAdvanceCampaignStage(task.campaignId, session.user.id);
-  if (task.workflowInstanceId) await maybeAdvanceWorkflowStage(task.workflowInstanceId, session.user.id);
+  // Deleting the last open task in the stage a project or campaign is on
+  // finishes that stage, same as completing it would. Clearing out a task that
+  // was already done, or one from another stage, is not progress.
+  if (!(await isCompleteStatusId(task.statusId))) {
+    if (task.campaignId) {
+      const campaign = await prisma.campaign.findUnique({ where: { id: task.campaignId }, select: { currentStage: true } });
+      if (campaign?.currentStage === task.campaignStage) await maybeAdvanceCampaignStage(task.campaignId, session.user.id);
+    }
+    if (task.workflowInstanceId) {
+      const instance = await prisma.workflowInstance.findUnique({
+        where: { id: task.workflowInstanceId },
+        select: { currentStageNumber: true },
+      });
+      if (instance?.currentStageNumber === task.workflowStageNumber) {
+        await maybeAdvanceWorkflowStage(task.workflowInstanceId, session.user.id);
+      }
+    }
+  }
 
   return NextResponse.json({ ok: true });
 }

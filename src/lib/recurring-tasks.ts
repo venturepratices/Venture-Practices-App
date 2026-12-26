@@ -84,6 +84,7 @@ export async function maybeCreateNextOccurrence(task: Task) {
       deadline,
       isPrivate: task.isPrivate,
       createdById: task.createdById,
+      privateProjectId: task.privateProjectId,
       assignees: { every: { teamMemberId: { in: assigneeIds } } },
       AND: assigneeIds.map((teamMemberId) => ({ assignees: { some: { teamMemberId } } })),
     },

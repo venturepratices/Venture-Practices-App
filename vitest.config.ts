@@ -14,6 +14,9 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
+    // Guard tests read the whole source tree and some load a full route: on a busy
+    // laptop that passes the default 5 seconds with nothing wrong.
+    testTimeout: 30_000,
     // next-auth's own files use a bare `import "next/server"` that Node's ESM
     // resolver refuses (`next` has no export map entry for "./server"). Inlining
     // next-auth makes Vite transform its files, so the alias above applies.

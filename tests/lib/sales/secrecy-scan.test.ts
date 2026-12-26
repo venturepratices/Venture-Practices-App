@@ -125,6 +125,35 @@ describe("scanBuildForSalesWords", () => {
     expect(scanBuildForSalesWords(nextDir).findings.map((f) => f.route)).toEqual(["(app)/sales-history"]);
   });
 
+  it("reads the packed manifest Next 16.5 writes, where file names sit in shared lists behind helpers", () => {
+    writeChunk("static/chunks/layout.js", "export const nav=[{label:'Clients'}]");
+    writeChunk("static/chunks/leak.js", "const href='/sales/deals'");
+    const dir = path.join(nextDir, "server", "app", "clients");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "page_client-reference-manifest.js"),
+      `(() => {
+const p0 = "static/chunks/";
+const s = [p0+"layout.js",p0+"leak.js"];
+const r = (...x) => { const o = []; for (let i = 0; i < x.length; i += 2) o.push(...s.slice(x[i], x[i] + x[i + 1])); return o; };
+const m = {"moduleLoading":{"prefix":""},"entryCSSFiles":{"[project]/src/app/layout":[]},"entryJSFiles":{"[project]/src/app/clients/page":r(0,2)}};
+(globalThis.__RSC_MANIFEST ??= {})["/clients/page"] = m;
+})();`,
+    );
+    const { pagesScanned, findings, problems } = scanBuildForSalesWords(nextDir);
+    expect(problems).toEqual([]);
+    expect(pagesScanned).toBe(1);
+    expect(findings.map((finding) => finding.file)).toEqual(["static/chunks/leak.js"]);
+  });
+
+  it("fails closed: a manifest that does not run, or sets nothing, is a problem", () => {
+    for (const text of ["(() => {", "const unrelated = 1;"]) {
+      writePage("clients", {});
+      fs.writeFileSync(path.join(nextDir, "server", "app", "clients", "page_client-reference-manifest.js"), text);
+      expect(scanBuildForSalesWords(nextDir).problems).toEqual(["clients: its manifest is not in the expected shape"]);
+    }
+  });
+
   it("fails closed: no manifests at all is a problem, not a pass", () => {
     fs.mkdirSync(path.join(nextDir, "server", "app"), { recursive: true });
     const result = scanBuildForSalesWords(nextDir);
