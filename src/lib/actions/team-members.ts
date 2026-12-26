@@ -211,8 +211,9 @@ export async function updateTeamMemberAction(
 // How many Sales rows still point at this person: deals, leads, people,
 // organizations and activities they own, notes they wrote, files they uploaded.
 // Archived rows count too. Every one of those links is onDelete: Restrict, so
-// any of them would make the delete fail. (Not exported: in a "use server"
-// file every export becomes a callable action.)
+// any of them would make the delete fail. Their Hot 100 rows are not counted:
+// that list is theirs alone and goes with them. (Not exported: in a "use
+// server" file every export becomes a callable action.)
 async function countOwnedSalesRecords(memberId: string): Promise<number> {
   const counts = await Promise.all([
     prisma.salesDeal.count({ where: { ownerId: memberId } }),
@@ -249,8 +250,18 @@ export async function deleteTeamMemberAction(memberId: string): Promise<TeamMemb
     return { error: "This person still owns Sales records. Reassign them first." };
   }
 
+  // Slack first: it looks the person up by id, so it needs the row still there.
   await removeTeamMemberFromAllClientChannels(memberId);
-  await prisma.teamMember.delete({ where: { id: memberId } });
+  try {
+    await prisma.$transaction([
+      prisma.hotListEntry.deleteMany({ where: { userId: memberId } }),
+      prisma.teamMember.delete({ where: { id: memberId } }),
+    ]);
+  } catch (error) {
+    // Still on the team, so back into the channels of the clients they can see.
+    await syncTeamMemberClientChannels(memberId).catch(() => undefined);
+    throw error;
+  }
 
   const session = await auth();
   await logActivity({

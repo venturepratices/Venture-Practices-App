@@ -31,7 +31,6 @@ export async function GET(request: Request) {
     include: {
       client: { select: { id: true, name: true } },
       workflowTemplate: { select: { id: true, name: true } },
-      tasks: { select: { status: true } },
     },
     orderBy: { createdAt: "desc" },
   });

@@ -518,18 +518,6 @@ export function ThreadPane({
           <div className="ml-auto flex gap-1.5">
             <Button
               type="button"
-              variant="ghost"
-              onClick={() => {
-                setBody("");
-                toast.success("Draft saved locally");
-              }}
-              disabled={sending || !body}
-              className="pointer-coarse:min-h-10"
-            >
-              Save draft
-            </Button>
-            <Button
-              type="button"
               onClick={openConfirm}
               disabled={sending || body.trim().length === 0 || !detail}
               className="pointer-coarse:min-h-10"

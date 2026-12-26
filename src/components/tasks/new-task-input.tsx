@@ -1,9 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Lock, Plus, Users } from "lucide-react";
+import { toast } from "sonner";
 
+import { sendChange } from "@/components/send-change";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -74,6 +76,10 @@ export function NewTaskInput({
   const [client, setClient] = useState(clientId ?? NO_CLIENT);
   const [deadline, setDeadline] = useState("");
   const [isPending, startTransition] = useTransition();
+  // The ref blocks a second Enter before the re-render; the state disables the form.
+  const submittingRef = useRef(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const isBusy = isPending || isSubmitting;
   const router = useRouter();
 
   function resetFields() {
@@ -110,9 +116,11 @@ export function NewTaskInput({
 
   async function submit() {
     const trimmed = title.trim();
-    if (!trimmed) return;
+    if (!trimmed || submittingRef.current) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
 
-    const response = await fetch("/api/tasks", {
+    const { response, error } = await sendChange("/api/tasks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -136,9 +144,9 @@ export function NewTaskInput({
             : {}),
         ...(workflowStageNumber !== undefined ? { workflowStageNumber } : {}),
       }),
-    });
+    }, "Couldn't add that task. Try again.");
 
-    if (response.ok) {
+    if (response) {
       // If the "populate with all clients" box was ticked, fire the bulk-populate
       // endpoint against the newly-created task before refreshing the list.
       // Never blocks the create — a failure here just leaves the task with no
@@ -152,7 +160,11 @@ export function NewTaskInput({
       }
       resetFields();
       startTransition(() => router.refresh());
+    } else {
+      toast.error(error);
     }
+    submittingRef.current = false;
+    setIsSubmitting(false);
   }
 
   function cancel() {
@@ -185,14 +197,14 @@ export function NewTaskInput({
           if (event.key === "Escape") cancel();
         }}
         placeholder="Task title..."
-        disabled={isPending}
+        disabled={isBusy}
       />
 
       <Textarea
         value={description}
         onChange={(event) => setDescription(event.target.value)}
         placeholder="Description (optional)..."
-        disabled={isPending}
+        disabled={isBusy}
         className="min-h-16 text-sm"
       />
 
@@ -385,7 +397,7 @@ export function NewTaskInput({
         <Button type="button" variant="ghost" size="sm" onClick={cancel}>
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={isPending || !title.trim()}>
+        <Button type="submit" size="sm" disabled={isBusy || !title.trim()}>
           Add task
         </Button>
       </div>

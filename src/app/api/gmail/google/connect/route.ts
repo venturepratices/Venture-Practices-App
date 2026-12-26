@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
 import { getAuthUrl, isGmailConfigured } from "@/lib/gmail/client";
+import { requireUser, toErrorResponse } from "@/lib/permissions";
 
 export const GMAIL_OAUTH_STATE_COOKIE = "gmail_oauth_state";
 
@@ -19,6 +20,11 @@ export async function GET() {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
   }
   if (!isGmailConfigured()) {
     return NextResponse.json(

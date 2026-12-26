@@ -1,5 +1,4 @@
 import Image from "next/image";
-import { redirect } from "next/navigation";
 import { LogOut } from "lucide-react";
 
 import { signOut } from "@/lib/auth";
@@ -7,6 +6,7 @@ import { getClientUserSession } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { Button } from "@/components/ui/button";
 import { PortalNav } from "@/components/portal/portal-nav";
+import { PortalSignedOut } from "@/components/portal/portal-signed-out";
 
 /**
  * The entire client-portal shell (Slice 4b) — deliberately tiny: brand,
@@ -18,7 +18,7 @@ import { PortalNav } from "@/components/portal/portal-nav";
  */
 export default async function PortalLayout({ children }: { children: React.ReactNode }) {
   const clientUser = await getClientUserSession();
-  if (!clientUser) redirect("/login");
+  if (!clientUser) return <PortalSignedOut />;
 
   const client = await prisma.client.findUnique({ where: { id: clientUser.clientId }, select: { name: true } });
 

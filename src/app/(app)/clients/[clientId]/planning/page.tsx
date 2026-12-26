@@ -3,9 +3,9 @@ import Link from "next/link";
 import { Archive, CheckCircle2 } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
-import { canUseCapability } from "@/lib/permissions";
+import { canAccessClient, canUseCapability } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { cn } from "@/lib/utils";
+import { cn, endOfDay, startOfDay } from "@/lib/utils";
 import { InfoTip } from "@/components/info-tip";
 import { NewPlanningItemForm } from "@/components/planning/new-planning-item-form";
 import { PlanningIdeasList } from "@/components/planning/planning-ideas-list";
@@ -36,10 +36,11 @@ export default async function PlanningPage({
   searchParams: Promise<SearchParams>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const sp = await searchParams;
   const tab = TABS.some((t) => t.key === sp.tab) ? sp.tab! : "ideas";
 
-  // Client-access is enforced by the layout; this adds the Planning capability.
+  // The capability; client access was checked above.
   if (!(await canUseCapability("canViewPlanning"))) notFound();
   const canManage = await canUseCapability("canManagePlanning");
 
@@ -60,7 +61,7 @@ export default async function PlanningPage({
       ? { OR: [{ title: { contains: sp.q, mode: "insensitive" } }, { description: { contains: sp.q, mode: "insensitive" } }] }
       : {}),
     ...(sp.from || sp.to
-      ? { createdAt: { ...(sp.from ? { gte: new Date(sp.from) } : {}), ...(sp.to ? { lte: new Date(`${sp.to}T23:59:59`) } : {}) } }
+      ? { createdAt: { ...(sp.from ? { gte: startOfDay(sp.from) } : {}), ...(sp.to ? { lte: endOfDay(sp.to) } : {}) } }
       : {}),
   };
 

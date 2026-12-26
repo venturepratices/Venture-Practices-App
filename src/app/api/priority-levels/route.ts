@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { auth } from "@/lib/auth";
-import { requireAdmin, toErrorResponse } from "@/lib/permissions";
+import { requireAdmin, requireUser, toErrorResponse } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 
 // Same shape and gating as src/app/api/task-statuses/route.ts — a handful of
@@ -19,9 +19,10 @@ const createSchema = z.object({
 });
 
 export async function GET() {
-  const session = await auth();
-  if (!session?.user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
   }
   const options = await prisma.priorityLevelOption.findMany({ orderBy: { sequenceNumber: "asc" } });
   return NextResponse.json(options);

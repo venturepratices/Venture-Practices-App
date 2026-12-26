@@ -32,6 +32,16 @@ export function deadlineLine(deadline: Date | null | undefined): string[] {
   return deadline ? [`Deadline: ${formatDate(deadline)}`] : [];
 }
 
+/**
+ * For a CALENDAR DATE stored at exact UTC midnight (campaign dates, meeting
+ * dates): reads it back in UTC, so it shows the day that was picked. These are
+ * not deadlines (see the deadline convention below), and formatDate() would show
+ * them as the evening before.
+ */
+export function formatCalendarDate(date: Date | string, options?: Intl.DateTimeFormatOptions) {
+  return formatDate(date, { ...options, timeZone: "UTC" });
+}
+
 export function formatCurrency(cents: number) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
 }

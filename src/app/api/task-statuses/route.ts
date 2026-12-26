@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { auth } from "@/lib/auth";
-import { requireAdmin, toErrorResponse } from "@/lib/permissions";
+import { requireAdmin, requireUser, toErrorResponse } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 
 // A handful of admin-only, app-wide status options — no client scoping, no
@@ -17,9 +17,10 @@ const createSchema = z.object({
 });
 
 export async function GET() {
-  const session = await auth();
-  if (!session?.user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
   }
   const options = await prisma.taskStatusOption.findMany({ orderBy: { sequenceNumber: "asc" } });
   return NextResponse.json(options);

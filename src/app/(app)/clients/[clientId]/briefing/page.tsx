@@ -3,6 +3,7 @@ import Link from "next/link";
 import { AlertTriangle, CalendarClock, CheckCircle2, FileCheck2, Sunrise } from "lucide-react";
 
 import { getClientBriefingData, isClientBriefingEmpty } from "@/lib/daily-briefing";
+import { canAccessClient } from "@/lib/permissions";
 import { getTaskStatusOptions } from "@/lib/task-status";
 import { formatDate, startOfDay, todayDateString } from "@/lib/utils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,6 +20,7 @@ export default async function ClientBriefingPage({
   searchParams: Promise<{ date?: string }>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const { date } = await searchParams;
   const dateStr = date ?? todayDateString();
 

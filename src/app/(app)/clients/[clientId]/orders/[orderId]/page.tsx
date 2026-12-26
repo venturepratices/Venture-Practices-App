@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { ChevronLeft, CornerDownRight, Download, FilePlus2 } from "lucide-react";
 
-import { canUseCapability } from "@/lib/permissions";
+import { canAccessClient, canUseCapability } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { cn, formatCurrency, formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ export default async function ClientOrderDetailPage({
   params: Promise<{ clientId: string; orderId: string }>;
 }) {
   const { clientId, orderId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   if (!(await canUseCapability("canViewOrders"))) notFound();
   const canManage = await canUseCapability("canManageOrders");
 

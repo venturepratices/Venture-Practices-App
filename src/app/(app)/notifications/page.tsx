@@ -1,9 +1,11 @@
+import { notFound } from "next/navigation";
 import { Bell } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
 import { auth } from "@/lib/auth";
+import { loadPermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { endOfDay } from "@/lib/utils";
+import { endOfDay, startOfDay } from "@/lib/utils";
 import { InfoTip } from "@/components/info-tip";
 import { EmptyState } from "@/components/ui/empty-state";
 import { NotificationFilters } from "@/components/notifications/notification-filters";
@@ -18,6 +20,8 @@ type SearchParams = {
 };
 
 export default async function NotificationsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  // A login that no longer counts (see the app layout) reads nothing.
+  if (!(await loadPermissions())) notFound();
   const params = await searchParams;
   const session = await auth();
 
@@ -32,7 +36,7 @@ export default async function NotificationsPage({ searchParams }: { searchParams
   else if (params.read === "READ") where.readAt = { not: null };
   if (params.from || params.to) {
     where.createdAt = {
-      ...(params.from ? { gte: new Date(params.from) } : {}),
+      ...(params.from ? { gte: startOfDay(params.from) } : {}),
       ...(params.to ? { lte: endOfDay(params.to) } : {}),
     };
   }

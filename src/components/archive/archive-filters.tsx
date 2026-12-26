@@ -11,27 +11,15 @@ import { SearchInput } from "@/components/search-input";
 const ALL = "ALL";
 const INTERNAL = "INTERNAL";
 
-// ArchivedTask.status is a frozen snapshot of the OLD fixed TaskStatus enum
-// at archive time (see prisma/schema.prisma) — it never grows new values, so
-// unlike the live task-status system this filter deliberately stays a fixed
-// list rather than reading from the admin-editable TaskStatusOption table.
-const LEGACY_STATUS_LABELS: Record<string, string> = {
-  ACTIVE: "Active",
-  IN_PROGRESS: "In Progress",
-  PRIORITY: "Priority",
-  NEXT_UP: "Next-Up",
-  WAITING_ON_CLIENT: "Waiting on Client",
-  ON_HOLD: "On Hold",
-  COMPLETE: "Complete",
-};
-const LEGACY_STATUS_VALUES = Object.keys(LEGACY_STATUS_LABELS);
-
 type Props = {
+  // The status names frozen on archived tasks (ArchivedTask.statusLabel), not
+  // the live TaskStatusOption list: a status may since have been renamed.
+  statusLabels: string[];
   clientNames: string[];
   teamMembers: { id: string; name: string }[];
 };
 
-export function ArchiveFilters({ clientNames, teamMembers }: Props) {
+export function ArchiveFilters({ statusLabels, clientNames, teamMembers }: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -61,13 +49,13 @@ export function ArchiveFilters({ clientNames, teamMembers }: Props) {
 
       <Select value={status} onValueChange={(value) => setParam("status", value)}>
         <SelectTrigger className="w-full sm:w-[150px]">
-          <SelectValue>{(value: string) => (value === ALL ? "All statuses" : LEGACY_STATUS_LABELS[value] ?? value)}</SelectValue>
+          <SelectValue>{(value: string) => (value === ALL ? "All statuses" : value)}</SelectValue>
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={ALL}>All statuses</SelectItem>
-          {LEGACY_STATUS_VALUES.map((s) => (
-            <SelectItem key={s} value={s}>
-              {LEGACY_STATUS_LABELS[s]}
+          {statusLabels.map((label) => (
+            <SelectItem key={label} value={label}>
+              {label}
             </SelectItem>
           ))}
         </SelectContent>

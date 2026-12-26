@@ -1,25 +1,50 @@
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 
-import { auth } from "@/lib/auth";
+import { auth, signOut } from "@/lib/auth";
 import { accessibleClientFilter, loadPermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { getTaskStatusOptions } from "@/lib/task-status";
 import { getPriorityLevelOptions } from "@/lib/priority-level";
 import { marketingNavGroup } from "@/lib/marketing/nav";
 import { salesDueCountWhere, salesLeadCountWhere, salesNavGroup } from "@/lib/sales/nav";
+import { countHotEntries } from "@/lib/sales/hot-100/service";
 import { MobileSidebarProvider } from "@/components/layout/mobile-sidebar-context";
 import { Sidebar } from "@/components/layout/sidebar";
 import { TopBar } from "@/components/layout/topbar";
+import { Button } from "@/components/ui/button";
 import { TaskDetailPanel } from "@/components/tasks/task-detail-panel";
 import { Toaster } from "@/components/ui/sonner";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const session = await auth();
   const perms = await loadPermissions();
+  // Still logged in, but the staff record is gone or the password has since
+  // changed. A redirect to /login would loop (the proxy sends a logged-in
+  // visitor straight back), so stop here.
+  if (!perms) {
+    return (
+      <main className="flex h-screen flex-col items-center justify-center gap-4 p-6 text-center">
+        <h1 className="text-2xl font-semibold">This sign-in no longer works</h1>
+        <p className="text-muted-foreground">Sign out and sign in again. If that fails, ask an admin.</p>
+        <form
+          action={async () => {
+            "use server";
+            await signOut({ redirectTo: "/login" });
+          }}
+        >
+          <Button type="submit">Sign out</Button>
+        </form>
+      </main>
+    );
+  }
+  // The proxy reads this from the cookie, which can be older than an admin's
+  // password reset. Without this, every save would be refused (requireUser).
+  if (perms.mustChangePassword) redirect("/change-password");
   const clientWhere = await accessibleClientFilter("id");
   // Sales is secret from people without access: for them nothing Sales-related
   // is queried, and the sidebar gets no group (so the page carries no Sales text).
-  const salesOn = !!perms && (perms.isAdmin || perms.caps.canUseSales);
+  const salesOn = perms.isAdmin || perms.caps.canUseSales;
   const [
     clients,
     teamMembers,
@@ -53,7 +78,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     salesOn && perms ? prisma.salesLead.count({ where: salesLeadCountWhere(perms.userId) }) : Promise.resolve(0),
     // The count beside Sales > Hot 100: accounts on their own list (not dropped).
     salesOn && perms
-      ? prisma.hotListEntry.count({ where: { userId: perms.userId, droppedAt: null } })
+      ? countHotEntries({ userId: perms.userId, isAdmin: perms.isAdmin })
       : Promise.resolve(0),
   ]);
 

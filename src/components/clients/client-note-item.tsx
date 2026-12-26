@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Loader2, Pencil, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
 
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { MentionItem } from "@/components/ui/mention-list";
@@ -61,16 +63,18 @@ export function ClientNoteItem({ clientId, note, teamMembers, delayMs }: Props) 
       return;
     }
     setIsSaving(true);
-    const response = await fetch(`/api/clients/${clientId}/notes/${note.id}`, {
+    const { error } = await sendChange(`/api/clients/${clientId}/notes/${note.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ body: draft.trim() }),
     });
     setIsSaving(false);
-    if (response.ok) {
-      setIsEditing(false);
-      router.refresh();
+    if (error) {
+      toast.error(error);
+      return;
     }
+    setIsEditing(false);
+    router.refresh();
   }
 
   async function remove() {

@@ -154,6 +154,21 @@ describe("buildRfc2822", () => {
     expect(out).toContain("\r\n\r\nBody here");
   });
 
+  it("keeps a line break in any header value from adding a header", () => {
+    const out = buildRfc2822({
+      ...base,
+      to: "lead@x.com\r\nCc: a@evil.com",
+      subject: "Hi\r\nBcc: b@evil.com",
+      inReplyTo: "<a@m>\nBcc: c@evil.com",
+      references: "<r@m>\r\n\t<s@m>",
+    });
+    const headers = out.split("\r\n\r\n")[0].split(/[\r\n]+/);
+    expect(headers.filter((h) => /^(bcc|cc):/i.test(h))).toEqual([]);
+    expect(headers).toContain("Subject: Hi Bcc: b@evil.com");
+    // A folded References header stays valid, on one line.
+    expect(headers.find((h) => h.startsWith("References:"))).toMatch(/^References: <r@m> <s@m> /);
+  });
+
   it("includes In-Reply-To when provided", () => {
     const out = buildRfc2822({ ...base, inReplyTo: "<abc@mail>" });
     expect(out).toContain("In-Reply-To: <abc@mail>");

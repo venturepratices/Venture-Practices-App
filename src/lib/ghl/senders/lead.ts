@@ -25,12 +25,18 @@ export const sendLead: Sender = (row, ctx) =>
       where: { id: row.entityId },
       select: {
         source: true,
+        status: true,
+        archivedAt: true,
         ghlContactId: true,
         personId: true,
         owner: { select: { ghlUserId: true } },
       },
     });
     if (!lead) return skip("lead no longer exists");
+    // A late retry must not undo a newer archive or restore. `archivedAt` is a deleted lead.
+    const archivedNow = lead.status === "ARCHIVED" || lead.archivedAt !== null;
+    if (row.kind === "lead.archived" && !archivedNow) return skip("lead is no longer archived");
+    if (row.kind === "lead.restored" && archivedNow) return skip("lead is archived again");
 
     switch (row.kind) {
       case "lead.activity_added":

@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 
 // Sales is secret from one team member. The page source of everything outside
 // the Sales area must not name it, and that includes every file the page makes
-// the browser load. For an App Router page in Next 16.2.12 that is:
+// the browser load. For an App Router page in Next 16.5.3 that is:
 //   - the scripts Next puts on EVERY page, from .next/build-manifest.json:
 //     `rootMainFiles` (or the page's `rootMainFilesTree` list: the first file is
 //     the bootstrap <script>, the rest are preloaded) and the `polyfillFiles`
@@ -74,19 +75,25 @@ function readEveryPageScripts(nextDir: string): string[] | string {
 
 type PageFile = { file: string; inlinedText?: string };
 
-/** The manifest is `globalThis.__RSC_MANIFEST["/route/page"] = {json};` so everything after `] = ` is one JSON object. */
+/**
+ * The manifest is a script that sets globalThis.__RSC_MANIFEST["/route/page"].
+ * Next packs it (shared file names in lists, small helper functions), so it is
+ * run in an empty context to read it, the way Next itself does. It is our own
+ * build output, not input from anyone.
+ */
 function readPageFiles(manifestPath: string): PageFile[] | string {
   const text = fs.readFileSync(manifestPath, "utf8");
-  const start = text.indexOf("] = {");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end < start) return "its manifest is not in the expected shape";
-  let manifest: { entryJSFiles?: unknown; entryCSSFiles?: unknown };
+  let pages: unknown;
   try {
-    manifest = JSON.parse(text.slice(start + 4, end + 1));
+    pages = vm.runInNewContext(`${text}\n;globalThis.__RSC_MANIFEST`, {}, { timeout: 5000 });
   } catch {
     return "its manifest is not in the expected shape";
   }
-  const { entryJSFiles, entryCSSFiles } = manifest;
+  // One file describes one page. None, or more than one, is not what we know how to read.
+  const manifests = pages && typeof pages === "object" ? Object.values(pages) : [];
+  const manifest: unknown = manifests[0];
+  if (manifests.length !== 1 || !manifest || typeof manifest !== "object") return "its manifest is not in the expected shape";
+  const { entryJSFiles, entryCSSFiles } = manifest as { entryJSFiles?: unknown; entryCSSFiles?: unknown };
   if (!entryJSFiles || typeof entryJSFiles !== "object") return "its manifest has no entryJSFiles";
   if (!entryCSSFiles || typeof entryCSSFiles !== "object") return "its manifest has no entryCSSFiles";
 

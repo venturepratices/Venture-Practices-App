@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Check, Copy, Lock, Plus, Trash2 } from "lucide-react";
 
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,7 +14,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { formatDateTime } from "@/lib/utils";
+import { deadlineFromDateInput, formatDateTime, todayDateString } from "@/lib/utils";
 
 type ShareLink = {
   id: string;
@@ -22,6 +23,11 @@ type ShareLink = {
   expiresAt: string | null;
   createdAt: string;
 };
+
+// The link works through the whole chosen day (ends 11:59 PM New York).
+export function shareLinkExpiry(dateString: string): string {
+  return deadlineFromDateInput(dateString).toISOString();
+}
 
 /**
  * Agency-side "Share for review" management — create a public /review/[token]
@@ -82,7 +88,7 @@ export function ShareLinkDialog({ assetId, trigger }: { assetId: string; trigger
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           password: usePassword ? password.trim() : null,
-          expiresAt: useExpiry && expiryDate ? new Date(expiryDate).toISOString() : null,
+          expiresAt: useExpiry && expiryDate ? shareLinkExpiry(expiryDate) : null,
         }),
       });
       if (!res.ok) {
@@ -103,8 +109,14 @@ export function ShareLinkDialog({ assetId, trigger }: { assetId: string; trigger
   }
 
   async function revoke(linkId: string) {
-    await fetch(`/api/asset-share-links/${linkId}`, { method: "DELETE" });
+    const { error: revokeError } = await sendChange(
+      `/api/asset-share-links/${linkId}`,
+      { method: "DELETE" },
+      "Couldn't revoke this link, so it still works. Try again."
+    );
     await load();
+    // After load(), which clears the message.
+    if (revokeError) setError(revokeError);
   }
 
   return (
@@ -185,7 +197,7 @@ export function ShareLinkDialog({ assetId, trigger }: { assetId: string; trigger
                 Set an expiry date
               </label>
               {useExpiry ? (
-                <Input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className="h-8 text-sm" min={new Date().toISOString().slice(0, 10)} />
+                <Input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className="h-8 text-sm" min={todayDateString()} />
               ) : null}
               {error ? <p className="text-xs text-destructive">{error}</p> : null}
               <div className="flex justify-end gap-2">

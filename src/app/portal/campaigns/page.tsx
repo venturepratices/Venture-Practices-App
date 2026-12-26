@@ -1,14 +1,14 @@
-import { redirect } from "next/navigation";
 import Link from "next/link";
 
 import { getClientUserSession } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { CAMPAIGN_STAGE_VALUES, campaignLabel, type CampaignStageValue } from "@/lib/campaign-stage";
-import { formatDate as formatDateInTz } from "@/lib/utils";
+import { formatCalendarDate } from "@/lib/utils";
+import { PortalSignedOut } from "@/components/portal/portal-signed-out";
 import { CampaignStepper } from "@/components/programs/campaign-stepper";
 
 function formatDate(date: Date | null) {
-  return date ? formatDateInTz(date, { month: "short", day: "numeric", year: "numeric" }) : "Not set";
+  return date ? formatCalendarDate(date, { month: "short", day: "numeric", year: "numeric" }) : "Not set";
 }
 
 /**
@@ -19,7 +19,7 @@ function formatDate(date: Date | null) {
  */
 export default async function PortalCampaignsPage() {
   const clientUser = await getClientUserSession();
-  if (!clientUser) redirect("/login");
+  if (!clientUser) return <PortalSignedOut />;
 
   const campaigns = await prisma.campaign.findMany({
     where: { clientId: clientUser.clientId },

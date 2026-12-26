@@ -27,7 +27,7 @@ const EM_DASH = String.fromCharCode(0x2014);
 
 function signedInAsStaff() {
   h.auth.mockResolvedValue({ user: { id: MEMBER_ID, name: "Ann", email: MEMBER_EMAIL } });
-  h.db.teamMember.findUnique.mockResolvedValue({ id: MEMBER_ID, email: MEMBER_EMAIL });
+  h.db.teamMember.findUnique.mockResolvedValue({ id: MEMBER_ID, email: MEMBER_EMAIL, clientAccess: [] });
 }
 
 function slackSaysEmailBelongsTo(slackUserId: string) {

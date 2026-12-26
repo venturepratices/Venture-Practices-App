@@ -2,6 +2,7 @@ import { GhlApiError } from "../client";
 import { sendActivity } from "./activity";
 import { sendNote } from "./note";
 import {
+  DELIVERY_NOT_MIRRORED,
   GHL_PATHS,
   contactForDeal,
   customFieldEntry,
@@ -10,9 +11,12 @@ import {
   guard,
   idOf,
   isUniqueViolation,
+  listOnContact,
+  mayAlreadyExist,
   ok,
   priorId,
   rememberCreate,
+  sameText,
   skip,
   snapshot,
   snapshotString,
@@ -137,7 +141,7 @@ export const sendDeal: Sender = (row, ctx) =>
     const deal = await loadDeal(ctx, row.entityId);
     if (!deal) return skip("deal no longer exists");
     // Delivery pipelines are only in this app; HighLevel has no pipeline for them, so nothing is sent and nothing is an error.
-    if (deal.pipeline.kind === "DELIVERY") return skip("Delivery pipelines are not mirrored to HighLevel");
+    if (deal.pipeline.kind === "DELIVERY") return skip(DELIVERY_NOT_MIRRORED);
 
     switch (row.kind) {
       case "deal.created":
@@ -154,7 +158,13 @@ export const sendDeal: Sender = (row, ctx) =>
         const contact = await contactForDeal(ctx, row, deal.id);
         if ("early" in contact) return contact.early;
         // Only a note: the bytes stay in our private blob, which HighLevel cannot fetch.
-        return ok(await ctx.client.post(GHL_PATHS.contactNotes(contact.contactId), { body: `File added: ${name}` }));
+        const path = GHL_PATHS.contactNotes(contact.contactId);
+        const body = `File added: ${name}`;
+        if (mayAlreadyExist(row)) {
+          const notes = await listOnContact(ctx, path, "notes");
+          if (notes.some((note) => sameText(note.body, body))) return ok({ alreadySent: body });
+        }
+        return ok(await ctx.client.post(path, { body }));
       }
       case "deal.archived": {
         if (!deal.archivedAt) return skip("deal is no longer archived");
@@ -202,12 +212,13 @@ export const sendDeal: Sender = (row, ctx) =>
         return ok(await ctx.client.put(path, { pipelineId: mapped.pipelineId, pipelineStageId: mapped.stageId }));
       }
       case "deal.won":
-        return ok(await ctx.client.put(statusPath, { status: "won" }));
       case "deal.reopened":
-        return ok(await ctx.client.put(statusPath, { status: "open" }));
       case "deal.lost": {
-        const reasonId = lostReasonId(ctx, deal);
-        return ok(await ctx.client.put(statusPath, { status: "lost", ...(reasonId ? { lostReasonId: reasonId } : {}) }));
+        // The status the deal has now, not the one the row is named after: a late retry must not undo a newer change.
+        const reasonId = deal.status === "LOST" ? lostReasonId(ctx, deal) : undefined;
+        return ok(
+          await ctx.client.put(statusPath, { status: deal.status.toLowerCase(), ...(reasonId ? { lostReasonId: reasonId } : {}) }),
+        );
       }
       case "deal.field_changed": {
         const fieldKey = snapshotString(row, "fieldKey");

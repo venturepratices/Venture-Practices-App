@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { archivedTaskAssigneeList, archivedTaskPrivacy, canSeeArchivedTask, readArchivedTaskPeople } from "@/lib/archived-task-snapshot";
+import {
+  archivedTaskAssigneeList,
+  archivedTaskPrivacy,
+  archivedTaskSettings,
+  canSeeArchivedTask,
+  readArchivedTaskPeople,
+} from "@/lib/archived-task-snapshot";
 import { archivedAssigneeNames } from "@/types/task";
 
 // An archived task's `assignees` column holds, from this change on, the
@@ -11,6 +17,21 @@ import { archivedAssigneeNames } from "@/types/task";
 
 const NEW_PUBLIC = { list: [{ id: "m-1", name: "Ann" }, { id: "m-2", name: "Bo" }], isPrivate: false, createdById: "creator-1" };
 const NEW_PRIVATE = { list: [], isPrivate: true, createdById: "owner-1" };
+
+describe("archivedTaskSettings", () => {
+  it("answers null for everything on an old snapshot", () => {
+    for (const assignees of [null, [{ id: "m-1", name: "Ann" }], NEW_PUBLIC]) {
+      expect(Object.values(archivedTaskSettings({ assignees })).every((value) => value === null)).toBe(true);
+    }
+  });
+
+  it("ignores a stored value it does not recognise", () => {
+    const settings = archivedTaskSettings({
+      assignees: { ...NEW_PUBLIC, kind: "NOPE", customRecurrenceUnit: "YEAR", customRecurrenceInterval: "3", campaignStage: 1, priorityLevelId: "high" },
+    });
+    expect(settings).toMatchObject({ kind: null, customRecurrenceUnit: null, customRecurrenceInterval: null, campaignStage: null, priorityLevelId: "high" });
+  });
+});
 
 describe("readArchivedTaskPeople", () => {
   it("reads privacy and creator from a new snapshot", () => {

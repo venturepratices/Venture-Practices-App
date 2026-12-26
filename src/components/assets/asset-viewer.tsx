@@ -7,6 +7,7 @@ import { Archive, ArrowLeft, Check, CornerDownRight, Download, ExternalLink, Fil
 
 import type { Annotation, AnnotationType } from "@/lib/asset-annotation";
 import { annotationAnchor, DEFAULT_ANNOTATION_COLOR } from "@/lib/asset-annotation";
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import { AnnotationOverlay, type OverlayAnnotation } from "@/components/assets/annotation-overlay";
 import { AnnotationToolbar } from "@/components/assets/annotation-toolbar";
@@ -132,6 +133,9 @@ export function AssetViewer(props: Props) {
   const router = useRouter();
   const [archiving, setArchiving] = useState(false);
   const [movingFolder, setMovingFolder] = useState(false);
+  // Shown inline: guests and portal users have no toaster.
+  const [headerError, setHeaderError] = useState<string | null>(null);
+  const [resolveError, setResolveError] = useState<string | null>(null);
 
   // Built locally (not passed as props) since functions can't cross the
   // Server Component → Client Component boundary — see the Props comment above.
@@ -254,33 +258,41 @@ export function AssetViewer(props: Props) {
 
   async function toggleArchived() {
     setArchiving(true);
-    await fetch(`/api/assets/${assetId}`, {
+    setHeaderError(null);
+    const { error } = await sendChange(`/api/assets/${assetId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: props.status === "ARCHIVED" ? "reopen" : "archive" }),
     });
     setArchiving(false);
-    router.refresh();
+    // Refreshing with no connection reloads the whole page, so only on success.
+    if (error) setHeaderError(error);
+    else router.refresh();
   }
 
   async function moveFolder(value: string | null) {
     setMovingFolder(true);
-    await fetch(`/api/assets/${assetId}`, {
+    setHeaderError(null);
+    const { error } = await sendChange(`/api/assets/${assetId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ folderId: !value || value === NO_FOLDER ? null : value }),
     });
     setMovingFolder(false);
-    router.refresh();
+    // Refreshing with no connection reloads the whole page, so only on success.
+    if (error) setHeaderError(error);
+    else router.refresh();
   }
 
   async function toggleResolved(commentId: string, resolved: boolean) {
-    await fetch(resolveCommentUrl(commentId), {
+    setResolveError(null);
+    const { error } = await sendChange(resolveCommentUrl(commentId), {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ resolved }),
     });
-    router.refresh();
+    if (error) setResolveError(error);
+    else router.refresh();
   }
 
   // Sidebar composer — only used when there's no spatial mark to attach to
@@ -328,8 +340,8 @@ export function AssetViewer(props: Props) {
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4 border-b px-6 py-3">
-        <div className="min-w-0">
+      <div className="flex flex-col items-start gap-4 border-b px-4 py-3 md:flex-row md:justify-between md:px-6">
+        <div className="min-w-0 max-w-full">
           {backHref ? (
             <Link
               href={backHref}
@@ -347,9 +359,9 @@ export function AssetViewer(props: Props) {
             <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{props.description}</p>
           ) : null}
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-2">
+        <div className="flex max-w-full shrink-0 flex-col items-start gap-2 md:items-end">
           {props.allVersions.length > 1 ? (
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1 md:flex-nowrap">
               <span className="text-xs text-muted-foreground">Version</span>
               {props.allVersions.map((ver) => (
                 <Link
@@ -369,10 +381,10 @@ export function AssetViewer(props: Props) {
           ) : (
             <span className="text-xs text-muted-foreground">Version {version.versionNumber}</span>
           )}
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 md:flex-nowrap">
             {[
               canManageReviewers || imageVersions.length > 1 || canUpload ? (
-                <div key="organize" className="flex items-center gap-1.5">
+                <div key="organize" className="flex flex-wrap items-center gap-1.5 md:flex-nowrap">
                   {canManageReviewers ? (
                     <Select value={currentFolderId ?? NO_FOLDER} onValueChange={moveFolder} disabled={movingFolder}>
                       <SelectTrigger size="sm" className="w-[150px]">
@@ -447,18 +459,23 @@ export function AssetViewer(props: Props) {
               .filter(Boolean)
               .map((group, i) => (
                 <div key={i} className="flex items-center gap-1.5">
-                  {i > 0 ? <Separator orientation="vertical" className="mr-1.5 h-5" /> : null}
+                  {i > 0 ? <Separator orientation="vertical" className="mr-1.5 h-5 max-md:hidden" /> : null}
                   {group}
                 </div>
               ))}
           </div>
+          {headerError ? (
+            <p role="alert" className="text-xs text-destructive">
+              {headerError}
+            </p>
+          ) : null}
         </div>
       </div>
 
-      {/* Split body */}
-      <div className="flex min-h-0 flex-1">
+      {/* Split body: stacked and scrolling as one on phones, side by side from md up. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-visible">
         {/* Viewer */}
-        <div className="min-w-0 flex-1 overflow-auto bg-muted/30 p-6">
+        <div className="min-w-0 shrink-0 overflow-auto bg-muted/30 p-3 md:shrink md:flex-1 md:p-6">
           {canComment && drawable ? (
             <div className="mx-auto mb-3 flex max-w-4xl justify-center">
               <AnnotationToolbar activeTool={activeTool} onSelectTool={handleSelectTool} color={color} onSelectColor={setColor} />
@@ -482,7 +499,7 @@ export function AssetViewer(props: Props) {
         </div>
 
         {/* Comments sidebar */}
-        <aside className="flex w-[360px] shrink-0 flex-col border-l">
+        <aside className="flex w-full shrink-0 flex-col border-t md:w-[360px] md:border-l md:border-t-0">
           <ReviewerPanel
             assetId={assetId}
             versionId={version.id}
@@ -508,6 +525,12 @@ export function AssetViewer(props: Props) {
               </button>
             ))}
           </div>
+
+          {resolveError ? (
+            <p role="alert" className="border-b px-3 py-2 text-xs text-destructive">
+              {resolveError}
+            </p>
+          ) : null}
 
           <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
             {visibleComments.length === 0 ? (
@@ -554,7 +577,7 @@ export function AssetViewer(props: Props) {
                 {pendingTimecode != null ? (
                   <div className="mb-2 flex items-center justify-between rounded-md bg-primary/10 px-2 py-1 text-xs">
                     <span className="text-primary">At {formatTimecode(pendingTimecode)}</span>
-                    <button type="button" onClick={() => setPendingTimecode(null)} className="text-muted-foreground hover:text-foreground">
+                    <button type="button" aria-label="Clear timecode" onClick={() => setPendingTimecode(null)} className="text-muted-foreground hover:text-foreground">
                       <X className="size-3.5" />
                     </button>
                   </div>

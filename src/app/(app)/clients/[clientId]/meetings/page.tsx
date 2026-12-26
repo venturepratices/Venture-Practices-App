@@ -1,8 +1,9 @@
+import { notFound } from "next/navigation";
 import { CalendarClock } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
+import { canAccessClient } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { endOfDay } from "@/lib/utils";
 import { InfoTip } from "@/components/info-tip";
 import { EmptyState } from "@/components/ui/empty-state";
 import { MeetingNoteFilters } from "@/components/clients/meeting-note-filters";
@@ -23,6 +24,7 @@ export default async function ClientMeetingsPage({
   searchParams: Promise<SearchParams>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const filters = await searchParams;
 
   const where: Prisma.MeetingNoteWhereInput = { clientId };
@@ -34,9 +36,10 @@ export default async function ClientMeetingsPage({
     ];
   }
   if (filters.from || filters.to) {
+    // meetingDate is a calendar date at UTC midnight, so both ends are UTC days.
     where.meetingDate = {
       ...(filters.from ? { gte: new Date(filters.from) } : {}),
-      ...(filters.to ? { lte: endOfDay(filters.to) } : {}),
+      ...(filters.to ? { lte: new Date(`${filters.to}T23:59:59.999Z`) } : {}),
     };
   }
 

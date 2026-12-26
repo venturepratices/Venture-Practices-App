@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Building2, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
-import { accessibleClientFilter, canUseCapability, isAdmin } from "@/lib/permissions";
+import { accessibleClientFilter, canUseCapability, isAdmin, loadPermissions, taskVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { getCompleteStatusId } from "@/lib/task-status";
 import { Button } from "@/components/ui/button";
@@ -27,13 +27,14 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
   const canCreate = await canUseCapability("canCreateClients");
   const canChangeSlackChannel = await isAdmin();
   const completeStatusId = await getCompleteStatusId();
+  const visibleTasks = taskVisibilityFilter((await loadPermissions())?.userId ?? null);
   const [clients, totalCount, overdueByClient, teamMembers] = await Promise.all([
     prisma.client.findMany({
       where: clientWhere,
       orderBy: { name: "asc" },
       include: {
         _count: {
-          select: { tasks: { where: { statusId: { not: completeStatusId } } } },
+          select: { tasks: { where: { statusId: { not: completeStatusId }, ...visibleTasks } } },
         },
         accountManager: { select: { name: true } },
       },
@@ -43,7 +44,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
     prisma.client.count({ where: clientWhere }),
     prisma.task.groupBy({
       by: ["clientId"],
-      where: { statusId: { not: completeStatusId }, deadline: { lt: new Date() }, clientId: { not: null } },
+      where: { statusId: { not: completeStatusId }, deadline: { lt: new Date() }, clientId: { not: null }, ...visibleTasks },
       _count: { _all: true },
     }),
     // Fills the account manager picker in the New client / Edit client dialogs.

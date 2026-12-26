@@ -70,6 +70,14 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ s
       { status: 403 },
     );
   }
+  // Hard-coded as the starting status wherever the app creates a task
+  // (recurring copies, duplicates, conversions, the statusId default).
+  if (option.id === "NEXT_UP") {
+    return NextResponse.json(
+      { error: "New tasks start in this status, so it can't be deleted. You can rename it instead." },
+      { status: 403 },
+    );
+  }
 
   const body = await request.json().catch(() => null);
   const parsed = deleteSchema.safeParse(body ?? {});

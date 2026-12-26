@@ -283,7 +283,8 @@ export async function maybeAdvanceWorkflowStage(
   const isFinalStage = nextStageNumber > maxStage;
 
   const advanced = await prisma.workflowInstance.updateMany({
-    where: { id: instanceId, currentStageNumber },
+    // The last stage keeps its number, so the status is what tells a second request apart.
+    where: { id: instanceId, currentStageNumber, status: "ACTIVE" },
     data: isFinalStage ? { status: "COMPLETE", completedAt: new Date() } : { currentStageNumber: nextStageNumber },
   });
   if (advanced.count === 0) return null; // already advanced by a concurrent request

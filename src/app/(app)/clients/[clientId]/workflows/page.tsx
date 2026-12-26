@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { GitBranch, Plus } from "lucide-react";
 
-import { canUseCapability } from "@/lib/permissions";
+import { canAccessClient, canUseCapability, loadPermissions, taskVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -20,17 +20,20 @@ export default async function ClientWorkflowsPage({
   searchParams: Promise<{ folderId?: string }>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const { folderId } = await searchParams;
-  // Client-access is enforced by the layout; this adds the Workflows capability.
+  // The capability; client access was checked above.
   if (!(await canUseCapability("canViewWorkflows"))) notFound();
   const canManage = await canUseCapability("canManageWorkflows");
 
+  const visibleTasks = taskVisibilityFilter((await loadPermissions())?.userId ?? null);
   const [instances, templates, folderRows, folderCounts, allCount] = await Promise.all([
     prisma.workflowInstance.findMany({
       where: { clientId, ...(folderId ? { folderId } : {}) },
       include: {
         client: { select: { id: true, name: true } },
         tasks: {
+          where: visibleTasks,
           select: {
             statusOption: { select: { isComplete: true } },
             workflowStageNumber: true,

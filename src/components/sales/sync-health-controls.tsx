@@ -16,6 +16,8 @@ type Discovery = {
 
 type ContactSummary = {
   scanned: number;
+  /** The last person looked at: the next call goes on from there. */
+  lastId: string | null;
   matched: number;
   no_match: number;
   already_linked: number;
@@ -25,7 +27,9 @@ type ContactSummary = {
 
 const CARD = "rounded-[12px] border bg-card p-4 shadow-sm";
 
-async function post<T>(url: string, body?: unknown): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+type PostResult<T> = { ok: true; data: T } | { ok: false; error: string };
+
+async function post<T>(url: string, body?: unknown): Promise<PostResult<T>> {
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -55,6 +59,36 @@ export function SyncHealthControls({ paused, failed }: { paused: boolean; failed
       return;
     }
     onDone(result.data);
+    router.refresh();
+  }
+
+  /** Goes through everyone still unlinked, one batch per call, adding up the counts as they come in. */
+  async function backfillContacts() {
+    setBusy("contacts");
+    setContacts(null);
+    let total: ContactSummary = { scanned: 0, lastId: null, matched: 0, no_match: 0, already_linked: 0, error: 0, remaining: 0 };
+    do {
+      const result: PostResult<ContactSummary> = await post<ContactSummary>(
+        "/api/sales/admin/ghl-backfill/backfill-contacts",
+        total.lastId ? { afterId: total.lastId } : {},
+      );
+      if (!result.ok) {
+        toast.error(result.error);
+        break;
+      }
+      const batch = result.data;
+      total = {
+        scanned: total.scanned + batch.scanned,
+        lastId: batch.lastId,
+        matched: total.matched + batch.matched,
+        no_match: total.no_match + batch.no_match,
+        already_linked: total.already_linked + batch.already_linked,
+        error: total.error + batch.error,
+        remaining: batch.remaining,
+      };
+      setContacts(total);
+    } while (total.lastId);
+    setBusy(null);
     router.refresh();
   }
 
@@ -155,9 +189,7 @@ export function SyncHealthControls({ paused, failed }: { paused: boolean; failed
             <Button
               variant="outline"
               disabled={busy !== null}
-              onClick={() =>
-                run<ContactSummary>("contacts", "/api/sales/admin/ghl-backfill/backfill-contacts", undefined, setContacts)
-              }
+              onClick={() => void backfillContacts()}
             >
               {spinner("contacts")}
               Backfill contact ids

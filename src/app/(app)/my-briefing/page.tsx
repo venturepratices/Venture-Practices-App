@@ -1,9 +1,10 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, CalendarClock, CheckCircle2, FileCheck2, Sunrise, UserPlus } from "lucide-react";
 
 import { auth } from "@/lib/auth";
 import { getUserBriefingData, isUserBriefingEmpty } from "@/lib/daily-briefing";
+import { loadPermissions } from "@/lib/permissions";
 import { getTaskStatusOptions } from "@/lib/task-status";
 import { formatDate, startOfDay, todayDateString } from "@/lib/utils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +15,8 @@ import { TaskRow } from "@/components/tasks/task-row";
 export default async function MyBriefingPage({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
   const session = await auth();
   if (!session?.user) redirect("/login");
+  // A login that no longer counts (see the app layout) reads nothing.
+  if (!(await loadPermissions())) notFound();
 
   const { date } = await searchParams;
   const dateStr = date ?? todayDateString();

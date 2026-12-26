@@ -1,8 +1,9 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { ChevronLeft, ChevronRight, ListChecks } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
-import { loadPermissions, taskVisibilityFilter } from "@/lib/permissions";
+import { canAccessClient, loadPermissions, taskVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { getCompleteStatusId, getTaskStatusOptions } from "@/lib/task-status";
 import { getPriorityLevelOptions } from "@/lib/priority-level";
@@ -34,6 +35,7 @@ export default async function ClientTasksPage({
   searchParams: Promise<SearchParams>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const filterParams = await searchParams;
   const isBoard = filterParams.view === "board";
   const completionTab = filterParams.tab === "completed" ? "completed" : "active";
@@ -81,7 +83,7 @@ export default async function ClientTasksPage({
             skip: (page - 1) * LIST_PAGE_SIZE,
             take: LIST_PAGE_SIZE,
           }),
-      isBoard ? Promise.resolve(0) : prisma.task.count({ where: finalWhere }),
+      prisma.task.count({ where: finalWhere }),
       prisma.teamMember.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
       getTaskStatusOptions(),
       getPriorityLevelOptions(),
@@ -172,6 +174,12 @@ export default async function ClientTasksPage({
           </div>
         ) : null}
       </div>
+
+      {isBoard && totalCount > BOARD_TAKE_CEILING ? (
+        <p className="mt-4 text-xs text-muted-foreground">
+          Showing the newest {BOARD_TAKE_CEILING} of {totalCount}. Use List view or filters to see the rest.
+        </p>
+      ) : null}
 
       {!isBoard && totalCount > 0 ? (
         <div className="mt-4 flex items-center justify-between gap-4">

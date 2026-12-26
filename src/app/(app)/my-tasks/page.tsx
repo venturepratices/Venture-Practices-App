@@ -1,9 +1,10 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { CalendarCheck, ChevronLeft, ChevronRight } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
 import { auth } from "@/lib/auth";
-import { taskVisibilityFilter } from "@/lib/permissions";
+import { accessibleClientFilter, loadPermissions, taskVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { getCompleteStatusId, getTaskStatusOptions } from "@/lib/task-status";
 import { getPriorityLevelOptions } from "@/lib/priority-level";
@@ -53,6 +54,8 @@ const TASK_INCLUDE = {
 } as const;
 
 export default async function MyTasksPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  // A login that no longer counts (see the app layout) reads nothing.
+  if (!(await loadPermissions())) notFound();
   const session = await auth();
   const params = await searchParams;
   const isBoard = params.view === "board";
@@ -103,14 +106,31 @@ export default async function MyTasksPage({ searchParams }: { searchParams: Prom
     AND: [{ assignees: { some: { teamMemberId: userId ?? "" } } }, taskVisibilityFilter(userId), ...filterClauses],
   };
 
-  const [allAssignedTasks, filteredTasks, filteredCount, clients, teamMembers, statusOptions, priorityLevelOptions] = await Promise.all([
-    // Unfiltered — used only to derive "My Day", which is always the true
-    // today's-focus list regardless of whatever filters are set below.
+  // Must be computed in the app's own timezone (America/New_York), not the
+  // server's local time — Vercel's Node runtime defaults to UTC, and a
+  // raw `new Date().setHours(23,59,59,999)` would resolve "today" and
+  // "end of day" against UTC's calendar day instead. Since Eastern's day
+  // always ends before UTC's, any task due later in the Eastern afternoon/
+  // evening was already past that naive cutoff and got silently dropped
+  // from My Day, even though it correctly showed as "due today" everywhere
+  // else on this same page (found via a real user report + Sentry).
+  const endOfToday = endOfDay(todayDateString());
+  const clientWhere = await accessibleClientFilter("id");
+
+  const [myDayTasks, filteredTasks, filteredCount, clients, teamMembers, statusOptions, priorityLevelOptions] = await Promise.all([
+    // "My Day" ignores the filters below: it is always the true today's-focus
+    // list. Narrowed to due work in the query so the ceiling can't hide any.
     userId
       ? prisma.task.findMany({
-          where: { AND: [{ assignees: { some: { teamMemberId: userId } } }, taskVisibilityFilter(userId)] },
+          where: {
+            AND: [
+              { assignees: { some: { teamMemberId: userId } } },
+              taskVisibilityFilter(userId),
+              { statusId: { not: completeStatusId }, deadline: { lte: endOfToday } },
+            ],
+          },
           include: TASK_INCLUDE,
-          orderBy: { createdAt: "desc" },
+          orderBy: { deadline: "asc" },
           take: FIXED_SECTION_CEILING,
         })
       : Promise.resolve([]),
@@ -125,8 +145,8 @@ export default async function MyTasksPage({ searchParams }: { searchParams: Prom
             take: LIST_PAGE_SIZE,
           })
       : Promise.resolve([]),
-    userId && !isBoard ? prisma.task.count({ where: filteredWhere }) : Promise.resolve(0),
-    prisma.client.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    userId ? prisma.task.count({ where: filteredWhere }) : Promise.resolve(0),
+    prisma.client.findMany({ where: clientWhere, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.teamMember.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
     getTaskStatusOptions(),
     getPriorityLevelOptions(),
@@ -153,19 +173,6 @@ export default async function MyTasksPage({ searchParams }: { searchParams: Prom
     const qs = query.toString();
     return qs ? `/my-tasks?${qs}` : "/my-tasks";
   }
-
-  // Must be computed in the app's own timezone (America/New_York), not the
-  // server's local time — Vercel's Node runtime defaults to UTC, and a
-  // raw `new Date().setHours(23,59,59,999)` would resolve "today" and
-  // "end of day" against UTC's calendar day instead. Since Eastern's day
-  // always ends before UTC's, any task due later in the Eastern afternoon/
-  // evening was already past that naive cutoff and got silently dropped
-  // from My Day, even though it correctly showed as "due today" everywhere
-  // else on this same page (found via a real user report + Sentry).
-  const endOfToday = endOfDay(todayDateString());
-  const myDayTasks = allAssignedTasks
-    .filter((task) => !task.statusOption.isComplete && task.deadline && new Date(task.deadline) <= endOfToday)
-    .sort((a, b) => (a.deadline && b.deadline ? +new Date(a.deadline) - +new Date(b.deadline) : 0));
 
   return (
     <div>
@@ -269,6 +276,12 @@ export default async function MyTasksPage({ searchParams }: { searchParams: Prom
           </div>
         ) : null}
       </div>
+
+      {isBoard && filteredCount > BOARD_TAKE_CEILING ? (
+        <p className="mt-4 text-xs text-muted-foreground">
+          Showing the newest {BOARD_TAKE_CEILING} of {filteredCount}. Use List view or filters to see the rest.
+        </p>
+      ) : null}
 
       {!isBoard && filteredCount > 0 ? (
         <div className="mt-4 flex items-center justify-between gap-4">

@@ -189,7 +189,7 @@ export async function listTasks(filters: ListTasksFilters) {
 }
 
 const EXCLUDED_ACTIVITY_ACTION_PREFIXES = ["credential_", "highlevel_"];
-const EXCLUDED_ACTIVITY_ENTITY_TYPES = ["ClientOrder"];
+const EXCLUDED_ACTIVITY_ENTITY_TYPES = ["ClientOrder", "gmail"];
 
 export async function listActivity(opts: { clientId?: string; limit?: number }) {
   const limit = Math.min(opts.limit ?? 20, 50);

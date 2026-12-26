@@ -3,9 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ChevronDown, Loader2, Plus, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
 
 import { CAMPAIGN_STAGE_LABELS, CAMPAIGN_STAGE_VALUES, type CampaignStageValue } from "@/lib/campaign-stage";
 import { ROLE_TAG_LABELS, ROLE_TAG_VALUES, type RoleTagValue } from "@/lib/role-tag";
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -70,7 +72,7 @@ export function TemplateEditor({ template }: { template: ProgramTemplateWithStag
 
   async function save() {
     setIsSaving(true);
-    const response = await fetch(`/api/program-templates/${template.id}`, {
+    const { error } = await sendChange(`/api/program-templates/${template.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -79,15 +81,21 @@ export function TemplateEditor({ template }: { template: ProgramTemplateWithStag
       }),
     });
     setIsSaving(false);
-    if (response.ok) router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   async function handleDelete() {
     if (!window.confirm(`Delete template "${template.name}"? This does not affect any in-flight programs.`)) return;
     setIsDeleting(true);
-    const response = await fetch(`/api/program-templates/${template.id}`, { method: "DELETE" });
+    const { error } = await sendChange(
+      `/api/program-templates/${template.id}`,
+      { method: "DELETE" },
+      "Couldn't delete this template. Try again."
+    );
     setIsDeleting(false);
-    if (response.ok) router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   return (
@@ -130,7 +138,7 @@ export function TemplateEditor({ template }: { template: ProgramTemplateWithStag
                       {task.daysBeforeMailDate != null ? (
                         <span className="shrink-0 text-xs text-muted-foreground">{task.daysBeforeMailDate}d before mail</span>
                       ) : null}
-                      <button onClick={() => removeTask(stage, index)} className="shrink-0 text-muted-foreground hover:text-destructive">
+                      <button aria-label={`Remove ${task.title}`} onClick={() => removeTask(stage, index)} className="shrink-0 text-muted-foreground hover:text-destructive">
                         <X className="size-3.5" />
                       </button>
                     </li>

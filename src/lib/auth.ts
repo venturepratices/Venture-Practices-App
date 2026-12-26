@@ -11,6 +11,8 @@ import {
   recordSuccessfulLogin,
   requestIp,
 } from "@/lib/login-lockout";
+import { passwordStamp } from "@/lib/password-stamp";
+import { safeEqualSecret } from "@/lib/secret-compare";
 
 const EIGHT_HOURS_MS = 8 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -38,6 +40,7 @@ async function checkPassword(email: string, password: string, remember: boolean)
       role: member.role,
       isAdmin: member.isAdmin,
       mustChangePassword: member.mustChangePassword,
+      passwordStamp: passwordStamp(member.passwordHash),
       isClientUser: false,
       remember,
     };
@@ -52,6 +55,7 @@ async function checkPassword(email: string, password: string, remember: boolean)
       name: clientUser.name,
       email: clientUser.email,
       mustChangePassword: clientUser.mustChangePassword,
+      passwordStamp: passwordStamp(clientUser.passwordHash),
       isClientUser: true,
       clientId: clientUser.clientId,
       remember,
@@ -60,6 +64,12 @@ async function checkPassword(email: string, password: string, remember: boolean)
 
   await bcrypt.compare(password, UNKNOWN_EMAIL_HASH);
   return null;
+}
+
+/** The two fields a live session is refreshed from, read from the account the token belongs to. */
+async function currentPasswordState(accountId: string, isClientUser: boolean) {
+  const query = { where: { id: accountId }, select: { passwordHash: true, mustChangePassword: true } };
+  return isClientUser ? prisma.clientUser.findUnique(query) : prisma.teamMember.findUnique(query);
 }
 
 export const { handlers, auth, signIn, signOut, unstable_update: updateSession } = NextAuth({
@@ -106,16 +116,6 @@ export const { handlers, auth, signIn, signOut, unstable_update: updateSession }
   ],
   callbacks: {
     async jwt({ token, user, trigger, session }) {
-      // Triggered by updateSession() (e.g. right after a successful password
-      // change) — patches the live token in place so the "must change
-      // password" gate clears immediately, instead of lingering until the
-      // next full sign-in the way isAdmin/role/etc. otherwise would.
-      const updatedMustChangePassword = (session as { user?: { mustChangePassword?: boolean } })?.user?.mustChangePassword;
-      if (trigger === "update" && typeof updatedMustChangePassword === "boolean") {
-        token.mustChangePassword = updatedMustChangePassword;
-        return token;
-      }
-
       if (user) {
         // Fresh sign-in: stamp the effective session lifetime based on "remember me".
         const remember = Boolean((user as { remember?: boolean }).remember);
@@ -124,6 +124,7 @@ export const { handlers, auth, signIn, signOut, unstable_update: updateSession }
         token.mustChangePassword = (user as { mustChangePassword?: boolean }).mustChangePassword;
         token.isClientUser = Boolean((user as { isClientUser?: boolean }).isClientUser);
         token.clientId = (user as { clientId?: string }).clientId;
+        token.passwordStamp = (user as { passwordStamp?: string }).passwordStamp;
         token.absoluteExpires = Date.now() + (remember ? THIRTY_DAYS_MS : EIGHT_HOURS_MS);
         return token;
       }
@@ -136,6 +137,25 @@ export const { handlers, auth, signIn, signOut, unstable_update: updateSession }
       if (typeof absoluteExpires === "number" && Date.now() > absoluteExpires) {
         return null;
       }
+
+      // Triggered by updateSession() (right after a successful password
+      // change) — patches the live token in place so the "must change
+      // password" gate clears immediately, instead of lingering until the
+      // next full sign-in the way isAdmin/role/etc. otherwise would.
+      //
+      // Any signed-in browser can also trigger this, by posting whatever it
+      // likes to /api/auth/session. So the flag is read from the database,
+      // and the password stamp is renewed only for a caller that already
+      // knows the new one, which only our server can work out. Otherwise a
+      // session ended by a password reset could simply renew itself.
+      if (trigger === "update") {
+        const account = token.sub ? await currentPasswordState(token.sub, Boolean(token.isClientUser)) : null;
+        if (!account) return null;
+        token.mustChangePassword = account.mustChangePassword;
+        const newStamp = passwordStamp(account.passwordHash);
+        const sentStamp = (session as { user?: { passwordStamp?: unknown } } | undefined)?.user?.passwordStamp;
+        if (typeof sentStamp === "string" && safeEqualSecret(sentStamp, newStamp)) token.passwordStamp = newStamp;
+      }
       return token;
     },
     async session({ session, token }) {
@@ -146,6 +166,7 @@ export const { handlers, auth, signIn, signOut, unstable_update: updateSession }
         session.user.mustChangePassword = token.mustChangePassword as boolean | undefined;
         session.user.isClientUser = token.isClientUser as boolean | undefined;
         session.user.clientId = token.clientId as string | undefined;
+        session.user.passwordStamp = token.passwordStamp as string | undefined;
       }
       return session;
     },

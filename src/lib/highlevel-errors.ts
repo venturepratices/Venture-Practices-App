@@ -27,6 +27,14 @@ export class HighLevelTokenUnreadableError extends Error {
   }
 }
 
+/** The daily call sync used up its time before this client was finished (or started). */
+export class CallSyncOutOfTimeError extends Error {
+  constructor() {
+    super("The daily call sync ran out of time");
+    this.name = "CallSyncOutOfTimeError";
+  }
+}
+
 export const HIGHLEVEL_TOKEN_SCOPES = [
   "conversations.readonly",
   "conversations/message.readonly",
@@ -56,6 +64,13 @@ export function describeSyncError(error: unknown): string {
       return `HighLevel is having trouble (${status}). Try again in a few minutes.`;
     }
     return `HighLevel answered with status ${status}. Try again, and tell an admin if it keeps happening.`;
+  }
+  if (error instanceof CallSyncOutOfTimeError) {
+    return "The daily call sync ran out of time before finishing this client. A later run picks it up.";
+  }
+  // What AbortSignal.timeout() raises when a request takes too long.
+  if (error instanceof Error && error.name === "TimeoutError") {
+    return "HighLevel did not answer in time. Try again in a few minutes.";
   }
   return "Sync failed for an unexpected reason. It has been recorded for the team.";
 }

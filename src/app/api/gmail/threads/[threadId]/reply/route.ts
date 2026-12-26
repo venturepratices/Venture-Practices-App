@@ -5,6 +5,7 @@ import { auth } from "@/lib/auth";
 import { sendReply } from "@/lib/gmail/client";
 import { allowGmailSend, humanizeRetry } from "@/lib/gmail/rate-limit";
 import { logGmailAction } from "@/lib/gmail/audit";
+import { requireUser, toErrorResponse } from "@/lib/permissions";
 
 const replySchema = z.object({
   to: z
@@ -26,6 +27,11 @@ export async function POST(
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
   }
 
   const { threadId } = await params;
@@ -75,14 +81,18 @@ export async function POST(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (message.includes("Not connected") || message.includes("scope")) {
+    if (
+      message.includes("Not connected") ||
+      message.includes("scope") ||
+      message.includes("Gmail connection expired")
+    ) {
       await logGmailAction(
         actor,
         "gmail.reply.denied",
         "Reply denied: not connected or missing scope",
         { reason: "not_connected_or_scope" }
       );
-      return NextResponse.json({ error: message }, { status: 409 });
+      return NextResponse.json({ error: message, needsConnect: true }, { status: 409 });
     }
     return NextResponse.json({ error: message }, { status: 502 });
   }

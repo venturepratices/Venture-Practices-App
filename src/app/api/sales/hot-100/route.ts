@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     const body = await readJson(request, addHotSchema);
     if (!body.ok) return failResponse(body);
 
-    const result = await addHotEntry(actor.userId, body.data, new Date());
+    const result = await addHotEntry(actor, body.data, new Date());
     if (!result.ok) {
       if (result.code === "FULL") {
         return NextResponse.json({ error: "Your Hot 100 is full.", code: "FULL" }, { status: 409 });

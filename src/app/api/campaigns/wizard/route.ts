@@ -68,7 +68,8 @@ export async function POST(request: Request) {
     async (tx) => {
       const campaigns = [];
       for (let i = 0; i < input.lengthMonths; i++) {
-        const mailDate = new Date(startMonth.getFullYear(), startMonth.getMonth() + i, input.mailDayOfMonth);
+        // A calendar date at UTC midnight, the same shape the campaign dialogs store.
+        const mailDate = new Date(Date.UTC(startMonth.getUTCFullYear(), startMonth.getUTCMonth() + i, input.mailDayOfMonth));
         const dueDates = computeCampaignDueDates(mailDate);
 
         const campaign = await tx.campaign.create({

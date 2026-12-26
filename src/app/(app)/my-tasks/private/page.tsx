@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { ChevronRight, Lock } from "lucide-react";
 
 import { auth } from "@/lib/auth";
+import { loadPermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { getTaskStatusOptions } from "@/lib/task-status";
 import { getPriorityLevelOptions } from "@/lib/priority-level";
@@ -28,6 +30,8 @@ export default async function PrivateTasksProjectsPage({
 }: {
   searchParams: Promise<{ tab?: string; priorityLevelId?: string }>;
 }) {
+  // A login that no longer counts (see the app layout) reads nothing.
+  if (!(await loadPermissions())) notFound();
   const session = await auth();
   const userId = session?.user?.id ?? null;
   const params = await searchParams;

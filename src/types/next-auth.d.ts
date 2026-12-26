@@ -11,6 +11,8 @@ declare module "next-auth" {
       isClientUser?: boolean;
       /** Only set when isClientUser is true — the one client this account may ever access. */
       clientId?: string;
+      /** Ties the session to the password it was made with (src/lib/password-stamp.ts). Missing on older sessions. */
+      passwordStamp?: string;
     } & DefaultSession["user"];
   }
 }
@@ -23,5 +25,6 @@ declare module "next-auth/jwt" {
     isClientUser?: boolean;
     clientId?: string;
     absoluteExpires?: number;
+    passwordStamp?: string;
   }
 }

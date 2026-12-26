@@ -1,12 +1,11 @@
-import { redirect } from "next/navigation";
-
 import { getClientUserSession } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { ClientIntakeForm } from "@/components/portal/client-intake-form";
+import { PortalSignedOut } from "@/components/portal/portal-signed-out";
 
 export default async function PortalIntakePage() {
   const clientUser = await getClientUserSession();
-  if (!clientUser) redirect("/login");
+  if (!clientUser) return <PortalSignedOut />;
 
   const [client, intake] = await Promise.all([
     prisma.client.findUnique({

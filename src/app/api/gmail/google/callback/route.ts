@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth";
 import { GMAIL_OAUTH_STATE_COOKIE } from "@/app/api/gmail/google/connect/route";
 import { exchangeCodeForTokens, saveConnection } from "@/lib/gmail/client";
 import { logGmailAction } from "@/lib/gmail/audit";
+import { loadPermissions } from "@/lib/permissions";
 
 function redirectToSettings(request: Request, params: Record<string, string>) {
   const url = new URL("/settings/gmail", request.url);
@@ -22,7 +23,7 @@ function redirectToSettings(request: Request, params: Record<string, string>) {
  */
 export async function GET(request: Request) {
   const session = await auth();
-  if (!session?.user?.id) {
+  if (!session?.user?.id || !(await loadPermissions())) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
 

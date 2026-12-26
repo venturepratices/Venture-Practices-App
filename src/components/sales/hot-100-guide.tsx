@@ -14,7 +14,7 @@ const TOC: { href: string; label: string }[] = [
   { href: "#do-this", label: "“Do this next” + streak" },
   { href: "#monday", label: "Monday Top 3" },
   { href: "#adding", label: "Adding and swapping" },
-  { href: "#settings", label: "Your Hot 100 settings" },
+  { href: "#settings", label: "What stays up to you" },
   { href: "#routine", label: "A realistic daily routine" },
   { href: "#scenarios", label: "Scenarios and FAQ" },
 ];
@@ -109,12 +109,11 @@ const SCORE_EXAMPLES: { name: string; note: string; score: number; heat: "hot" |
 ];
 
 const ROUTINE: { when: string; what: React.ReactNode }[] = [
-  { when: "7:30am", what: <><strong>Slack digest hits.</strong> Glance at your Top 3 and any accounts that went stale over the weekend. Takes 20 seconds.</> },
-  { when: "8:00am", what: <><strong>Open Hot 100</strong> (link in the digest). Start at #1. Read the &ldquo;Do this next&rdquo; bar. Do it, or decide you&rsquo;ll do it today.</> },
+  { when: "8:00am", what: <><strong>Open Hot 100.</strong> Start at #1. Read the &ldquo;Do this next&rdquo; bar. Do it, or decide you&rsquo;ll do it today.</> },
   { when: "Mid-morning", what: <><strong>Between calls, work your way down.</strong> Not to #100 &mdash; just until you&rsquo;ve touched 3&ndash;5 at the top. Hit Do it each time.</> },
   { when: "After lunch", what: <><strong>Scan the Warm band.</strong> Anyone slipping toward Stale? A 2-line, specific message is enough to keep the heat.</> },
   { when: "End of day", what: <><strong>5-minute cleanup.</strong> Drop anything stale 15+ days you can&rsquo;t name a reason to call. Add anything worth a slot.</> },
-  { when: "Monday only", what: <><strong>Pick your Top 3 for the week.</strong> Shows at the top of your list, in your digest, and on your Sales dashboard tile.</> },
+  { when: "Monday only", what: <><strong>Pick your Top 3 for the week.</strong> Shows at the top of your list.</> },
 ];
 
 const FAQ: { q: string; a: React.ReactNode }[] = [
@@ -141,12 +140,12 @@ const FAQ: { q: string; a: React.ReactNode }[] = [
       <>
         <p className="m-0">
           Both. The flame button shows on the lead panel too. When you later convert the lead to a deal, the Hot 100 entry
-          follows the deal &mdash; it doesn&rsquo;t drop off and you don&rsquo;t have to re-add it.
+          stays on the lead. Add the new deal with its own flame button, then drop the lead&rsquo;s entry.
         </p>
         <p className="mb-0 mt-2">
           <strong>Example:</strong> Marcus from Westside Smiles came in as a Marketing Inbox lead. You added him at #43.
-          Three days later you convert the lead &mdash; the entry still says Westside Smiles, still at #43, but now it
-          points to the deal.
+          Three days later you convert the lead. Open the new deal, hit the flame button, then drop the old #43 so
+          Westside Smiles only takes one slot.
         </p>
       </>
     ),
@@ -172,12 +171,12 @@ const FAQ: { q: string; a: React.ReactNode }[] = [
     a: (
       <>
         <p className="m-0">
-          Each person has their own list. By default, <strong>only admins</strong> can see other people&rsquo;s lists
-          &mdash; Robert can&rsquo;t look at Ben&rsquo;s, and Ben can&rsquo;t look at Robert&rsquo;s. If you want your
-          manager to be able to coach off your list without asking, change <em>Visibility</em> in your settings.
+          No. Each person has their own list, and <strong>only you</strong> can see yours. Admins can&rsquo;t open it
+          either. If you want your manager to coach off your list, share your screen.
         </p>
         <p className="mb-0 mt-2">
-          The Monday digest DM is always just yours. The team Sales channel never posts anyone&rsquo;s Hot 100.
+          Nothing from your Hot 100 is posted to Slack. What you log with <strong>Do it</strong> does show in that deal or
+          lead&rsquo;s History, like any other activity.
         </p>
       </>
     ),
@@ -187,8 +186,7 @@ const FAQ: { q: string; a: React.ReactNode }[] = [
     a: (
       <p className="m-0">
         Yes. The Top 3 strip just means &ldquo;the three I&rsquo;m committing to this week&rdquo; &mdash; you can set or
-        change them any day. If you set it Tuesday, the digest next Monday reminds you to pick fresh ones for the new
-        week.
+        change them any day. Next Monday the strip starts empty again, so you pick fresh ones for the new week.
       </p>
     ),
   },
@@ -347,7 +345,7 @@ export function HotHundredGuide() {
             <span className="ml-auto rounded-full bg-status-neutral px-2 py-0.5 text-[10.5px] font-bold text-status-neutral-foreground">15+ days</span>
           </h4>
           <p className="mt-1.5 mb-0 text-[12.5px] text-muted-foreground">
-            At risk of auto-drop. <em className="font-semibold text-foreground not-italic">Decide:</em> revive with a
+            Gone quiet. <em className="font-semibold text-foreground not-italic">Decide:</em> revive with a
             real reason to call, or drop so the slot can hold a real shot.
           </p>
         </div>
@@ -491,27 +489,25 @@ export function HotHundredGuide() {
       </Callout>
 
       <SectionHeading n={8} id="settings">
-        Your Hot 100 settings
+        What stays up to you
       </SectionHeading>
-      <p className="text-muted-foreground">
-        Each person tunes these in <em>Sales settings &rarr; Hot 100</em>. Robert&rsquo;s don&rsquo;t affect Ben&rsquo;s.
-      </p>
+      <p className="text-muted-foreground">There is nothing to set up. Three things to know about how your list behaves.</p>
       <div className="mt-3 flex flex-col gap-2">
         {[
           {
-            title: "Auto-drop after N days stale",
-            body: "After this many days with no touch, the entry drops itself so the slot opens up. Default 30.",
-            value: "30 days",
+            title: "Stale accounts stay until you drop them",
+            body: "Nothing leaves your list just because it went quiet. The one exception: if the deal or lead is deleted, or handed to someone whose records you can’t see, its entry disappears and the slot opens up.",
+            value: "You decide",
           },
           {
-            title: "Visibility",
-            body: "Who can see your Hot 100. Admins always can; the default is “admins only” so your list isn’t a performance review for the whole team.",
-            value: "Admins only",
+            title: "Your list is private",
+            body: "Nobody else can open your Hot 100, admins included.",
+            value: "Only you",
           },
           {
-            title: "Monday digest",
-            body: "Slack DM at 7am Monday summarizing your Top 3 and any accounts that went stale over the weekend.",
-            value: "On",
+            title: "No reminders",
+            body: "Hot 100 does not message you in Slack. Open the page to see what went stale and to pick your Top 3.",
+            value: "Open the page",
           },
         ].map((s) => (
           <div key={s.title} className="flex items-center gap-3.5 rounded-lg border bg-card p-3.5">

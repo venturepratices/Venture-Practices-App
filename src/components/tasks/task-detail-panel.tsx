@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { CheckSquare, Copy, ExternalLink, Loader2, Lock, Pencil, Plus, Trash2, Users, X } from "lucide-react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -21,6 +22,7 @@ import { StatusPill } from "@/components/tasks/status-pill";
 import { TaskActivityDigest, TaskActivityTimeline } from "@/components/tasks/task-activity";
 import { StagePill } from "@/components/programs/stage-pill";
 import { TaskAssigneesPicker } from "@/components/tasks/task-assignees-picker";
+import { sendChange } from "@/components/send-change";
 import { NO_CAMPAIGN, draftWithClient, saveFailureMessage } from "@/components/tasks/task-draft";
 import { CAMPAIGN_STAGE_LABELS, CAMPAIGN_STAGE_VALUES, campaignLabel } from "@/lib/campaign-stage";
 import { stripHtml } from "@/lib/text-format";
@@ -107,6 +109,7 @@ export function TaskDetailPanel({ clients, teamMembers, currentUserId, statusOpt
   const [projects, setProjects] = useState<ProjectOption[] | null>(null);
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
   const [isAddingSubtask, setIsAddingSubtask] = useState(false);
+  const addingSubtaskRef = useRef(false);
   const [isPopulatingClients, setIsPopulatingClients] = useState(false);
   const [populateFeedback, setPopulateFeedback] = useState<string | null>(null);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -380,18 +383,26 @@ export function TaskDetailPanel({ clients, teamMembers, currentUserId, statusOpt
   }
 
   async function submitSubtask() {
-    if (!taskId || !newSubtaskTitle.trim()) return;
+    if (!taskId || !newSubtaskTitle.trim() || addingSubtaskRef.current) return;
+    addingSubtaskRef.current = true;
     setIsAddingSubtask(true);
-    const response = await fetch(`/api/tasks/${taskId}/subtasks`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: newSubtaskTitle.trim() }),
-    });
+    const { error } = await sendChange(
+      `/api/tasks/${taskId}/subtasks`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: newSubtaskTitle.trim() }),
+      },
+      "Couldn't add that subtask. Try again."
+    );
+    addingSubtaskRef.current = false;
     setIsAddingSubtask(false);
-    if (response.ok) {
-      setNewSubtaskTitle("");
-      refetchTask();
+    if (error) {
+      toast.error(error);
+      return;
     }
+    setNewSubtaskTitle("");
+    refetchTask();
   }
 
   async function populateWithAllClients() {

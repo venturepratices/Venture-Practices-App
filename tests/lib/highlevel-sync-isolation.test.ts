@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const prismaMock = vi.hoisted(() => ({
   clientHighLevelConnection: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
   conversationMessage: { upsert: vi.fn(), deleteMany: vi.fn(), findMany: vi.fn() },
-  highLevelCallSummary: { upsert: vi.fn() },
+  highLevelCallSummary: { upsert: vi.fn(), groupBy: vi.fn() },
 }));
 const decryptMock = vi.hoisted(() => vi.fn());
 
@@ -89,6 +89,19 @@ describe("syncClientConversations: calls first, each part on its own", () => {
     expect(warnings[0]).toContain("conversations/message.readonly");
     // A part worked, so the "last synced" time moves.
     expect(prismaMock.clientHighLevelConnection.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts a time limit on every HighLevel request", async () => {
+    stubFetch({
+      search: () => json({ conversations: [callConversation] }),
+      messages: () => json({ messages: [] }),
+    });
+
+    await syncClientConversations("client-1", { force: true });
+
+    const calls = vi.mocked(fetch).mock.calls;
+    expect(calls.length).toBeGreaterThan(2);
+    for (const [, init] of calls) expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("runs the call part before any message is requested", async () => {
@@ -202,6 +215,7 @@ describe("syncClientConversations: calls first, each part on its own", () => {
 
 describe("syncCallsForAllConnectedClients: one client never stops the others", () => {
   beforeEach(() => {
+    prismaMock.highLevelCallSummary.groupBy.mockResolvedValue([]);
     prismaMock.highLevelCallSummary.upsert.mockResolvedValue({});
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
@@ -260,5 +274,54 @@ describe("syncCallsForAllConnectedClients: one client never stops the others", (
     expect(result.failures).toEqual([
       { clientId: "a", error: expect.stringMatching(/refused the token/i) },
     ]);
+  });
+
+  it("starts with the client refreshed longest ago, never-synced ones first", async () => {
+    prismaMock.clientHighLevelConnection.findMany.mockResolvedValue([
+      { clientId: "fresh", locationId: "loc-fresh", encryptedToken: "t" },
+      { clientId: "stale", locationId: "loc-stale", encryptedToken: "t" },
+      { clientId: "never", locationId: "loc-never", encryptedToken: "t" },
+    ]);
+    prismaMock.highLevelCallSummary.groupBy.mockResolvedValue([
+      { clientId: "fresh", _max: { lastSyncedAt: new Date("2026-12-20T00:00:00Z") } },
+      { clientId: "stale", _max: { lastSyncedAt: new Date("2026-12-01T00:00:00Z") } },
+    ]);
+    decryptMock.mockReturnValue("test-token");
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        asked.push(new URL(String(input)).searchParams.get("locationId") ?? "");
+        return json({ conversations: [] });
+      }),
+    );
+
+    await syncCallsForAllConnectedClients();
+
+    expect(asked).toEqual(["loc-never", "loc-stale", "loc-fresh"]);
+  });
+
+  it("stops before the 60 second cut-off and lists the clients it did not reach", async () => {
+    prismaMock.clientHighLevelConnection.findMany.mockResolvedValue([
+      { clientId: "slow", locationId: "loc-1", encryptedToken: "t" },
+      { clientId: "unreached", locationId: "loc-2", encryptedToken: "t" },
+    ]);
+    decryptMock.mockReturnValue("test-token");
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const fetchSpy = vi.fn(async () => {
+      clock.mockReturnValue(start + 45_000);
+      return json({ conversations: [] });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const result = await syncCallsForAllConnectedClients();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      clients: 2,
+      synced: 1,
+      failures: [{ clientId: "unreached", error: expect.stringMatching(/ran out of time/i) }],
+    });
   });
 });

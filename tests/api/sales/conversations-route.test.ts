@@ -22,6 +22,7 @@ type DealRow = {
     phoneKey: string | null;
     ghlContactId: string | null;
   } | null;
+  convertedFromLead?: { ghlContactId: string | null } | null;
 };
 
 type MsgRow = {
@@ -64,6 +65,7 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+const { prisma } = await import("@/lib/prisma");
 const { GET } = await import("@/app/api/deals/[dealId]/conversations/route");
 
 const ctx = (dealId: string) => ({ params: Promise.resolve({ dealId }) });
@@ -192,6 +194,46 @@ describe("GET /api/deals/[dealId]/conversations", () => {
     const res = await GET(req(), ctx("deal1"));
     const body = (await res.json()) as { gmailNeedsConnect: boolean };
     expect(body.gmailNeedsConnect).toBe(true);
+  });
+
+  it("marks gmailNeedsConnect when Google ended the connection", async () => {
+    authMock.mockResolvedValue({ user: { id: "u1", name: "DJ" } });
+    requireSalesUserMock.mockResolvedValue({ userId: "u1", isAdmin: true, seesAllDeals: true, via: "user" });
+    state.deal = DEAL_READY;
+    listThreadsMock.mockRejectedValue(new Error("Your Gmail connection expired. Reconnect."));
+    const res = await GET(req(), ctx("deal1"));
+    expect(await res.json()).toMatchObject({ gmailNeedsConnect: true, gmailWarning: null });
+  });
+
+  it("shows SMS for a deal whose HighLevel contact is only on the lead it came from", async () => {
+    authMock.mockResolvedValue({ user: { id: "u1", name: "DJ" } });
+    requireSalesUserMock.mockResolvedValue({ userId: "u1", isAdmin: true, seesAllDeals: true, via: "user" });
+    state.deal = {
+      ...DEAL_READY,
+      ghlContactId: null,
+      person: { ...DEAL_READY.person!, email: null, ghlContactId: null },
+      convertedFromLead: { ghlContactId: "ghl-lead" },
+    };
+    state.messages = [
+      {
+        ghlMessageId: "m1",
+        ghlConversationId: "c1",
+        ghlContactId: "ghl-lead",
+        contactName: "Dr. Giovanni Gonzalez",
+        channel: "SMS",
+        direction: "inbound",
+        subject: null,
+        body: "See you then.",
+        ghlTimestamp: new Date("2026-12-03T09:42:00.000Z"),
+      },
+    ];
+
+    const res = await GET(req(), ctx("deal1"));
+    const body = (await res.json()) as { items: Array<{ channel: string }> };
+
+    expect(body.items.map((i) => i.channel)).toEqual(["sms"]);
+    const [query] = vi.mocked(prisma.conversationMessage.findMany).mock.calls[0];
+    expect(query?.where?.OR).toEqual([{ ghlContactId: "ghl-lead" }]);
   });
 
   it("works with no person email + no ghlContactId (empty list, 200)", async () => {

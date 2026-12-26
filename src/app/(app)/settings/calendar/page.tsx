@@ -1,7 +1,9 @@
+import { notFound } from "next/navigation";
 import { CalendarDays } from "lucide-react";
 
 import { auth } from "@/lib/auth";
 import { isGoogleCalendarConfigured } from "@/lib/google-calendar";
+import { loadPermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { InfoTip } from "@/components/info-tip";
 import { CalendarConnectionCard } from "@/components/settings/calendar-connection-card";
@@ -11,6 +13,8 @@ export default async function CalendarSettingsPage({
 }: {
   searchParams: Promise<{ connected?: string; error?: string }>;
 }) {
+  // A login that no longer counts (see the app layout) reads nothing.
+  if (!(await loadPermissions())) notFound();
   const session = await auth();
   const params = await searchParams;
   const connection = session?.user?.id

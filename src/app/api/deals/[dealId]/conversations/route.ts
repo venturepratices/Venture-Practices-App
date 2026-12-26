@@ -62,6 +62,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ deal
           ghlContactId: true,
         },
       },
+      convertedFromLead: { select: { ghlContactId: true } },
     },
   });
   if (!deal) {
@@ -128,7 +129,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ deal
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes("Not connected.") || message.includes("Gmail read permission")) {
+        if (
+          message.includes("Not connected.") ||
+          message.includes("Gmail read permission") ||
+          message.includes("Gmail connection expired")
+        ) {
           gmailNeedsConnect = true;
         } else {
           gmailWarning = message;
@@ -138,7 +143,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ deal
   }
 
   // --- SMS: ConversationMessage joined to this deal via ghlContactId.
-  const ghlContactId = deal.ghlContactId ?? person?.ghlContactId ?? null;
+  //     Same fallback order as getGhlContactIdForDeal (src/lib/ghl/config.ts).
+  const ghlContactId =
+    deal.ghlContactId ?? person?.ghlContactId ?? deal.convertedFromLead?.ghlContactId ?? null;
   const smsPhoneKey = phoneKey(person?.phone ?? null);
   const since90 = new Date(Date.now() - SMS_LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
 

@@ -96,9 +96,9 @@ async function rowFor(
 
 export async function loadHotListView(actor: SalesActor, now: Date): Promise<HotListView> {
   const [entries, streak, mondayPinnedIds] = await Promise.all([
-    listHotEntries(actor.userId),
+    listHotEntries(actor),
     hotStreak(actor.userId, now),
-    getMondayPinnedIds(actor.userId, now),
+    getMondayPinnedIds(actor, now),
   ]);
   const pinned = new Set(mondayPinnedIds);
   const rows = await Promise.all(entries.map((entry) => rowFor(entry, actor, pinned, now)));

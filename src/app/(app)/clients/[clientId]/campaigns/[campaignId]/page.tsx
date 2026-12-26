@@ -6,7 +6,7 @@ import { canUseCapability, loadPermissions, requireClientAccess, taskVisibilityF
 import { prisma } from "@/lib/prisma";
 import { getTaskStatusOptions } from "@/lib/task-status";
 import { CAMPAIGN_STAGE_LABELS, CAMPAIGN_STAGE_VALUES, campaignLabel } from "@/lib/campaign-stage";
-import { formatDate as formatDateInTz } from "@/lib/utils";
+import { formatCalendarDate } from "@/lib/utils";
 import { ApplyTemplateDialog } from "@/components/programs/apply-template-dialog";
 import { AssetStatusPill } from "@/components/assets/asset-status-pill";
 import { CampaignStepper } from "@/components/programs/campaign-stepper";
@@ -20,7 +20,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 
 function formatDate(date: Date | null) {
-  return date ? formatDateInTz(date, { month: "long", day: "numeric", year: "numeric" }) : "Not set";
+  return date ? formatCalendarDate(date, { month: "long", day: "numeric", year: "numeric" }) : "Not set";
 }
 
 function formatCurrency(cents: number) {

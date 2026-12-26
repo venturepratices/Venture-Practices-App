@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { ChevronLeft, ChevronRight, ListChecks } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
@@ -39,12 +40,14 @@ export default async function AllTasksPage({ searchParams }: { searchParams: Pro
   // ANDed with any client filter above, so a scoped member can never widen
   // their view by passing a clientId they don't have access to.
   const perms = await loadPermissions();
-  if (perms && !perms.isAdmin && !perms.allClientsAccess) {
+  // A login whose staff record is gone sees nothing, not everything.
+  if (!perms) notFound();
+  if (!perms.isAdmin && !perms.allClientsAccess) {
     where.OR = [{ clientId: { in: [...perms.clientIds] } }, { clientId: null }];
   }
   const clientWhere = await accessibleClientFilter("id");
   const finalWhere: Prisma.TaskWhereInput = {
-    AND: [where, taskVisibilityFilter(perms?.userId ?? null), ...(searchClause ? [searchClause] : [])],
+    AND: [where, taskVisibilityFilter(perms.userId), ...(searchClause ? [searchClause] : [])],
   };
 
   const page = Math.max(1, Number.parseInt(params.page ?? "1", 10) || 1);
@@ -67,7 +70,7 @@ export default async function AllTasksPage({ searchParams }: { searchParams: Pro
           skip: (page - 1) * LIST_PAGE_SIZE,
           take: LIST_PAGE_SIZE,
         }),
-    isBoard ? Promise.resolve(0) : prisma.task.count({ where: finalWhere }),
+    prisma.task.count({ where: finalWhere }),
     prisma.client.findMany({ where: clientWhere, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.teamMember.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
     getTaskStatusOptions(),
@@ -148,6 +151,12 @@ export default async function AllTasksPage({ searchParams }: { searchParams: Pro
           </div>
         ) : null}
       </div>
+
+      {isBoard && totalCount > BOARD_TAKE_CEILING ? (
+        <p className="mt-4 text-xs text-muted-foreground">
+          Showing the newest {BOARD_TAKE_CEILING} of {totalCount}. Use List view or filters to see the rest.
+        </p>
+      ) : null}
 
       {!isBoard && totalCount > 0 ? (
         <div className="mt-4 flex items-center justify-between gap-4">

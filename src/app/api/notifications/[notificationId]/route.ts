@@ -1,12 +1,18 @@
 import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { requireUser, toErrorResponse } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 
 export async function PATCH(_request: Request, { params }: { params: Promise<{ notificationId: string }> }) {
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
   }
 
   const { notificationId } = await params;

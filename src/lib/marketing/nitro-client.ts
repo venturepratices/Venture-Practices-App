@@ -1,6 +1,7 @@
 import "server-only";
 
 import type {
+  EmailDraft,
   FetchDraftResult,
   SaveDraftError,
   SaveDraftErrorKind,
@@ -56,6 +57,7 @@ const MESSAGES: Record<SaveDraftErrorKind, string> = {
   api_unreachable: "Could not reach NitroSend. Try again in a moment.",
   rate_limited: "NitroSend is limiting requests. Wait a minute and try again.",
   flow_not_found: "That flow was not found in NitroSend.",
+  stale: "This email changed in NitroSend since you opened it. Reopen it and try again.",
   unknown: "NitroSend rejected the request.",
 };
 
@@ -63,6 +65,7 @@ function kindForStatus(status: number): SaveDraftErrorKind {
   if (status === 401) return "unauthorized";
   if (status === 403) return "forbidden";
   if (status === 404) return "flow_not_found";
+  if (status === 409) return "stale";
   if (status === 429) return "rate_limited";
   if (status >= 500) return "api_unreachable";
   return "unknown";
@@ -94,18 +97,9 @@ async function call(
       cache: "no-store",
     });
     if (!res.ok) {
-      const kind = res.status === 409 ? "unknown" : kindForStatus(res.status);
+      const kind = kindForStatus(res.status);
       console.error("[nitro-client] request failed", { endpoint, status: res.status });
-      return {
-        ok: false,
-        error: {
-          kind,
-          message:
-            res.status === 409
-              ? "This email changed in NitroSend since you opened it. Reopen it and try again."
-              : MESSAGES[kind],
-        },
-      };
+      return { ok: false, error: { kind, message: MESSAGES[kind] } };
     }
     try {
       return { ok: true, data: await res.json() };
@@ -157,6 +151,13 @@ function emailStepAt(steps: unknown[], stepIndex: number): JsonObject | null {
   return step;
 }
 
+function draftOf(step: JsonObject): EmailDraft {
+  return {
+    subject: typeof step.subject === "string" ? step.subject : "",
+    body: typeof step.body === "string" ? step.body : "",
+  };
+}
+
 const NOT_AN_EMAIL: SaveDraftError = {
   kind: "unknown",
   message: "That step is not an email in NitroSend.",
@@ -183,8 +184,7 @@ export async function getFlowEmail(
     content: {
       flowId,
       stepIndex,
-      subject: typeof step.subject === "string" ? step.subject : "",
-      body: typeof step.body === "string" ? step.body : "",
+      ...draftOf(step),
       updatedAt: flow.updatedAt,
     },
   };
@@ -200,7 +200,16 @@ export async function saveFlowEmailDraft(input: SaveDraftInput): Promise<SaveDra
   if (!current.ok) return { ok: false, error: current.error };
   const flow = parseFlow(current.data);
   if (!flow) return fail("unknown", MESSAGES.unknown);
-  if (!emailStepAt(flow.steps, input.stepIndex)) return { ok: false, error: NOT_AN_EMAIL };
+  const step = emailStepAt(flow.steps, input.stepIndex);
+  if (!step) return { ok: false, error: NOT_AN_EMAIL };
+
+  // The revision number below was read just now, so on its own it only covers
+  // the moment between this read and the write. Comparing the text covers the
+  // whole time the editor was open.
+  const live = draftOf(step);
+  if (live.subject !== input.before.subject || live.body !== input.before.body) {
+    return fail("stale", MESSAGES.stale);
+  }
 
   const steps = flow.steps.map((s, i) =>
     i === input.stepIndex && isObject(s)

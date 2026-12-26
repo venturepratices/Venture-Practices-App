@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PlugZap } from "lucide-react";
 
-import { canUseCapability, requireUser } from "@/lib/permissions";
+import { canAccessClient, canUseCapability, requireUser } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { syncClientConversations } from "@/lib/highlevel";
 import { loadCallsPageData } from "@/lib/calls/data";
@@ -28,6 +28,7 @@ export default async function CallsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
 
   if (!(await canUseCapability("canViewConversations"))) notFound();
 

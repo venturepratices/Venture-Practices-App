@@ -8,10 +8,12 @@ queries over that same data, not separate copies.
 
 Live app: deployed on Vercel, auto-deploys from `master`.
 
-For **why** things are built the way they are — feature history, decisions made along the
-way, and everything still planned — see [`AGENTS.md`](./AGENTS.md). This README is the
-practical "how do I run/deploy this" doc; [`ARCHITECTURE.md`](./ARCHITECTURE.md) covers the
-load-bearing patterns worth understanding before making non-trivial changes.
+This README is how to run and deploy the app. Then read:
+
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md): the patterns to follow before changing anything.
+- [`SESSION_NOTES.md`](./SESSION_NOTES.md): what is unfinished, parked or waiting on someone.
+- [`docs/`](./docs): the key register, Sales operator guides, a safety audit, and the build plans with
+  their history and decisions (`docs/superpowers/plans/`).
 
 ## Tech stack
 
@@ -24,7 +26,7 @@ load-bearing patterns worth understanding before making non-trivial changes.
 | UI | Tailwind CSS v4 + [Base UI](https://base-ui.com) primitives (shadcn-style, not Radix) |
 | File storage | Vercel Blob (two stores: archive/backups, and asset uploads) |
 | Hosting | Vercel — every push to `master` auto-deploys |
-| Integrations | Slack (notifications), HighLevel/LeadConnector (conversations + calls), Google Calendar (team availability), Sentry (error tracking) |
+| Integrations | Slack (notifications), HighLevel/LeadConnector (conversations + calls), Google Calendar (team availability), Gmail (lead email), NitroSend (marketing email drafts), Pipedrive (one-way copy), Sentry (error tracking) |
 
 ## Getting started
 
@@ -74,6 +76,9 @@ npm run dev        # start the dev server (Turbopack)
 npm run build      # prisma generate && prisma migrate deploy && next build
 npm run start      # run a production build locally
 npm run lint       # ESLint
+npm test           # Vitest, includes the security guard tests
+npm run build:ci   # build without applying migrations (what CI runs)
+npm run check:sales-secrecy  # after a build: no page outside Sales names Sales
 npx tsc --noEmit   # typecheck without emitting
 npx prisma studio  # browse the database in a GUI
 ```
@@ -109,9 +114,9 @@ redeploy an older commit, to a deployment from before it:
   HighLevel sync and Google Calendar sync stop). Outside a key change, values are saved in
   the format every version reads.
 
-Six cron jobs run on Vercel's scheduler (`vercel.json`): daily database backup, HighLevel
-data pruning, asset/task due-soon notifications, monthly storage-usage check, and daily
-Google Calendar sync. All are authenticated via a shared `CRON_SECRET` bearer token.
+Scheduled jobs run on Vercel's scheduler (`vercel.json`), all authenticated with a shared
+`CRON_SECRET` bearer token. The list is in
+[`ARCHITECTURE.md`](./ARCHITECTURE.md#background-jobs).
 
 ## Project structure
 
@@ -146,7 +151,7 @@ src/
 - **Optional integrations degrade silently.** If an env var for Slack/Sentry/Blob/etc. is
   unset, that feature just logs a warning and no-ops — it never throws or blocks a request.
   Follow this pattern for any new optional integration.
-- **Soft-delete over hard-delete.** Tasks, Campaigns, Projects, Client Notes, and Meeting
+- **Soft-delete over hard-delete.** Tasks, Campaigns, Workflows, Client Notes, and Meeting
   Notes all archive-then-delete rather than truly deleting — see `src/lib/archive.ts` and
   [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the pattern to follow for any new deletable model.
 - **Never commit real secrets.** `.env` is gitignored; `.env.example` documents every

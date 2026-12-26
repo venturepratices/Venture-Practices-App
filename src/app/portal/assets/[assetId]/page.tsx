@@ -1,10 +1,11 @@
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { DEFAULT_ANNOTATION_COLOR, type Annotation } from "@/lib/asset-annotation";
 import { getClientUserSession } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { AssetViewer, type ViewerComment } from "@/components/assets/asset-viewer";
 import type { ReviewerRow } from "@/components/assets/reviewer-panel";
+import { PortalSignedOut } from "@/components/portal/portal-signed-out";
 
 /**
  * Client-portal asset viewer (Slice 4b) — same <AssetViewer> component the
@@ -22,7 +23,7 @@ export default async function PortalAssetPage({
   searchParams: Promise<{ v?: string }>;
 }) {
   const clientUser = await getClientUserSession();
-  if (!clientUser) redirect("/login");
+  if (!clientUser) return <PortalSignedOut />;
 
   const { assetId } = await params;
   const { v } = await searchParams;

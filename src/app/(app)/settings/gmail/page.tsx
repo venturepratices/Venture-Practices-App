@@ -1,7 +1,9 @@
+import { notFound } from "next/navigation";
 import { Mail } from "lucide-react";
 
 import { auth } from "@/lib/auth";
 import { isGmailConfigured } from "@/lib/gmail/client";
+import { loadPermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { InfoTip } from "@/components/info-tip";
 import { GmailConnectionCard } from "@/components/settings/gmail-connection-card";
@@ -11,6 +13,8 @@ export default async function GmailSettingsPage({
 }: {
   searchParams: Promise<{ connected?: string; error?: string }>;
 }) {
+  // A login that no longer counts (see the app layout) reads nothing.
+  if (!(await loadPermissions())) notFound();
   const session = await auth();
   const params = await searchParams;
   const connection = session?.user?.id

@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { decryptSecret } from "@/lib/credential-crypto";
 import {
+  CallSyncOutOfTimeError,
   HighLevelApiError,
   HighLevelTokenUnreadableError,
   describeSyncError,
@@ -22,6 +23,7 @@ import {
 
 const HL_BASE = "https://services.leadconnectorhq.com";
 const HL_VERSION = "2021-07-28"; // required Version header for the v2 Conversations API
+const HL_TIMEOUT_MS = 15_000; // a stuck request must not hold a page or the daily job
 
 // --- Storage guardrail knobs (see the plan's "Automated storage guardrail"). ---
 // Storage is bounded by construction: every sync prunes the client back within
@@ -33,6 +35,11 @@ export const MAX_MESSAGES_PER_CLIENT = 2000; // hard ceiling on newest-kept rows
 export const SYNC_THROTTLE_MS = 60_000; // sync-on-view skips if we synced within this window
 const MAX_CONVERSATIONS_PER_SYNC = 50; // bound the per-sync fan-out (lean cache)
 const MAX_BODY_CHARS = 5000; // truncate long/HTML email bodies to keep storage small
+
+// The daily call sync stops itself here. Its route is killed at 60 seconds, and
+// a killed run reports nothing: this leaves room for one last request to time
+// out (15s) and for the failure report to be sent (2s).
+const DAILY_CALL_SYNC_BUDGET_MS = 42_000;
 
 // ---------------------------------------------------------------------------
 // API client
@@ -47,6 +54,7 @@ async function hlFetch(path: string, token: string): Promise<unknown> {
     },
     // Conversations are time-sensitive; never serve a stale cached fetch.
     cache: "no-store",
+    signal: AbortSignal.timeout(HL_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -295,9 +303,9 @@ async function syncMessages(
 }
 
 /** Call-detail half of the sync: status, tracking number and caller per call. */
-async function syncCalls(clientId: string, locationId: string, token: string): Promise<void> {
+async function syncCalls(clientId: string, locationId: string, token: string, deadline?: number): Promise<void> {
   const { syncHighLevelCalls } = await import("@/lib/highlevel-calls");
-  await syncHighLevelCalls({ clientId, locationId }, token);
+  await syncHighLevelCalls({ clientId, locationId }, token, deadline);
 }
 
 function decryptConnectionToken(encryptedToken: string): string {
@@ -385,22 +393,34 @@ function logPartFailure(part: "call-detail" | "message", clientId: string, error
  * global Calls page and Robert's weekly numbers stay current without anyone
  * having to open a client's tab first. Calls only (no message history), and
  * one client failing never stops the others.
+ *
+ * Clients go in order of who was refreshed longest ago, so when time runs out
+ * the ones left over are first in line next time. They are listed in
+ * `failures` too, which is what the cron route reports.
  */
 export async function syncCallsForAllConnectedClients(): Promise<{
   clients: number;
   synced: number;
   failures: Array<{ clientId: string; error: string }>;
 }> {
-  const connections = await prisma.clientHighLevelConnection.findMany({
-    select: { clientId: true, locationId: true, encryptedToken: true },
-  });
+  const deadline = Date.now() + DAILY_CALL_SYNC_BUDGET_MS;
+  const [connections, freshness] = await Promise.all([
+    prisma.clientHighLevelConnection.findMany({
+      select: { clientId: true, locationId: true, encryptedToken: true },
+    }),
+    // Not the connection's own lastSyncAt: this job never moves that one.
+    prisma.highLevelCallSummary.groupBy({ by: ["clientId"], _max: { lastSyncedAt: true } }),
+  ]);
+  const lastSynced = new Map(freshness.map((f) => [f.clientId, f._max.lastSyncedAt?.getTime() ?? 0]));
+  connections.sort((a, b) => (lastSynced.get(a.clientId) ?? 0) - (lastSynced.get(b.clientId) ?? 0));
 
   let synced = 0;
   const failures: Array<{ clientId: string; error: string }> = [];
   for (const conn of connections) {
     try {
+      if (Date.now() >= deadline) throw new CallSyncOutOfTimeError();
       const token = decryptConnectionToken(conn.encryptedToken);
-      await syncCalls(conn.clientId, conn.locationId, token);
+      await syncCalls(conn.clientId, conn.locationId, token, deadline);
       synced++;
     } catch (error) {
       failures.push({ clientId: conn.clientId, error: describeSyncError(error) });

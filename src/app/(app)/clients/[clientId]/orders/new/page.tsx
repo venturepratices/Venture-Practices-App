@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 
-import { canUseCapability } from "@/lib/permissions";
+import { canAccessClient, canUseCapability } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { OrderForm } from "@/components/orders/order-form";
 import { NewOrderStart } from "@/components/orders/new-order-start";
@@ -17,6 +17,7 @@ export default async function NewClientOrderPage({
   searchParams: Promise<{ fromOrderId?: string }>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const { fromOrderId } = await searchParams;
   if (!(await canUseCapability("canManageOrders"))) notFound();
 

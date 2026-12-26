@@ -1,4 +1,5 @@
 import { getGhlCreds, GhlApiError, hlGet } from "@/lib/ghl/client";
+import { emailKey, nameKey, phoneKey } from "@/lib/sales/contact-keys";
 
 // The only place the admin backfill routes touch the HighLevel client, so a
 // change to the client's shape is fixed here and nowhere else. These routes
@@ -30,12 +31,48 @@ export async function fetchGhlPipelines(): Promise<GhlPipeline[]> {
   }));
 }
 
-/** GET /contacts/ searched by one string (an email or a phone). The first match's id, or null. */
-export async function findGhlContactId(query: string): Promise<string | null> {
+type GhlContactHit = {
+  id: string;
+  email?: string | null;
+  phone?: string | null;
+  contactName?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+};
+
+/** GET /contacts/ searched by one string (an email or a phone). HighLevel's search is loose, so a hit proves nothing on its own. */
+async function searchContacts(query: string): Promise<GhlContactHit[]> {
   const data = (await hlGet(
-    `/contacts/?locationId=${encodeURIComponent(locationId())}&query=${encodeURIComponent(query)}&limit=2`,
-  )) as { contacts?: { id: string }[] } | null;
-  return data?.contacts?.[0]?.id ?? null;
+    `/contacts/?locationId=${encodeURIComponent(locationId())}&query=${encodeURIComponent(query)}&limit=20`,
+  )) as { contacts?: GhlContactHit[] } | null;
+  return data?.contacts ?? [];
+}
+
+const hitName = (hit: GhlContactHit) => nameKey(`${hit.firstName ?? ""}${hit.lastName ?? ""}`) ?? nameKey(hit.contactName ?? "");
+
+/**
+ * The HighLevel contact that is this person, or null when that is not certain:
+ * the one contact with exactly their email, else the one contact with exactly
+ * their phone. A practice shares its phone, so a phone match must carry the
+ * same name too. Two contacts with the same email or phone are never guessed between.
+ */
+export async function findGhlContactId(person: {
+  name: string;
+  email: string | null;
+  phone: string | null;
+}): Promise<string | null> {
+  const email = emailKey(person.email);
+  if (person.email && email) {
+    const hits = (await searchContacts(person.email)).filter((hit) => emailKey(hit.email) === email);
+    if (hits.length === 1) return hits[0].id;
+  }
+  const phone = phoneKey(person.phone);
+  if (person.phone && phone) {
+    const hits = (await searchContacts(person.phone)).filter((hit) => phoneKey(hit.phone) === phone);
+    const name = nameKey(person.name);
+    if (hits.length === 1 && name !== null && hitName(hits[0]) === name) return hits[0].id;
+  }
+  return null;
 }
 
 /** A refusal or failure from HighLevel as the message and status an admin route answers with. */

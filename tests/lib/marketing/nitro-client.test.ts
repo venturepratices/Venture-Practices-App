@@ -112,11 +112,23 @@ describe("saveFlowEmailDraft", () => {
     expect(init.body).not.toMatch(/publish|"status"|approval_state/);
   });
 
-  it("maps a 409 stale-revision to unknown with a reopen message", async () => {
+  it.each([
+    ["subject", { subject: "Rewritten subject", body: "Old body" }],
+    ["body", { subject: "Old subject", body: "Rewritten body" }],
+  ])("refuses to save over a %s someone else changed since the editor opened", async (_field, live) => {
+    fetchMock.mockResolvedValueOnce(json(200, { ...flow, steps: [flow.steps[0], { ...flow.steps[1], ...live }] }));
+    const r = await saveFlowEmailDraft(saveInput);
+    expect(r.ok).toBe(false);
+    expect(r.error?.kind).toBe("stale");
+    expect(r.error?.message).toMatch(/changed in NitroSend/);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // read only, no PATCH
+  });
+
+  it("maps a 409 stale-revision to stale with a reopen message", async () => {
     fetchMock.mockResolvedValueOnce(json(200, flow)).mockResolvedValueOnce(json(409, RAW_BODY));
     const r = await saveFlowEmailDraft(saveInput);
     expect(r.ok).toBe(false);
-    expect(r.error?.kind).toBe("unknown");
+    expect(r.error?.kind).toBe("stale");
     expect(r.error?.message).toMatch(/changed in NitroSend/);
     assertNoLeak(r);
   });

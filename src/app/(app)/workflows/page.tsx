@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { GitBranch, Plus } from "lucide-react";
 
-import { canUseCapability } from "@/lib/permissions";
+import { canUseCapability, loadPermissions, taskVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InfoTip } from "@/components/info-tip";
@@ -13,12 +13,14 @@ export default async function WorkflowsPage() {
   if (!(await canUseCapability("canViewWorkflows"))) notFound();
   const canManage = await canUseCapability("canManageWorkflows");
 
+  const visibleTasks = taskVisibilityFilter((await loadPermissions())?.userId ?? null);
   const [instances, templates] = await Promise.all([
     prisma.workflowInstance.findMany({
       where: { clientId: null },
       include: {
         client: { select: { id: true, name: true } },
         tasks: {
+          where: visibleTasks,
           select: {
             statusOption: { select: { isComplete: true } },
             workflowStageNumber: true,

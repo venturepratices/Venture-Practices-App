@@ -65,19 +65,36 @@ export async function POST(request: Request, { params }: { params: Promise<{ cli
     );
   }
 
-  await prisma.clientHighLevelConnection.upsert({
+  // A different location means the cached rows came from another account, often
+  // another client's, so they go. A new token alone clears nothing: first-time
+  // vs repeat callers is worked out from when each call was first saved here.
+  const previous = await prisma.clientHighLevelConnection.findUnique({
     where: { clientId },
-    create: {
-      clientId,
-      locationId: parsed.data.locationId,
-      encryptedToken,
-      webhookSecret: randomBytes(24).toString("hex"),
-    },
-    update: {
-      locationId: parsed.data.locationId,
-      encryptedToken,
-    },
+    select: { locationId: true },
   });
+  const locationChanged = previous !== null && previous.locationId !== parsed.data.locationId;
+
+  await prisma.$transaction([
+    ...(locationChanged
+      ? [
+          prisma.conversationMessage.deleteMany({ where: { clientId } }),
+          prisma.highLevelCallSummary.deleteMany({ where: { clientId } }),
+        ]
+      : []),
+    prisma.clientHighLevelConnection.upsert({
+      where: { clientId },
+      create: {
+        clientId,
+        locationId: parsed.data.locationId,
+        encryptedToken,
+        webhookSecret: randomBytes(24).toString("hex"),
+      },
+      update: {
+        locationId: parsed.data.locationId,
+        encryptedToken,
+      },
+    }),
+  ]);
 
   // Backfill so the tab isn't empty. Best-effort — the token already validated,
   // so a failure here shouldn't undo the (valid) connection.

@@ -8,7 +8,7 @@ import {
   campaignLabel,
   type CampaignStageValue,
 } from "@/lib/campaign-stage";
-import { formatDate as formatDateInTz } from "@/lib/utils";
+import { formatCalendarDate } from "@/lib/utils";
 
 const MONTH_WIDTH = 96;
 const LABEL_WIDTH = 140;
@@ -25,15 +25,15 @@ type TimelineCampaign = {
 type ScheduledCampaign = TimelineCampaign & { mailDate: Date; creativeDueDate: Date };
 
 function monthKey(date: Date) {
-  return date.getFullYear() * 12 + date.getMonth();
+  return date.getUTCFullYear() * 12 + date.getUTCMonth();
 }
 
 function monthLabel(date: Date) {
-  return formatDateInTz(date, { month: "short", year: "2-digit" });
+  return formatCalendarDate(date, { month: "short", year: "2-digit" });
 }
 
 function formatDate(date: Date) {
-  return formatDateInTz(date, { month: "short", day: "numeric", year: "numeric" });
+  return formatCalendarDate(date, { month: "short", day: "numeric", year: "numeric" });
 }
 
 /**
@@ -61,7 +61,7 @@ export function CampaignsTimeline({ campaigns, clientId }: { campaigns: Timeline
   const monthCount = maxKey - minKey + 1;
   const months = Array.from({ length: monthCount }, (_, i) => {
     const key = minKey + i;
-    return new Date(Math.floor(key / 12), key % 12, 1);
+    return new Date(Date.UTC(Math.floor(key / 12), key % 12, 1));
   });
   const trackWidth = monthCount * MONTH_WIDTH;
   const stageCount = CAMPAIGN_STAGE_VALUES.length;

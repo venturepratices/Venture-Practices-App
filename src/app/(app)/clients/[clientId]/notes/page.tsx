@@ -1,8 +1,10 @@
+import { notFound } from "next/navigation";
 import { NotebookText } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
+import { canAccessClient } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { endOfDay } from "@/lib/utils";
+import { endOfDay, startOfDay } from "@/lib/utils";
 import { InfoTip } from "@/components/info-tip";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ClientNoteFilters } from "@/components/clients/client-note-filters";
@@ -24,6 +26,7 @@ export default async function ClientNotesPage({
   searchParams: Promise<SearchParams>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const filters = await searchParams;
 
   const where: Prisma.ClientNoteWhereInput = { clientId };
@@ -31,7 +34,7 @@ export default async function ClientNotesPage({
   if (filters.authorId) where.authorId = filters.authorId;
   if (filters.from || filters.to) {
     where.createdAt = {
-      ...(filters.from ? { gte: new Date(filters.from) } : {}),
+      ...(filters.from ? { gte: startOfDay(filters.from) } : {}),
       ...(filters.to ? { lte: endOfDay(filters.to) } : {}),
     };
   }

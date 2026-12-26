@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { Mail, Plus, Sparkles } from "lucide-react";
 
-import { canUseCapability } from "@/lib/permissions";
+import { canAccessClient, canUseCapability } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -13,7 +13,8 @@ import { CampaignWizardDialog } from "@/components/programs/wizard/wizard-shell"
 
 export default async function ClientCampaignsPage({ params }: { params: Promise<{ clientId: string }> }) {
   const { clientId } = await params;
-  // Client-access is enforced by the layout; this adds the Direct Mail capability.
+  if (!(await canAccessClient(clientId))) notFound();
+  // The capability; client access was checked above.
   if (!(await canUseCapability("canViewDirectMail"))) notFound();
   const canManage = await canUseCapability("canManageDirectMail");
 

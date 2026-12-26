@@ -49,8 +49,9 @@ export function readHotEntries(data: unknown): HotEntry[] {
       text(entry.name) ?? text(entry.title) ?? text(deal?.title) ?? text(lead?.title) ?? "Untitled";
     out.push({
       id,
-      leadId: text(entry.leadId),
-      dealId: text(entry.dealId),
+      // The list route sends { kind, recordId }.
+      leadId: text(entry.leadId) ?? (entry.kind === "lead" ? text(entry.recordId) : null),
+      dealId: text(entry.dealId) ?? (entry.kind === "deal" ? text(entry.recordId) : null),
       rank: num(entry.rank) ?? 0,
       name,
       score,

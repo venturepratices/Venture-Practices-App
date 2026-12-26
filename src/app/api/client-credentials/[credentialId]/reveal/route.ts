@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import bcrypt from "bcryptjs";
 import { z } from "zod";
 
 import { auth } from "@/lib/auth";
 import { logActivity } from "@/lib/activity-log";
 import { decryptSecret } from "@/lib/credential-crypto";
+import { recheckPassword } from "@/lib/password-recheck";
 import { requireCapability, requireClientAccess, toErrorResponse } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 
@@ -16,7 +16,8 @@ const revealSchema = z.object({
  * The gated reveal action: requires the caller's OWN account password, not
  * the stored credential's password. This is what makes "re-enter your own
  * password" a meaningful, traceable gate — every reveal (success or not) is
- * logged, so there's an audit trail of who looked at what and when.
+ * logged, so there's an audit trail of who looked at what and when. Wrong
+ * passwords are limited like sign-ins are (see recheckPassword).
  */
 export async function POST(request: Request, { params }: { params: Promise<{ credentialId: string }> }) {
   const session = await auth();
@@ -47,9 +48,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ cre
   }
 
   const me = await prisma.teamMember.findUnique({ where: { id: session.user.id } });
-  const passwordMatches = me && (await bcrypt.compare(parsed.data.password, me.passwordHash));
+  const check = me && (await recheckPassword(me.id, parsed.data.password, me.passwordHash, request.headers));
+  if (check && !check.ok && check.lockedMessage) {
+    return NextResponse.json({ error: check.lockedMessage }, { status: 429 });
+  }
 
-  if (!passwordMatches) {
+  if (!check?.ok) {
     await logActivity({
       actorId: session.user.id,
       actorName: session.user.name ?? null,

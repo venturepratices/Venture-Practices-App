@@ -8,11 +8,12 @@ import { Input } from "@/components/ui/input";
 import type { MentionItem } from "@/components/ui/mention-list";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
 import { stripHtml } from "@/lib/text-format";
+import { todayDateString } from "@/lib/utils";
 
 export function NewMeetingNoteForm({ clientId, teamMembers }: { clientId: string; teamMembers: MentionItem[] }) {
   const router = useRouter();
   const [title, setTitle] = useState("");
-  const [meetingDate, setMeetingDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [meetingDate, setMeetingDate] = useState(() => todayDateString());
   const [transcript, setTranscript] = useState("");
   const [isPosting, setIsPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);

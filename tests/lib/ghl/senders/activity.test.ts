@@ -16,10 +16,15 @@ function setup(activity: Record<string, unknown> = {}) {
     dealId: "d1",
     leadId: null,
     personId: null,
+    deal: { pipeline: { kind: "SALES" } },
     owner: { ghlUserId: "u1" },
     ...activity,
   };
-  const salesActivity = { findUnique: vi.fn(async () => row), update: vi.fn(async () => ({})) };
+  const salesActivity = {
+    findUnique: vi.fn(async () => row),
+    findMany: vi.fn(async (_args: unknown) => [] as { ghlTaskId: string }[]),
+    update: vi.fn(async () => ({})),
+  };
   const salesDeal = {
     findUnique: vi.fn(async () => ({ ghlContactId: "c1", personId: "p1", person: { ghlContactId: "c1" }, convertedFromLead: null })),
   };
@@ -72,6 +77,7 @@ describe("sendActivity", () => {
 
   it("creates the task in its current state when a later kind arrives before any create", async () => {
     const { ctx, client } = setup({ ghlTaskId: null, doneAt: new Date() });
+    client.get.mockResolvedValue({ tasks: [] });
     client.post.mockResolvedValue({ id: "t7" });
     await sendActivity(makeRow("activity.completed", "d1", payload), ctx);
     expect(client.post.mock.calls[0][1]).toMatchObject({ completed: true });
@@ -101,6 +107,72 @@ describe("sendActivity", () => {
     await sendActivity(makeRow("deal.activity_added", "d1", payload, { ghlResponse: { task: { id: "earlier" } } }), ctx);
     expect(client.post).not.toHaveBeenCalled();
     expect(salesActivity.update).toHaveBeenCalledWith({ where: { id: "a1" }, data: { ghlTaskId: "earlier" } });
+  });
+
+  describe("when HighLevel may already have the task", () => {
+    const retried = { attempts: 1, lastAttemptAt: new Date() };
+    const saved = { id: "saved", title: "Call about proposal", dueDate: "2026-12-10T15:00:00.000Z" };
+
+    it("a retry links the task a timed-out call did save, and brings it up to date", async () => {
+      const { ctx, client, salesActivity } = setup({ ghlTaskId: null });
+      client.get.mockResolvedValue({ tasks: [{ ...saved, id: "later", dueDate: "2026-12-11T15:00:00.000Z" }, saved] });
+      await sendActivity(makeRow("deal.activity_added", "d1", payload, retried), ctx);
+      expect(client.get).toHaveBeenCalledWith("/contacts/c1/tasks");
+      expect(client.post).not.toHaveBeenCalled();
+      expect(salesActivity.update).toHaveBeenCalledWith({ where: { id: "a1" }, data: { ghlTaskId: "saved" } });
+      expect(client.put).toHaveBeenCalledWith("/contacts/c1/tasks/saved", {
+        title: "Call about proposal",
+        dueDate: "2026-12-10T15:00:00.000Z",
+        completed: false,
+      });
+    });
+
+    it("ticking it done while the create waits for its retry finds that same task", async () => {
+      const { ctx, client } = setup({ ghlTaskId: null, doneAt: new Date() });
+      client.get.mockResolvedValue({ tasks: [saved] });
+      await sendActivity(makeRow("activity.completed", "d1", payload), ctx);
+      expect(client.post).not.toHaveBeenCalled();
+      expect(client.put).toHaveBeenCalledWith("/contacts/c1/tasks/saved/completed", { completed: true });
+    });
+
+    it("a retry posts when the match belongs to another activity in the app", async () => {
+      const { ctx, client, salesActivity } = setup({ ghlTaskId: null });
+      client.get.mockResolvedValue({ tasks: [saved] });
+      salesActivity.findMany.mockResolvedValue([{ ghlTaskId: "saved" }]);
+      await sendActivity(makeRow("deal.activity_added", "d1", payload, retried), ctx);
+      expect(client.post).toHaveBeenCalledOnce();
+    });
+
+    it("sends nothing, and tries later, when HighLevel cannot say what is there", async () => {
+      const { ctx, client } = setup({ ghlTaskId: null });
+      expect(await sendActivity(makeRow("deal.activity_added", "d1", payload, retried), ctx)).toMatchObject({ ok: false, retryable: true });
+      expect(client.post).not.toHaveBeenCalled();
+    });
+
+    it("a first try posts straight away, with no extra read", async () => {
+      const { ctx, client } = setup({ ghlTaskId: null });
+      await sendActivity(makeRow("deal.activity_added", "d1", payload), ctx);
+      expect(client.get).not.toHaveBeenCalled();
+      expect(client.post).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("never makes a task for a delivery card, and still updates one HighLevel already holds", async () => {
+    const deal = { pipeline: { kind: "DELIVERY" } };
+    for (const kind of ["activity.completed", "activity.reopened", "activity.rescheduled", "activity.missed"]) {
+      const { ctx, client, outbox } = setup({ ghlTaskId: null, deal });
+      expect(await sendActivity(makeRow(kind, "d1", payload), ctx)).toMatchObject({
+        ok: true,
+        response: { skipped: expect.stringContaining("Delivery") },
+      });
+      expect(client.get).not.toHaveBeenCalled();
+      expect(client.post).not.toHaveBeenCalled();
+      expect(outbox.create).not.toHaveBeenCalled();
+    }
+
+    const known = setup({ deal, doneAt: new Date() });
+    await sendActivity(makeRow("activity.completed", "d1", payload), known.ctx);
+    expect(known.client.put).toHaveBeenCalledWith("/contacts/c1/tasks/t1/completed", { completed: true });
   });
 
   it("skips an activity with no deal, lead or person", async () => {

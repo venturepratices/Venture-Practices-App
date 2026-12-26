@@ -21,6 +21,11 @@ describe("HighLevelApiError", () => {
 });
 
 describe("describeSyncError", () => {
+  it("a request that took too long says HighLevel did not answer", () => {
+    const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    expect(describeSyncError(timeout)).toMatch(/did not answer in time/i);
+  });
+
   it("401: the token was refused, copy the whole token again", () => {
     const text = describeSyncError(new HighLevelApiError(401, "Invalid JWT"));
     expect(text).toMatch(/refused the token/i);

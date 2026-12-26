@@ -109,6 +109,12 @@ describe("SettingsView (server render)", () => {
     expect(html).toContain("Admins only.");
   });
 
+  it("shows none of the Hot 100 settings: nothing in the app acts on them yet", () => {
+    const hot = { hotAutoDropDays: 30, hotVisibility: "only_me" as const, hotMondayDigest: false };
+    const html = clean(renderToString(createElement(SettingsView, { assignment: ASSIGNMENT_OK, pipelines: PIPELINES, hot })));
+    for (const text of ["Hot 100", "Auto-drop", "Visibility", "Monday digest"]) expect(html, text).not.toContain(text);
+  });
+
   it("names the Who gets new leads card with both radios and every Sales member as a checkbox", () => {
     const html = renderView(ASSIGNMENT_OK);
     expect(html).toContain("Who gets new leads");
