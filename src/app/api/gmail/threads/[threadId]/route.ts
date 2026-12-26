@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth";
 import { getThread } from "@/lib/gmail/client";
 import { allowGmailRead, humanizeRetry } from "@/lib/gmail/rate-limit";
 import { logGmailView } from "@/lib/gmail/audit";
+import { requireUser, toErrorResponse } from "@/lib/permissions";
 
 export async function GET(
   request: Request,
@@ -12,6 +13,11 @@ export async function GET(
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
   }
 
   const { threadId } = await params;
@@ -45,7 +51,10 @@ export async function GET(
         { status: 409 }
       );
     }
-    if (message.includes("Gmail read permission was not granted")) {
+    if (
+      message.includes("Gmail read permission was not granted") ||
+      message.includes("Gmail connection expired")
+    ) {
       return NextResponse.json({ error: message, needsConnect: true }, { status: 409 });
     }
     return NextResponse.json({ error: message }, { status: 502 });

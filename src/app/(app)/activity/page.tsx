@@ -4,9 +4,9 @@ import { ChevronLeft, ChevronRight, History } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
 import { auth } from "@/lib/auth";
-import { accessibleClientFilter, canUseCapability, hiddenPrivateTaskIds } from "@/lib/permissions";
+import { accessibleClientFilter, canUseCapability, hiddenPrivateTaskIds, loadPermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { endOfDay, formatDateTime } from "@/lib/utils";
+import { endOfDay, formatDateTime, startOfDay, todayDateString } from "@/lib/utils";
 import { ActivityFilters } from "@/components/activity/activity-filters";
 import { InfoTip } from "@/components/info-tip";
 import { Button } from "@/components/ui/button";
@@ -28,11 +28,9 @@ type SearchParams = {
 
 function rangeStart(range?: string): Date | null {
   if (!range) return null;
+  // "Today" is the app's calendar day, not the server's.
+  if (range === "TODAY") return startOfDay(todayDateString());
   const start = new Date();
-  if (range === "TODAY") {
-    start.setHours(0, 0, 0, 0);
-    return start;
-  }
   if (range === "WEEK") {
     start.setDate(start.getDate() - 7);
     return start;
@@ -57,7 +55,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   if (params.clientId) where.clientId = params.clientId;
   if (params.from || params.to) {
     where.createdAt = {
-      ...(params.from ? { gte: new Date(params.from) } : {}),
+      ...(params.from ? { gte: startOfDay(params.from) } : {}),
       ...(params.to ? { lte: endOfDay(params.to) } : {}),
     };
   } else {
@@ -72,6 +70,21 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   if (excludedTaskIds.length > 0) {
     where.NOT = { entityType: "Task", entityId: { in: excludedTaskIds } };
   }
+
+  // Limited staff see their own clients' entries plus the ones tied to no client.
+  // Under AND so the client dropdown can only narrow this, never widen it.
+  const perms = await loadPermissions();
+  if (!perms) notFound();
+  const limits: Prisma.ActivityLogWhereInput[] = [];
+  if (!perms.isAdmin && !perms.allClientsAccess) {
+    limits.push({ OR: [{ clientId: { in: [...perms.clientIds] } }, { clientId: null }] });
+  }
+  // Gmail entries name the lead or deal whose email was read, so they are for
+  // people with Sales access only.
+  if (!perms.isAdmin && !perms.caps.canUseSales) {
+    limits.push({ NOT: { entityType: "gmail" } });
+  }
+  if (limits.length > 0) where.AND = limits;
 
   const page = Math.max(1, Number.parseInt(params.page ?? "1", 10) || 1);
 

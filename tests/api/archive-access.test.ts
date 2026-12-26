@@ -526,6 +526,24 @@ describe("/archive page", () => {
     expect(where.OR).toEqual(SCOPED_TO_CLIENT_A);
   });
 
+  // The old status column stays at Next-Up on newer tasks, so filtering on it
+  // missed finished tasks. Rows show statusLabel; the filter has to match it.
+  it("filters by the status shown on each row, offering only statuses the viewer's archive has", async () => {
+    signInAsStaff({ clients: ["client-a"], caps: VIEW });
+    h.db.archivedTask.findMany.mockImplementation(async (args: { distinct?: string[] }) =>
+      args.distinct?.includes("statusLabel") ? [{ statusLabel: "Complete" }, { statusLabel: "Waiting on Print" }] : []
+    );
+
+    const elements = await renderPage(undefined, { status: "Complete" });
+
+    const [rowsQuery, , statusQuery] = h.db.archivedTask.findMany.mock.calls.map((call) => call[0]);
+    expect(rowsQuery.where.statusLabel).toBe("Complete");
+    expect(rowsQuery.where).not.toHaveProperty("status");
+    expect(statusQuery.where.OR).toEqual(SCOPED_TO_CLIENT_A);
+    expect(statusQuery.where.AND).toStrictEqual([VISIBLE_TO_STAFF]);
+    expect(named(elements, "ArchiveFilters")[0].props.statusLabels).toEqual(["Complete", "Waiting on Print"]);
+  });
+
   it("does not scope admins or all-clients staff", async () => {
     signInAsStaff({ isAdmin: true });
     await renderPage();

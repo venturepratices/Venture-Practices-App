@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { Mail, MapPin, Phone, Pencil, Globe } from "lucide-react";
 
-import { canUseCapability, isAdmin } from "@/lib/permissions";
+import { canAccessClient, canUseCapability, isAdmin } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -41,6 +41,7 @@ function InfoRow({ icon: Icon, value, href }: { icon: React.ComponentType<{ clas
 
 export default async function ClientInfoPage({ params }: { params: Promise<{ clientId: string }> }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const client = await prisma.client.findUnique({
     where: { id: clientId },
     include: {

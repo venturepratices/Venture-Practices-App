@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { requireUser, toErrorResponse } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { postSlackDM, resolveSlackUserId } from "@/lib/slack";
 
@@ -13,6 +14,11 @@ export async function POST() {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
   }
 
   const member = await prisma.teamMember.findUnique({

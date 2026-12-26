@@ -18,6 +18,7 @@ const logGmailActionMock = vi.fn();
 vi.mock("@/lib/auth", () => ({
   auth: vi.fn(async () => ({ user: { id: "u1", name: "Ben" } })),
 }));
+vi.mock("@/lib/permissions", () => ({ loadPermissions: async () => ({ userId: "u1" }) }));
 vi.mock("@/lib/gmail/client", () => ({
   exchangeCodeForTokens: exchangeCodeForTokensMock,
   saveConnection: saveConnectionMock,

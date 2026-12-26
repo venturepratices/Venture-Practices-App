@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 
 const SCOPES = ["https://www.googleapis.com/auth/calendar.freebusy"];
 const BUSY_WINDOW_DAYS = 30;
+const GOOGLE_TIMEOUT_MS = 10_000;
 
 function redirectUri(): string {
   const base = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
@@ -26,7 +27,15 @@ function getOAuth2Client() {
   if (!clientId || !clientSecret) {
     throw new Error("GOOGLE_CALENDAR_CLIENT_ID / GOOGLE_CALENDAR_CLIENT_SECRET are not set.");
   }
-  return new google.auth.OAuth2(clientId, clientSecret, redirectUri());
+  return new google.auth.OAuth2({
+    clientId,
+    clientSecret,
+    redirectUri: redirectUri(),
+    // The Team page waits on these calls, so none may hang. Applies to every
+    // request made with this client, token refresh included. No repeat after
+    // silence, or a refresh would wait three times over.
+    transporterOptions: { timeout: GOOGLE_TIMEOUT_MS, retryConfig: { noResponseRetries: 0 } },
+  });
 }
 
 export function isGoogleCalendarConfigured(): boolean {

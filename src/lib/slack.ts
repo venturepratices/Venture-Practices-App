@@ -12,7 +12,14 @@ import { prisma } from "@/lib/prisma";
  * shouldn't see its Slack channel either.
  */
 
-async function slackApi<T>(method: string, body: Record<string, unknown>): Promise<T | null> {
+// Slack is called while a save request waits, so a stalled Slack must not hold it.
+const SLACK_TIMEOUT_MS = 5_000;
+
+/**
+ * `timedOut` on the result means Slack never answered, so nobody knows whether
+ * the call went through. Never repeat a post because of it: it may be there.
+ */
+async function slackApi<T>(method: string, body: Record<string, unknown>): Promise<(T & { timedOut?: boolean }) | null> {
   const token = process.env.SLACK_BOT_TOKEN;
   if (!token) {
     console.warn(`SLACK_BOT_TOKEN not set — Slack API call skipped: ${method}`);
@@ -23,6 +30,7 @@ async function slackApi<T>(method: string, body: Record<string, unknown>): Promi
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SLACK_TIMEOUT_MS),
     });
     const data = (await res.json()) as T & { ok: boolean; error?: string };
     if (!data.ok) {
@@ -33,6 +41,9 @@ async function slackApi<T>(method: string, body: Record<string, unknown>): Promi
   } catch (error) {
     console.warn(`Slack API ${method} failed:`, error);
     Sentry.captureException(error, { extra: { slackMethod: method } });
+    if (error instanceof Error && error.name === "TimeoutError") {
+      return { ok: false, timedOut: true } as unknown as T & { timedOut: boolean };
+    }
     return null;
   }
 }
@@ -58,6 +69,7 @@ export async function resolveSlackUserId(teamMember: ResolvableTeamMember): Prom
   try {
     const res = await fetch(`https://slack.com/api/users.lookupByEmail?email=${encodeURIComponent(teamMember.email)}`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(SLACK_TIMEOUT_MS),
     });
     const data = (await res.json()) as { ok: boolean; user?: { id: string } };
     if (!data.ok || !data.user?.id) return null;
@@ -85,6 +97,7 @@ export async function isSlackAccountForEmail(slackUserId: string, email: string)
   try {
     const res = await fetch(`https://slack.com/api/users.lookupByEmail?email=${encodeURIComponent(email)}`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(SLACK_TIMEOUT_MS),
     });
     const data = (await res.json()) as { ok: boolean; user?: { id: string } };
     return data.ok === true && data.user?.id === slackUserId;
@@ -132,9 +145,14 @@ export async function mentionsOrNames(people: { id: string; name: string }[]): P
  * DMs a resolved Slack user id via chat.postMessage — passing a user id as
  * `channel` opens/uses that user's DM with the bot, no separate
  * conversations.open call needed.
+ *
+ * False means Slack did not take the message, so a caller may send it again
+ * later. A timeout answers true: it may well have arrived, and a missed digest
+ * is better than the same one twice.
  */
-export async function postSlackDM(slackUserId: string, text: string) {
-  await slackApi("chat.postMessage", { channel: slackUserId, text });
+export async function postSlackDM(slackUserId: string, text: string): Promise<boolean> {
+  const data = await slackApi<{ ok: boolean }>("chat.postMessage", { channel: slackUserId, text });
+  return data?.ok === true || data?.timedOut === true;
 }
 
 /** Posts once to a resolved channel id — the client's own channel, or the general fallback. */

@@ -23,7 +23,8 @@ export const patchHotSchema = z.strictObject({
 });
 
 export const reorderSchema = z.strictObject({
-  order: z.array(idSchema).max(100),
+  // Above the cap of 100: entries that were hidden (a deal reassigned away) can come back to a full list.
+  order: z.array(idSchema).max(200),
 });
 
 export const doItSchema = z.strictObject({

@@ -63,6 +63,9 @@ export function isUserBriefingEmpty(data: UserBriefingData): boolean {
  * src/app/api/cron/daily-briefing/route.ts) and rendered on the linked
  * report page — the two share this one query so they never disagree.
  * Returns null if the client doesn't exist (caller should 404).
+ *
+ * A shared report, so private tasks are left out for everyone, their creator
+ * included (My Briefing still shows them): the page and the channel counts agree.
  */
 export async function getClientBriefingData(clientId: string, dateStr: string): Promise<ClientBriefingData | null> {
   const client = await prisma.client.findUnique({ where: { id: clientId }, select: { id: true, name: true } });
@@ -75,17 +78,17 @@ export async function getClientBriefingData(clientId: string, dateStr: string): 
 
   const [dueToday, overdue, completedRecently, inReviewAssets] = await Promise.all([
     prisma.task.findMany({
-      where: { clientId, statusId: { not: completeId }, deadline: { gte: dayStart, lte: dayEnd } },
+      where: { clientId, isPrivate: false, statusId: { not: completeId }, deadline: { gte: dayStart, lte: dayEnd } },
       include: BRIEFING_TASK_INCLUDE,
       orderBy: { deadline: "asc" },
     }),
     prisma.task.findMany({
-      where: { clientId, statusId: { not: completeId }, deadline: { lt: dayStart } },
+      where: { clientId, isPrivate: false, statusId: { not: completeId }, deadline: { lt: dayStart } },
       include: BRIEFING_TASK_INCLUDE,
       orderBy: { deadline: "asc" },
     }),
     prisma.task.findMany({
-      where: { clientId, statusId: completeId, updatedAt: { gte: sinceYesterday, lte: dayEnd } },
+      where: { clientId, isPrivate: false, statusId: completeId, updatedAt: { gte: sinceYesterday, lte: dayEnd } },
       include: BRIEFING_TASK_INCLUDE,
       orderBy: { updatedAt: "desc" },
     }),

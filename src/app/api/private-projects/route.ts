@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { auth } from "@/lib/auth";
+import { requireUser, toErrorResponse } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 
 // Private projects have no admin/capability gating at all — every signed-in
@@ -18,6 +19,11 @@ export async function GET() {
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
+  }
 
   const projects = await prisma.privateProject.findMany({
     where: { ownerId: session.user.id },
@@ -32,6 +38,11 @@ export async function POST(request: Request) {
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  try {
+    await requireUser();
+  } catch (error) {
+    return toErrorResponse(error);
   }
 
   const body = await request.json().catch(() => null);

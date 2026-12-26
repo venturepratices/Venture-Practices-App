@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { ClientHighLevelConnection } from "@/generated/prisma/client";
-import { HighLevelApiError } from "@/lib/highlevel-errors";
+import { CallSyncOutOfTimeError, HighLevelApiError } from "@/lib/highlevel-errors";
 
 /**
  * HighLevel Calls — detail layer.
@@ -24,6 +24,7 @@ import { HighLevelApiError } from "@/lib/highlevel-errors";
 
 const HL_BASE = "https://services.leadconnectorhq.com";
 const HL_VERSION = "2021-07-28";
+const HL_TIMEOUT_MS = 15_000; // a stuck request must not hold a page or the daily job
 const PAGE_LIMIT = 100;
 const MAX_PAGES_PER_SYNC = 10; // cap at 1000 conversations per sync; dense sub-accounts page more frequently
 export const CALLS_SYNC_THROTTLE_MS = 60_000;
@@ -51,6 +52,7 @@ async function hlFetch(path: string, token: string): Promise<unknown> {
       Accept: "application/json",
     },
     cache: "no-store",
+    signal: AbortSignal.timeout(HL_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -119,10 +121,11 @@ export function parseConversationToCall(raw: unknown): CallRecord | null {
 }
 
 /** Pages through `/conversations/search` until an empty page or the cap. */
-async function fetchAllCallConversations(locationId: string, token: string): Promise<CallRecord[]> {
+async function fetchAllCallConversations(locationId: string, token: string, deadline: number): Promise<CallRecord[]> {
   const out: CallRecord[] = [];
   let startAfterDate: number | null = null;
   for (let page = 0; page < MAX_PAGES_PER_SYNC; page++) {
+    if (Date.now() >= deadline) throw new CallSyncOutOfTimeError();
     const qs = new URLSearchParams({ locationId, limit: String(PAGE_LIMIT) });
     if (startAfterDate) qs.set("startAfterDate", String(startAfterDate));
     const res = (await hlFetch(`/conversations/search?${qs.toString()}`, token)) as {
@@ -150,14 +153,19 @@ async function fetchAllCallConversations(locationId: string, token: string): Pro
  *
  * Throws on HL API errors (403, 401, network); the caller (sync-on-view, cron)
  * wraps in try/catch and still renders the existing cache.
+ *
+ * `deadline` (epoch ms) is for the daily job: past it the sync stops with
+ * CallSyncOutOfTimeError. Rows saved up to then stay saved.
  */
 export async function syncHighLevelCalls(
   conn: Pick<ClientHighLevelConnection, "clientId" | "locationId">,
   token: string,
+  deadline: number = Infinity,
 ): Promise<{ upserted: number; seen: number }> {
-  const records = await fetchAllCallConversations(conn.locationId, token);
+  const records = await fetchAllCallConversations(conn.locationId, token, deadline);
   let upserted = 0;
   for (const rec of records) {
+    if (Date.now() >= deadline) throw new CallSyncOutOfTimeError();
     await prisma.highLevelCallSummary.upsert({
       where: { ghlConversationId: rec.ghlConversationId },
       create: {
@@ -211,8 +219,9 @@ export type CallsWindowStats = {
 
 /**
  * Stats for the Calls view's summary tiles and tracking-number breakdown.
- * `start` is inclusive, `end` is exclusive. clientIds narrows to a subset;
- * leave empty/undefined to include every client the caller can read.
+ * `start` is inclusive, `end` is exclusive. clientIds narrows to a subset:
+ * undefined means every client, and an EMPTY list means none (a caller who may
+ * read none of the clients asked for), never "no filter".
  *
  * "First-time caller": a callerPhone whose earliest `firstSeenAt` is inside
  * the window. "Repeat caller": firstSeenAt before the window.
@@ -222,7 +231,7 @@ export async function getCallsStatsForWindow(
 ): Promise<CallsWindowStats> {
   const where = {
     lastCallAt: { gte: args.start, lt: args.end },
-    ...(args.clientIds && args.clientIds.length > 0 ? { clientId: { in: args.clientIds } } : {}),
+    ...(args.clientIds !== undefined ? { clientId: { in: args.clientIds } } : {}),
   };
   const [rows, trackingMap] = await Promise.all([
     prisma.highLevelCallSummary.findMany({
@@ -235,7 +244,7 @@ export async function getCallsStatsForWindow(
         clientId: true,
       },
     }),
-    args.clientIds && args.clientIds.length > 0
+    args.clientIds !== undefined
       ? prisma.highLevelTrackingNumber.findMany({
           where: { clientId: { in: args.clientIds } },
           select: { clientId: true, number: true, label: true },

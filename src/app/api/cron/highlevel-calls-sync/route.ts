@@ -28,6 +28,14 @@ export async function GET(request: Request) {
       console.warn(
         `[highlevel] daily call sync: ${result.failures.length} of ${result.clients} clients failed`
       );
+      // A partial failure still answers 200, so without this nobody is told.
+      // Client ids only: the error text stays out of Sentry.
+      await reportCronFailure(
+        "highlevel-calls-sync",
+        new Error(
+          `HighLevel call sync failed for ${result.failures.length} of ${result.clients} clients: ${result.failures.map((f) => f.clientId).join(", ")}`
+        )
+      );
     }
     // Every client failing is a failed run (shows red in Vercel); a partial
     // failure still returns the list so it can be read from the cron log.

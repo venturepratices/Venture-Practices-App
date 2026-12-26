@@ -4,7 +4,9 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { ArrowRight, Folder, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import { ColumnResizeHandle } from "@/components/ui/column-resize-handle";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -134,21 +136,23 @@ export function PlanningItemRow({
   }
 
   async function setStatus(status: string) {
-    await fetch(`/api/planning-items/${item.id}`, {
+    const { error } = await sendChange(`/api/planning-items/${item.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status }),
     });
-    router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   async function setFolder(folderId: string | null) {
-    await fetch(`/api/planning-items/${item.id}`, {
+    const { error } = await sendChange(`/api/planning-items/${item.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ folderId }),
     });
-    router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   async function remove() {

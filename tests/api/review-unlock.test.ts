@@ -64,10 +64,28 @@ async function unlock(body?: unknown) {
   return { status: response.status, json, cookie: cookie ? verifyGuestCookie(cookie) : null, rawCookie: cookie };
 }
 
+// The link row as the database holds it. findUnique and update both work on
+// it, and an increment is applied in one step, as Postgres does.
+let row: Link;
+
+function store(overrides: Partial<Link> = {}) {
+  row = link(overrides);
+  h.findUnique.mockImplementation(async () => ({ ...row }));
+}
+
+const count = { where: { id: "link-1" }, data: { failedPasswordAttempts: { increment: 1 } } };
+
 beforeEach(() => {
   vi.stubEnv("AUTH_SECRET", "auth-secret-for-tests-0123456789abcdef");
   h.findUnique.mockReset();
-  h.update.mockReset().mockResolvedValue({});
+  h.update.mockReset().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+    const { failedPasswordAttempts: attempts, ...rest } = data;
+    if (attempts !== undefined) {
+      row.failedPasswordAttempts = typeof attempts === "number" ? attempts : row.failedPasswordAttempts + 1;
+    }
+    Object.assign(row, rest);
+    return { ...row };
+  });
   h.jar.clear();
 });
 
@@ -77,7 +95,7 @@ afterEach(() => {
 
 describe("POST /api/review/[token]/unlock", () => {
   it("looks the link up by the token in the address only", async () => {
-    h.findUnique.mockResolvedValue(link());
+    store();
     await unlock({ password: PASSWORD });
     expect(h.findUnique).toHaveBeenCalledWith({ where: { token: TOKEN } });
   });
@@ -106,7 +124,7 @@ describe("POST /api/review/[token]/unlock", () => {
   });
 
   it("keeps who the guest already said they are when their cookie is for this link", async () => {
-    h.findUnique.mockResolvedValue(link());
+    store();
     h.jar.set(
       guestCookieName(TOKEN),
       signGuestCookie({ shareLinkId: "link-1", passwordVerified: false, guestReviewerId: "reviewer-7", iat: Date.now() })
@@ -141,21 +159,22 @@ describe("POST /api/review/[token]/unlock", () => {
   });
 
   it("answers 401 to a wrong password and counts it", async () => {
-    h.findUnique.mockResolvedValue(link({ failedPasswordAttempts: 3 }));
+    store({ failedPasswordAttempts: 3 });
     const result = await unlock({ password: "wrong" });
     expect(result).toMatchObject({ status: 401, json: { error: "Incorrect password." }, rawCookie: undefined });
-    expect(h.update).toHaveBeenCalledWith({ where: { id: "link-1" }, data: { failedPasswordAttempts: 4 } });
+    expect(h.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(count));
+    expect(row).toMatchObject({ failedPasswordAttempts: 4, lockedUntil: null });
   });
 
   it("counts a missing password as a wrong one", async () => {
-    h.findUnique.mockResolvedValue(link());
+    store();
     const result = await unlock({});
     expect(result).toMatchObject({ status: 401, json: { error: "Incorrect password." } });
-    expect(h.update).toHaveBeenCalledWith({ where: { id: "link-1" }, data: { failedPasswordAttempts: 1 } });
+    expect(row.failedPasswordAttempts).toBe(1);
   });
 
   it("locks the link on the tenth wrong password", async () => {
-    h.findUnique.mockResolvedValue(link({ failedPasswordAttempts: 9 }));
+    store({ failedPasswordAttempts: 9 });
     const result = await unlock({ password: "wrong" });
     expect(result).toMatchObject({ status: 429, json: { error: "Too many attempts. This link is temporarily locked." } });
     expect(h.update).toHaveBeenCalledWith({
@@ -164,8 +183,40 @@ describe("POST /api/review/[token]/unlock", () => {
     });
   });
 
+  it("still lets the right password in on the tenth try", async () => {
+    store({ failedPasswordAttempts: 9 });
+    expect((await unlock({ password: PASSWORD })).status).toBe(200);
+    expect(row).toMatchObject({ failedPasswordAttempts: 0, lockedUntil: null });
+  });
+
+  it("counts guesses sent all at once, so at most ten of them are ever checked", async () => {
+    store();
+    // Every request reads the link before any of them is counted.
+    const before = { ...row };
+    h.findUnique.mockImplementation(async () => ({ ...before }));
+    const compare = vi.spyOn(bcrypt, "compare");
+
+    const results = await Promise.all(Array.from({ length: 40 }, (_, i) => unlock({ password: `guess ${i}` })));
+
+    expect(compare.mock.calls.length).toBeLessThanOrEqual(10);
+    expect(results.every((r) => r.status === 401 || r.status === 429)).toBe(true);
+    expect(row.lockedUntil).toBeInstanceOf(Date);
+    compare.mockRestore();
+
+    h.findUnique.mockImplementation(async () => ({ ...row }));
+    expect((await unlock({ password: PASSWORD })).status).toBe(429);
+  });
+
+  it("refuses the right password when another guess locked the link a moment ago", async () => {
+    store();
+    const before = { ...row };
+    row.lockedUntil = new Date(Date.now() + 60_000);
+    h.findUnique.mockImplementation(async () => ({ ...before }));
+    expect(await unlock({ password: PASSWORD })).toMatchObject({ status: 429, rawCookie: undefined });
+  });
+
   it("lets the right password through, clears the count and sets the guest cookie", async () => {
-    h.findUnique.mockResolvedValue(link({ failedPasswordAttempts: 4 }));
+    store({ failedPasswordAttempts: 4 });
     const result = await unlock({ password: PASSWORD });
     expect(result.status).toBe(200);
     expect(result.json).toEqual({ ok: true });

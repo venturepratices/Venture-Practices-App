@@ -1,8 +1,8 @@
-import { redirect } from "next/navigation";
 import Link from "next/link";
 
 import { getClientUserSession } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import { PortalSignedOut } from "@/components/portal/portal-signed-out";
 import { StatusPillBase, type StatusTone } from "@/components/ui/status-pill";
 import { WorkflowPipeline } from "@/components/workflows/workflow-pipeline";
 import type { StagesSnapshot } from "@/lib/workflow-instance";
@@ -19,7 +19,7 @@ const STATUS_LABEL: Record<string, string> = { ACTIVE: "Active", COMPLETE: "Comp
  */
 export default async function PortalWorkflowsPage() {
   const clientUser = await getClientUserSession();
-  if (!clientUser) redirect("/login");
+  if (!clientUser) return <PortalSignedOut />;
 
   const instances = await prisma.workflowInstance.findMany({
     where: { clientId: clientUser.clientId, status: { not: "CANCELLED" } },

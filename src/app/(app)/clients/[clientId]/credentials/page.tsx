@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { KeyRound, Plus } from "lucide-react";
 
-import { canUseCapability } from "@/lib/permissions";
+import { canAccessClient, canUseCapability } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { Button } from "@/components/ui/button";
 import { CredentialFormDialog } from "@/components/clients/credential-form-dialog";
@@ -11,7 +11,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 
 export default async function ClientCredentialsPage({ params }: { params: Promise<{ clientId: string }> }) {
   const { clientId } = await params;
-  // Client-access is enforced by the layout; this adds the credentials capability.
+  if (!(await canAccessClient(clientId))) notFound();
+  // The capability; client access was checked above.
   if (!(await canUseCapability("canViewCredentials"))) notFound();
   const canManage = await canUseCapability("canManageCredentials");
   const canReveal = await canUseCapability("canRevealCredentials");

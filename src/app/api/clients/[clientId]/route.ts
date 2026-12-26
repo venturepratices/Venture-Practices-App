@@ -78,11 +78,8 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ c
     );
   }
 
-  const campaignIds = (await prisma.campaign.findMany({ where: { clientId }, select: { id: true } })).map((c) => c.id);
-  for (const campaignId of campaignIds) {
-    await archiveCampaign(campaignId, session.user.id);
-  }
-
+  // Before anything changes: archiving a campaign unlinks its tasks, so the
+  // backup has to be taken first to still hold those links.
   const snapshot = await createDatabaseSnapshot();
   const backupResult = await writeBackupToBlob(snapshot, `${new Date(snapshot.createdAt).toISOString().slice(0, 10)}-pre-delete-client-${clientId}`);
   if (!backupResult.written) {
@@ -90,6 +87,11 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ c
       { error: "Couldn't take a safety backup before deleting (no Blob storage configured). Refusing to delete without one." },
       { status: 500 },
     );
+  }
+
+  const campaignIds = (await prisma.campaign.findMany({ where: { clientId }, select: { id: true } })).map((c) => c.id);
+  for (const campaignId of campaignIds) {
+    await archiveCampaign(campaignId, session.user.id);
   }
 
   await prisma.$transaction([
@@ -101,7 +103,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ c
         entityId: clientId,
         entityLabel: client.name,
         action: "deleted",
-        description: `${session.user.name ?? "Someone"} permanently deleted client "${client.name}" and all of its data (notes, assets, workflows, campaigns, orders, credentials, etc.). A safety backup was taken first: ${backupResult.pathname}.`,
+        description: `${session.user.name ?? "Someone"} permanently deleted client "${client.name}" and all of its data (notes, assets, campaigns, orders, credentials, etc.). Its tasks and projects were kept as internal. A safety backup was taken first: ${backupResult.pathname}.`,
       },
     }),
     prisma.client.delete({ where: { id: clientId } }),

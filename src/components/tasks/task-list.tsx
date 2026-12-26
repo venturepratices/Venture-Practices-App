@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ListChecks, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import { ColumnVisibilityMenu } from "@/components/ui/column-visibility-menu";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -64,10 +66,22 @@ export function TaskList({
       return;
     }
     setIsArchiving(true);
-    await Promise.all([...selected].map((taskId) => fetch(`/api/tasks/${taskId}`, { method: "DELETE" })));
+    const results = await Promise.all(
+      [...selected].map(async (taskId) => ({
+        taskId,
+        ...(await sendChange(`/api/tasks/${taskId}`, { method: "DELETE" }, "")),
+      }))
+    );
     setIsArchiving(false);
-    setSelected(new Set());
-    router.refresh();
+    // Whatever was not archived stays selected, so it is clear which ones.
+    const failed = results.filter((r) => r.error !== null);
+    setSelected(new Set(failed.map((r) => r.taskId)));
+    if (failed.length > 0) {
+      const count = `${failed.length} task${failed.length === 1 ? "" : "s"} could not be archived`;
+      toast.error(failed[0].error ? `${count}: ${failed[0].error}` : count);
+    }
+    // Refreshing with no connection reloads the whole page and loses the message.
+    if (failed.length < results.length) router.refresh();
   }
 
   return (

@@ -1,9 +1,10 @@
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 
 import { getClientUserSession } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import { PortalSignedOut } from "@/components/portal/portal-signed-out";
 import { StatusPillBase, type StatusTone } from "@/components/ui/status-pill";
 import { WorkflowPipeline } from "@/components/workflows/workflow-pipeline";
 import type { StagesSnapshot } from "@/lib/workflow-instance";
@@ -19,7 +20,7 @@ const STATUS_LABEL: Record<string, string> = { ACTIVE: "Active", COMPLETE: "Comp
  */
 export default async function PortalWorkflowDetailPage({ params }: { params: Promise<{ instanceId: string }> }) {
   const clientUser = await getClientUserSession();
-  if (!clientUser) redirect("/login");
+  if (!clientUser) return <PortalSignedOut />;
 
   const { instanceId } = await params;
   const instance = await prisma.workflowInstance.findFirst({

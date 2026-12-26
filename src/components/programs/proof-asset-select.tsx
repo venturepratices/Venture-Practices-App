@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
+import { toast } from "sonner";
 
+import { sendChange } from "@/components/send-change";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const NO_ASSET = "__none__";
@@ -28,13 +30,14 @@ export function ProofAssetSelect({
   async function handleChange(value: string | null) {
     if (!value) return;
     setIsSaving(true);
-    await fetch(`/api/campaigns/${campaignId}`, {
+    const { error } = await sendChange(`/api/campaigns/${campaignId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ proofAssetId: value === NO_ASSET ? null : value }),
     });
     setIsSaving(false);
-    router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   return (

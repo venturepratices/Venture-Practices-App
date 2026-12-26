@@ -1,15 +1,16 @@
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 
 import { getClientUserSession } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { CAMPAIGN_STAGE_VALUES, campaignLabel, type CampaignStageValue } from "@/lib/campaign-stage";
-import { formatDate as formatDateInTz } from "@/lib/utils";
+import { formatCalendarDate } from "@/lib/utils";
+import { PortalSignedOut } from "@/components/portal/portal-signed-out";
 import { CampaignStepper } from "@/components/programs/campaign-stepper";
 
 function formatDate(date: Date | null) {
-  return date ? formatDateInTz(date, { month: "long", day: "numeric", year: "numeric" }) : "Not set";
+  return date ? formatCalendarDate(date, { month: "long", day: "numeric", year: "numeric" }) : "Not set";
 }
 
 function formatCurrency(cents: number) {
@@ -24,7 +25,7 @@ function formatCurrency(cents: number) {
  */
 export default async function PortalCampaignDetailPage({ params }: { params: Promise<{ campaignId: string }> }) {
   const clientUser = await getClientUserSession();
-  if (!clientUser) redirect("/login");
+  if (!clientUser) return <PortalSignedOut />;
 
   const { campaignId } = await params;
   const campaign = await prisma.campaign.findFirst({

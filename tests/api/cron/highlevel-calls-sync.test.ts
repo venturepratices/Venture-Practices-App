@@ -9,6 +9,9 @@ vi.mock("@/lib/highlevel", () => ({
   syncCallsForAllConnectedClients: (...args: unknown[]) => syncCallsForAllConnectedClients(...args),
 }));
 
+const reportCronFailure = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/cron-failure", () => ({ reportCronFailure }));
+
 const route = await import("@/app/api/cron/highlevel-calls-sync/route");
 
 const SECRET = "test-cron-secret-value";
@@ -30,6 +33,7 @@ describe("GET /api/cron/highlevel-calls-sync", () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     syncCallsForAllConnectedClients.mockReset();
+    reportCronFailure.mockReset();
   });
 
   it("refuses a request with no secret, and does not sync", async () => {
@@ -56,6 +60,7 @@ describe("GET /api/cron/highlevel-calls-sync", () => {
     const res = await route.GET(request(`Bearer ${SECRET}`));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, clients: 3, synced: 3, failures: [] });
+    expect(reportCronFailure).not.toHaveBeenCalled();
   });
 
   it("one client failing still answers 200 and lists the failure", async () => {
@@ -69,6 +74,11 @@ describe("GET /api/cron/highlevel-calls-sync", () => {
     const body = await res.json();
     expect(body.ok).toBe(true);
     expect(body.failures).toHaveLength(1);
+    // Green run, but Sentry hears about it: client ids, never the error text.
+    expect(reportCronFailure).toHaveBeenCalledTimes(1);
+    const [job, error] = reportCronFailure.mock.calls[0];
+    expect(job).toBe("highlevel-calls-sync");
+    expect((error as Error).message).toBe("HighLevel call sync failed for 1 of 3 clients: belmont");
   });
 
   it("every client failing is a failed run", async () => {

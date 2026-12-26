@@ -14,7 +14,15 @@ const authMock = vi.fn();
 vi.mock("@/lib/auth", () => ({ auth: () => authMock() }));
 
 const findUniqueMock = vi.fn();
-vi.mock("@/lib/prisma", () => ({ prisma: { teamMember: { findUnique: (...args: unknown[]) => findUniqueMock(...args) } } }));
+const taskFindManyMock = vi.fn();
+const archivedTaskFindManyMock = vi.fn();
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
+    teamMember: { findUnique: (...args: unknown[]) => findUniqueMock(...args) },
+    task: { findMany: (...args: unknown[]) => taskFindManyMock(...args) },
+    archivedTask: { findMany: (...args: unknown[]) => archivedTaskFindManyMock(...args) },
+  },
+}));
 
 const {
   requireUser,
@@ -23,6 +31,7 @@ const {
   requireClientAccess,
   accessibleClientFilter,
   taskVisibilityFilter,
+  hiddenPrivateTaskIds,
   toErrorResponse,
   PermissionError,
 } = await import("@/lib/permissions");
@@ -191,6 +200,38 @@ describe("taskVisibilityFilter", () => {
   it("matches non-private tasks OR the viewer's own private tasks — never someone else's private task", () => {
     const filter = taskVisibilityFilter("viewer-1");
     expect(filter).toEqual({ OR: [{ isPrivate: false }, { isPrivate: true, createdById: "viewer-1" }] });
+  });
+});
+
+describe("hiddenPrivateTaskIds", () => {
+  const archived = (originalTaskId: string, createdById: string | null) => ({
+    originalTaskId,
+    assignees: { list: [], isPrivate: true, createdById },
+  });
+
+  beforeEach(() => {
+    taskFindManyMock.mockReset().mockResolvedValue([{ id: "live-1" }]);
+    archivedTaskFindManyMock
+      .mockReset()
+      .mockResolvedValue([archived("gone-mine", "viewer-1"), archived("gone-theirs", "someone"), archived("gone-orphan", null)]);
+  });
+
+  it("also hides other people's deleted private tasks, but not the viewer's own", async () => {
+    expect((await hiddenPrivateTaskIds("viewer-1")).sort()).toEqual(["gone-orphan", "gone-theirs", "live-1"]);
+    expect(archivedTaskFindManyMock.mock.calls[0][0].where).toEqual({ assignees: { path: ["isPrivate"], equals: true } });
+  });
+
+  it("hides every private task, live or deleted, when there is no viewer", async () => {
+    expect((await hiddenPrivateTaskIds(null)).sort()).toEqual(["gone-mine", "gone-orphan", "gone-theirs", "live-1"]);
+    expect(taskFindManyMock.mock.calls[0][0].where).toEqual({ isPrivate: true });
+  });
+
+  it("asks for private tasks whose creator has left, which a plain 'not me' filter misses in SQL", async () => {
+    await hiddenPrivateTaskIds("viewer-1");
+    expect(taskFindManyMock.mock.calls[0][0].where).toEqual({
+      isPrivate: true,
+      OR: [{ createdById: null }, { createdById: { not: "viewer-1" } }],
+    });
   });
 });
 

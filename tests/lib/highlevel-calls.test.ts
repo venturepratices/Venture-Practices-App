@@ -161,6 +161,38 @@ describe("syncHighLevelCalls", () => {
   });
 });
 
+describe("syncHighLevelCalls limits", () => {
+  it("puts a time limit on the request", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ conversations: [] })));
+    await syncHighLevelCalls({ clientId: "c1", locationId: "loc-1" }, "pit");
+    expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    fetchMock.mockRestore();
+  });
+
+  it("stops saving once the deadline has passed", async () => {
+    let now = 1_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const call = (id: string) => ({ id, contactId: `c-${id}`, lastMessageType: "TYPE_CALL", lastCallTimestamp: 1794000000000 });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ conversations: [call("1"), call("2")] })));
+    prismaMock.highLevelCallSummary.upsert.mockImplementation(async () => {
+      now = 9_000;
+      return {};
+    });
+
+    await expect(syncHighLevelCalls({ clientId: "c1", locationId: "loc-1" }, "pit", 5_000)).rejects.toThrow(
+      /ran out of time/,
+    );
+
+    expect(prismaMock.highLevelCallSummary.upsert).toHaveBeenCalledTimes(1);
+    fetchMock.mockRestore();
+    clock.mockRestore();
+  });
+});
+
 describe("getCallsStatsForWindow", () => {
   const start = new Date("2026-11-11T00:00:00Z");
   const end = new Date("2026-11-18T00:00:00Z");
@@ -211,6 +243,26 @@ describe("getCallsStatsForWindow", () => {
     const byNumber = Object.fromEntries(stats.byTrackingNumber.map((t) => [t.number, t]));
     expect(byNumber["+17043973212"]).toMatchObject({ answered: 2, missed: 0 });
     expect(byNumber["+17042863058"]).toMatchObject({ answered: 0, missed: 2 });
+  });
+
+  it("an empty client list means no clients, never every client", async () => {
+    prismaMock.highLevelCallSummary.findMany.mockResolvedValue([]);
+    prismaMock.highLevelTrackingNumber.findMany.mockResolvedValue([]);
+
+    await getCallsStatsForWindow({ clientIds: [], start, end });
+
+    expect(prismaMock.highLevelCallSummary.findMany.mock.calls[0][0].where.clientId).toEqual({ in: [] });
+    expect(prismaMock.highLevelTrackingNumber.findMany.mock.calls[0][0].where).toEqual({ clientId: { in: [] } });
+  });
+
+  it("leaving the client list out covers every client", async () => {
+    prismaMock.highLevelCallSummary.findMany.mockResolvedValue([]);
+    prismaMock.highLevelTrackingNumber.findMany.mockResolvedValue([]);
+
+    await getCallsStatsForWindow({ start, end });
+
+    expect(prismaMock.highLevelCallSummary.findMany.mock.calls[0][0].where).not.toHaveProperty("clientId");
+    expect(prismaMock.highLevelTrackingNumber.findMany.mock.calls[0][0]).not.toHaveProperty("where");
   });
 
   it("falls back to '(unknown)' when a call row has no tracking number", async () => {

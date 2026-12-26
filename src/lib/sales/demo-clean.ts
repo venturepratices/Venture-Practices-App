@@ -236,6 +236,10 @@ export async function removeDemoData(
         await tx.salesFile.deleteMany({ where: { id: { in: ids("file") } } });
         await tx.salesActivity.deleteMany({ where: { id: { in: ids("activity") } } });
         await tx.salesNote.deleteMany({ where: { id: { in: ids("note") } } });
+        // Hot 100 rows on these deals and leads, everyone's: a dropped entry keeps its row, and the row blocks the delete.
+        await tx.hotListEntry.deleteMany({
+          where: { OR: [{ dealId: { in: ids("deal") } }, { leadId: { in: ids("lead") } }] },
+        });
         await tx.salesLead.deleteMany({ where: { id: { in: ids("lead") } } });
         await tx.salesDeal.deleteMany({ where: { id: { in: ids("deal") } } });
         await tx.salesPerson.deleteMany({ where: { id: { in: ids("person") } } });

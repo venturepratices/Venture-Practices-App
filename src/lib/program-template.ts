@@ -1,4 +1,4 @@
-import { normalizeDeadline } from "@/lib/utils";
+import { addDaysToDateString, deadlineFromDateInput } from "@/lib/utils";
 import type { Prisma } from "@/generated/prisma/client";
 import type { CampaignStageValue } from "@/lib/campaign-stage";
 import type { RoleTagValue } from "@/lib/role-tag";
@@ -35,8 +35,6 @@ export function resolveRoleTag(roleTag: RoleTagValue, bindings: RoleBindings): s
   return null;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 // Spawns one real Task per template task in the snapshot, attached to the
 // given campaign+stage, with its assignee resolved through the role bindings
 // and its deadline computed from the campaign's mailDate.
@@ -71,11 +69,12 @@ export async function spawnCampaignTasks(
       campaignId: params.campaignId,
       clientId: params.clientId,
       campaignStage: task.stage,
-      // Snapped onto the deadline convention (end of that day locally) so a
-      // template-spawned task shows the same day as a hand-picked one.
+      // mailDate is a calendar date at UTC midnight, so count back from its UTC
+      // day, then apply the deadline convention so a template-spawned task shows
+      // the same day as a hand-picked one.
       deadline:
         params.mailDate && task.daysBeforeMailDate != null
-          ? normalizeDeadline(new Date(params.mailDate.getTime() - task.daysBeforeMailDate * DAY_MS))
+          ? deadlineFromDateInput(addDaysToDateString(params.mailDate.toISOString().slice(0, 10), -task.daysBeforeMailDate))
           : null,
     })),
   });

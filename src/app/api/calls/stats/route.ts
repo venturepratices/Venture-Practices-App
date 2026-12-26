@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { requireUser, toErrorResponse } from "@/lib/permissions";
+import { requireCapability, toErrorResponse } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { getCallsStatsForWindow } from "@/lib/highlevel-calls";
 
@@ -8,7 +8,7 @@ import { getCallsStatsForWindow } from "@/lib/highlevel-calls";
  * Read API for the Calls view.
  *
  * Returns the weekly summary + tracking-number breakdown for one or more
- * clients the caller can read. Signed-in users only (admins + sales users);
+ * clients the caller can read. Needs canViewConversations, like the Calls page;
  * future Muse bot-key access is layered on top in a follow-up (see the
  * paused plan file for the project-wide BotKey design).
  *
@@ -20,7 +20,7 @@ import { getCallsStatsForWindow } from "@/lib/highlevel-calls";
  */
 export async function GET(request: Request) {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("canViewConversations");
 
     const url = new URL(request.url);
     const now = new Date();

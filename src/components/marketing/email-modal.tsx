@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import {
   CheckCircle2,
   ExternalLink,
@@ -11,7 +11,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { saveEmailDraftAction } from "@/app/(app)/marketing/follow-up-system/actions";
+import {
+  fetchEmailDraftAction,
+  saveEmailDraftAction,
+} from "@/app/(app)/marketing/follow-up-system/actions";
 import { EmailDiffView } from "@/components/marketing/email-diff-view";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -47,8 +50,11 @@ const ERROR_COPY: Record<SaveDraftErrorKind, string> = {
   api_unreachable: "Couldn't reach NitroSend. Check your connection and try again.",
   rate_limited: "NitroSend is busy. Wait a moment and try again.",
   flow_not_found: "That flow wasn't found in NitroSend.",
+  stale:
+    "This email changed in NitroSend since you opened it, so nothing was saved. Copy your text, then cancel and press Edit here again.",
   unknown: "Something went wrong saving. Nothing was changed. Try again.",
 };
+const LOAD_ERROR = "Couldn't load this email from NitroSend. Try again.";
 
 export function EmailModal({
   open,
@@ -72,15 +78,17 @@ export function EmailModal({
   const nitroUrl = safeExternalHref(nitroFlowUrl(sequence));
   const index = stepIndex ?? sequence.steps.indexOf(step);
 
-  const original = useMemo<EmailDraft>(
-    () => ({ subject: step.subject, body: step.body }),
-    [step.subject, step.body],
-  );
+  // What NitroSend holds right now, read when the editor opens. step.subject and
+  // step.body are a snapshot kept in our code and can be older, so an edit must
+  // never start from them.
+  const [original, setOriginal] = useState<EmailDraft>({ subject: "", body: "" });
   const [mode, setMode] = useState<Mode>("read");
   const [draft, setDraft] = useState<EmailDraft>(original);
   const [confirmedDrop, setConfirmedDrop] = useState(false);
   const [serverWantsConfirm, setServerWantsConfirm] = useState(false);
   const [pending, startTransition] = useTransition();
+  // Bumped on close and cancel, so an email still loading then can't open the editor.
+  const loadTicket = useRef(0);
 
   const diff = useMemo(
     () => (mode === "diff" ? diffEmail(original, draft) : null),
@@ -95,6 +103,7 @@ export function EmailModal({
   const needsConfirm = dropped.length > 0 || serverWantsConfirm;
 
   function reset() {
+    loadTicket.current += 1;
     setMode("read");
     setDraft(original);
     setConfirmedDrop(false);
@@ -104,6 +113,23 @@ export function EmailModal({
   function handleClose() {
     reset();
     onClose();
+  }
+
+  function startEdit() {
+    const ticket = ++loadTicket.current;
+    startTransition(async () => {
+      const res = await fetchEmailDraftAction(sequence.flowId, index).catch(() => null);
+      if (ticket !== loadTicket.current) return;
+      if (!res?.ok || !res.content) {
+        const kind = res?.error?.kind ?? "unknown";
+        toast.error(kind === "unknown" ? LOAD_ERROR : ERROR_COPY[kind]);
+        return;
+      }
+      const live = { subject: res.content.subject, body: res.content.body };
+      setOriginal(live);
+      setDraft(live);
+      setMode("edit");
+    });
   }
 
   function save() {
@@ -368,8 +394,10 @@ export function EmailModal({
                     size="sm"
                     className="pointer-coarse:min-h-10"
                     aria-label="Edit here"
-                    onClick={() => setMode("edit")}
+                    disabled={pending}
+                    onClick={startEdit}
                   >
+                    {pending && <Loader2 className="animate-spin" aria-hidden />}
                     Edit here
                   </Button>
                 )}

@@ -52,11 +52,44 @@ export function computeNextDeadline(
  * The new deadline is computed from the completed task's own deadline (not
  * today), keeping a fixed cadence — e.g. "every Monday" stays every Monday
  * even if this instance was completed late.
+ *
+ * The copy keeps the original's privacy and creator, or a private task would
+ * come back visible to everyone. It starts with an unticked checklist. Priority
+ * is deliberately not copied: the priority-auto-escalate cron raises it as a
+ * due date nears, and a copy would start every round already escalated.
+ *
+ * Returns null when this task's next occurrence already exists, so reopening a
+ * task and completing it again doesn't start a second series.
  */
 export async function maybeCreateNextOccurrence(task: Task) {
   if (!RECURRING_OCCURRENCES.includes(task.occurrence)) return null;
 
-  const currentAssignees = await prisma.taskAssignee.findMany({ where: { taskId: task.id } });
+  const deadline = computeNextDeadline(task.deadline, task.occurrence, task.customRecurrenceInterval, task.customRecurrenceUnit);
+
+  const [currentAssignees, links, subtasks] = await Promise.all([
+    prisma.taskAssignee.findMany({ where: { taskId: task.id } }),
+    prisma.taskLink.findMany({ where: { taskId: task.id }, orderBy: { createdAt: "asc" } }),
+    prisma.taskSubtask.findMany({ where: { taskId: task.id }, orderBy: { sequenceNumber: "asc" } }),
+  ]);
+  const assigneeIds = currentAssignees.map((a) => a.teamMemberId);
+
+  // Nothing on Task records which copy came from which task, so match on what
+  // a copy is made of. Privacy, creator and assignees are part of it: one
+  // person's task must never stop someone else's same-named one from repeating.
+  const existing = await prisma.task.findFirst({
+    where: {
+      title: task.title,
+      clientId: task.clientId,
+      occurrence: task.occurrence,
+      deadline,
+      isPrivate: task.isPrivate,
+      createdById: task.createdById,
+      assignees: { every: { teamMemberId: { in: assigneeIds } } },
+      AND: assigneeIds.map((teamMemberId) => ({ assignees: { some: { teamMemberId } } })),
+    },
+    select: { id: true },
+  });
+  if (existing) return null;
 
   return prisma.task.create({
     data: {
@@ -67,8 +100,14 @@ export async function maybeCreateNextOccurrence(task: Task) {
       customRecurrenceInterval: task.customRecurrenceInterval,
       customRecurrenceUnit: task.customRecurrenceUnit,
       statusId: "NEXT_UP",
-      deadline: computeNextDeadline(task.deadline, task.occurrence, task.customRecurrenceInterval, task.customRecurrenceUnit),
-      assignees: { create: currentAssignees.map((a) => ({ teamMemberId: a.teamMemberId })) },
+      deadline,
+      kind: task.kind,
+      isPrivate: task.isPrivate,
+      createdById: task.createdById,
+      privateProjectId: task.privateProjectId,
+      assignees: { create: assigneeIds.map((teamMemberId) => ({ teamMemberId })) },
+      links: { create: links.map((l) => ({ label: l.label, url: l.url })) },
+      subtasks: { create: subtasks.map((s) => ({ title: s.title, sequenceNumber: s.sequenceNumber, completed: false })) },
     },
     include: { assignees: { include: { teamMember: { select: { id: true, name: true } } } } },
   });

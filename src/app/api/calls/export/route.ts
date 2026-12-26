@@ -1,4 +1,5 @@
-import { requireUser, toErrorResponse } from "@/lib/permissions";
+import { requireCapability, toErrorResponse } from "@/lib/permissions";
+import { csvEscape } from "@/lib/calls/csv";
 import { loadCallsForExport } from "@/lib/calls/data";
 import { parseCallsQuery, rangeWindow } from "@/lib/calls/query";
 import { APP_TIME_ZONE } from "@/lib/utils";
@@ -6,12 +7,12 @@ import { APP_TIME_ZONE } from "@/lib/utils";
 /**
  * CSV export of the Calls view. Shares the filter parser with the page, so
  * whatever's on screen is whatever downloads. Capped at 5000 rows per export
- * (see loadCallsForExport). Signed-in users only; admins see every client,
- * non-admins see only the clients their ClientAccess rows allow.
+ * (see loadCallsForExport). Needs canViewConversations, like the page; admins
+ * see every client, non-admins see only the clients their ClientAccess rows allow.
  */
 export async function GET(request: Request) {
   try {
-    const actor = await requireUser();
+    const actor = await requireCapability("canViewConversations");
     const url = new URL(request.url);
     const raw: Record<string, string> = {};
     url.searchParams.forEach((v, k) => {
@@ -69,10 +70,4 @@ function rowsToCsv(rows: Awaited<ReturnType<typeof loadCallsForExport>>): string
     );
   }
   return lines.join("\n");
-}
-
-function csvEscape(v: string): string {
-  if (v === "") return "";
-  if (/[",\n\r]/.test(v)) return `"${v.replace(/"/g, '""')}"`;
-  return v;
 }

@@ -88,6 +88,15 @@ function escapeSlack(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/**
+ * escapeSlack() for field values and bullets, the two places callers put a real
+ * person tag from mentionOrName(). Only an exact `<@USERID>` survives, so
+ * `<!channel>`, `<!here>` and links still come out as plain text.
+ */
+function escapeSlackKeepingMentions(value: string): string {
+  return escapeSlack(value).replace(/&lt;(@[UW][A-Z0-9]+)&gt;/g, "<$1>");
+}
+
 type SlackBlock = Record<string, unknown>;
 
 export function buildSlackCard(card: SlackCard): {
@@ -134,14 +143,14 @@ export function buildSlackCard(card: SlackCard): {
       type: "section",
       fields: fields.map((f) => ({
         type: "mrkdwn",
-        text: `*${escapeSlack(truncate(f.label, 60))}*\n${escapeSlack(truncate(f.value, MAX_FIELD_CHARS))}`,
+        text: `*${escapeSlack(truncate(f.label, 60))}*\n${escapeSlackKeepingMentions(truncate(f.value, MAX_FIELD_CHARS))}`,
       })),
     });
   }
   if (bullets.length > 0) {
     blocks.push({
       type: "section",
-      text: { type: "mrkdwn", text: bullets.map((b) => `• ${escapeSlack(b)}`).join("\n") },
+      text: { type: "mrkdwn", text: bullets.map((b) => `• ${escapeSlackKeepingMentions(b)}`).join("\n") },
     });
   }
 

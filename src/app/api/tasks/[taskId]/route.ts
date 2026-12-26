@@ -454,6 +454,15 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ta
         await maybeAdvanceWorkflowStage(task.workflowInstanceId, session.user.id);
       }
     }
+
+    // Moving the last open task out of a stage finishes that stage too. Both
+    // helpers do nothing unless every task left in the current stage is done.
+    if (before.campaignId && (task.campaignId !== before.campaignId || task.campaignStage !== before.campaignStage)) {
+      await maybeAdvanceCampaignStage(before.campaignId, session.user.id);
+    }
+    if (before.workflowInstanceId && task.workflowInstanceId !== before.workflowInstanceId) {
+      await maybeAdvanceWorkflowStage(before.workflowInstanceId, session.user.id);
+    }
   }
 
   return NextResponse.json(task);
@@ -479,17 +488,24 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   await archiveTask(taskId, session.user.id);
 
   {
+    // A private task's title stays out of the log, which outlives the task
+    // row that hides it (see archiveTask).
     await logActivity({
       actorId: session.user.id,
       actorName: session.user.name ?? null,
       entityType: "Task",
       entityId: taskId,
-      entityLabel: task.title,
+      entityLabel: task.isPrivate ? "Private task" : task.title,
       clientId: task.clientId,
       action: "deleted",
-      description: `${session.user.name ?? "Someone"} archived task "${task.title}"`,
+      description: `${session.user.name ?? "Someone"} archived ${task.isPrivate ? "a private task" : `task "${task.title}"`}`,
     });
   }
+
+  // Deleting the last open task in a stage finishes that stage, same as
+  // completing it would.
+  if (task.campaignId) await maybeAdvanceCampaignStage(task.campaignId, session.user.id);
+  if (task.workflowInstanceId) await maybeAdvanceWorkflowStage(task.workflowInstanceId, session.user.id);
 
   return NextResponse.json({ ok: true });
 }

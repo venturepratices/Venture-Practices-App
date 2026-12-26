@@ -28,7 +28,11 @@ export interface NitroEmailContent extends EmailDraft {
 export interface SaveDraftInput {
   flowId: string;
   stepIndex: number;
-  /** The content the user started from. Used for the audit row. */
+  /**
+   * The content the user started from: the live email as read when the editor
+   * opened. A save is refused as `stale` when NitroSend no longer has it. Also
+   * used for the audit row.
+   */
   before: EmailDraft;
   /** The content the user wants to save. */
   after: EmailDraft;
@@ -51,6 +55,7 @@ export type SaveDraftErrorKind =
   | "api_unreachable"
   | "rate_limited"
   | "flow_not_found"
+  | "stale"
   | "unknown";
 
 export interface SaveDraftError {

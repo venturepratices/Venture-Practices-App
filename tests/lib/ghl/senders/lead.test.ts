@@ -7,6 +7,8 @@ import { makeCtx, makeRow } from "../helpers";
 function setup(lead: Record<string, unknown> = {}, extraDb: Record<string, unknown> = {}) {
   const row = {
     source: "Referral",
+    status: "OPEN",
+    archivedAt: null,
     ghlContactId: "c1",
     personId: "p1",
     person: { ghlContactId: "c1" },
@@ -36,7 +38,7 @@ describe("sendLead", () => {
   });
 
   it("tags the contact when a lead is archived or deleted, never deleting it", async () => {
-    const { ctx, client } = setup();
+    const { ctx, client } = setup({ status: "ARCHIVED" });
     await sendLead(makeRow("lead.archived", "l1"), ctx);
     await sendLead(makeRow("lead.deleted", "l1"), ctx);
     expect(client.post).toHaveBeenCalledTimes(2);
@@ -48,6 +50,24 @@ describe("sendLead", () => {
     const { ctx, client } = setup();
     await sendLead(makeRow("lead.restored", "l1"), ctx);
     expect(client.delete).toHaveBeenCalledWith("/contacts/c1/tags", { tags: ["sales-archived"] });
+  });
+
+  it("a late retry does not undo a newer archive or restore", async () => {
+    const restored = setup({ status: "OPEN" });
+    expect(await sendLead(makeRow("lead.archived", "l1", {}, { attempts: 1 }), restored.ctx)).toMatchObject({
+      ok: true,
+      response: { skipped: "lead is no longer archived" },
+    });
+    expect(restored.client.post).not.toHaveBeenCalled();
+
+    for (const now of [{ status: "ARCHIVED" }, { archivedAt: new Date() }]) {
+      const archived = setup(now);
+      expect(await sendLead(makeRow("lead.restored", "l1", {}, { attempts: 1 }), archived.ctx)).toMatchObject({
+        ok: true,
+        response: { skipped: "lead is archived again" },
+      });
+      expect(archived.client.delete).not.toHaveBeenCalled();
+    }
   });
 
   it("writes a mapped custom field to the contact", async () => {

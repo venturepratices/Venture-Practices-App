@@ -13,9 +13,10 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/activity-log", () => ({ logActivity: vi.fn() }));
 
 const removeFromChannels = vi.fn();
+const syncChannels = vi.fn(async (..._args: unknown[]) => undefined);
 vi.mock("@/lib/slack", () => ({
   removeTeamMemberFromAllClientChannels: (...args: unknown[]) => removeFromChannels(...args),
-  syncTeamMemberClientChannels: vi.fn(),
+  syncTeamMemberClientChannels: (...args: unknown[]) => syncChannels(...args),
 }));
 
 // The Sales tables that hold a Restrict link to a team member, and the column that holds it.
@@ -36,6 +37,7 @@ const salesCounts = Object.fromEntries(
   SALES_LINKS.map(([model]) => [model, vi.fn<(args: unknown) => Promise<number>>(async () => owned.get(model) ?? 0)]),
 ) as Record<SalesModel, CountMock>;
 const memberDelete = vi.fn();
+const hotDelete = vi.fn();
 const members = { target: { id: "m1", name: "Sarah K.", isAdmin: false }, adminCount: 2 };
 
 vi.mock("@/lib/prisma", () => ({
@@ -46,6 +48,8 @@ vi.mock("@/lib/prisma", () => ({
       count: async () => members.adminCount,
       delete: (...args: unknown[]) => memberDelete(...args),
     },
+    hotListEntry: { deleteMany: (...args: unknown[]) => hotDelete(...args) },
+    $transaction: (writes: Promise<unknown>[]) => Promise.all(writes),
     ...Object.fromEntries(SALES_LINKS.map(([model]) => [model, { count: (args: unknown) => salesCounts[model](args) }])),
   },
 }));
@@ -59,7 +63,9 @@ beforeEach(() => {
   members.adminCount = 2;
   requireAdminMock.mockReset().mockResolvedValue({ userId: "admin1", isAdmin: true });
   removeFromChannels.mockReset();
+  syncChannels.mockClear();
   memberDelete.mockReset();
+  hotDelete.mockReset();
   for (const count of Object.values(salesCounts)) count.mockClear();
 });
 
@@ -83,6 +89,19 @@ describe("deleteTeamMemberAction and Sales records", () => {
     }
     expect(removeFromChannels).toHaveBeenCalledWith("m1");
     expect(memberDelete).toHaveBeenCalledWith({ where: { id: "m1" } });
+    expect(syncChannels).not.toHaveBeenCalled();
+  });
+
+  it("deletes the person's own Hot 100 rows first: dropped ones stay in the table and would block the delete", async () => {
+    await deleteTeamMemberAction("m1");
+    expect(hotDelete).toHaveBeenCalledWith({ where: { userId: "m1" } });
+    expect(hotDelete.mock.invocationCallOrder[0]).toBeLessThan(memberDelete.mock.invocationCallOrder[0]);
+  });
+
+  it("puts the person back in their Slack channels when the delete fails, and still reports the failure", async () => {
+    memberDelete.mockRejectedValue(new Error("Foreign key constraint violated"));
+    await expect(deleteTeamMemberAction("m1")).rejects.toThrow("Foreign key constraint violated");
+    expect(syncChannels).toHaveBeenCalledWith("m1");
   });
 });
 

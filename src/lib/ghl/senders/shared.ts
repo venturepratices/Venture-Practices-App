@@ -70,6 +70,35 @@ export async function rememberCreate(ctx: SyncContext, row: GhlSyncOutbox, respo
     .catch(() => undefined);
 }
 
+/** Why nothing on a delivery card is sent. */
+export const DELIVERY_NOT_MIRRORED = "Delivery pipelines are not mirrored to HighLevel";
+
+/**
+ * True when HighLevel may already hold the note or task this row is about to create: the row was tried before
+ * (HighLevel can save it and still time out on us), or it is a later change to something whose own create never
+ * reported back. The caller then looks on the contact before posting, so a slow answer never makes a second copy.
+ */
+export function mayAlreadyExist(row: GhlSyncOutbox): boolean {
+  return row.lastAttemptAt !== null || row.attempts > 0 || !row.kind.endsWith("_added");
+}
+
+/** The notes or tasks on a contact. An answer that is not a list stops the row: sending blind could make a duplicate. */
+export async function listOnContact(ctx: SyncContext, path: string, key: "notes" | "tasks"): Promise<Json[]> {
+  const response = await ctx.client.get(path);
+  const list = (response as Json | null)?.[key];
+  if (!Array.isArray(list)) {
+    throw new GhlApiError(0, `HighLevel did not list the contact's ${key}, so nothing was sent (it could be a duplicate)`, true);
+  }
+  return list as Json[];
+}
+
+/** Text as compared between the app and HighLevel, which may hand it back with its own tags and spacing. */
+export function sameText(a: unknown, b: unknown): boolean {
+  const plain = (value: unknown) =>
+    typeof value === "string" ? value.replace(/<[^>]*>|&nbsp;|\s/g, "").replace(/&amp;/g, "&") : "";
+  return plain(a) !== "" && plain(a) === plain(b);
+}
+
 export function isUniqueViolation(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === "P2002";
 }

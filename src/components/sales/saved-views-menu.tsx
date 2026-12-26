@@ -25,7 +25,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -89,7 +88,10 @@ export function SavedViewsMenu({
           }
         />
         <DropdownMenuContent className="w-[min(calc(100vw-2rem),22rem)]">
-          <DropdownMenuLabel id="saved-views-heading">Saved views</DropdownMenuLabel>
+          {/* A plain div: DropdownMenuLabel throws unless it sits inside a DropdownMenuGroup. */}
+          <div id="saved-views-heading" className="px-1.5 py-1 text-xs font-medium text-muted-foreground">
+            Saved views
+          </div>
           {items.length === 0 ? (
             <div className="px-2 pb-2 text-[13px]">
               <p className="m-0 font-semibold">No saved views yet.</p>

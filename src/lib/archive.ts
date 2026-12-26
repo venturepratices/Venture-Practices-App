@@ -1,10 +1,25 @@
+import * as Sentry from "@sentry/nextjs";
 import { put } from "@vercel/blob";
 
-import type { Prisma } from "@/generated/prisma/client";
-import { archivedTaskAssigneeList, archivedTaskPrivacy, type ArchivedTaskPeople } from "@/lib/archived-task-snapshot";
+import { Prisma } from "@/generated/prisma/client";
+import {
+  archivedTaskAssigneeList,
+  archivedTaskPrivacy,
+  archivedTaskSettings,
+  type ArchivedTaskPeople,
+  type ArchivedTaskSettings,
+} from "@/lib/archived-task-snapshot";
 import { prisma } from "@/lib/prisma";
 import { sanitizeRichText } from "@/lib/rich-text-sanitize";
 import type { ArchivedAssigneeSnapshot, ArchivedCommentSnapshot, ArchivedLinkSnapshot, ArchivedSubtaskSnapshot } from "@/types/task";
+
+/** Replaces the text of a private task's activity log rows with neutral wording. */
+function wipePrivateTaskLog(tx: Prisma.TransactionClient, taskId: string) {
+  return tx.activityLog.updateMany({
+    where: { entityType: "Task", entityId: taskId },
+    data: { entityLabel: "Private task", description: "Activity on a private task", details: Prisma.DbNull },
+  });
+}
 
 /**
  * Deletes a live Task and writes a full denormalized snapshot to ArchivedTask
@@ -16,7 +31,12 @@ import type { ArchivedAssigneeSnapshot, ArchivedCommentSnapshot, ArchivedLinkSna
  *
  * The task's privacy and creator are kept with its assignees in the
  * `assignees` JSON column (see src/lib/archived-task-snapshot.ts), so a
- * private task stays private in the archive and after a restore.
+ * private task stays private in the archive and after a restore. The settings
+ * ArchivedTask has no columns for (custom repeat, priority, type, project and
+ * campaign links) are kept in that same object.
+ *
+ * A private task's activity log rows lose their text here, so its title does
+ * not stay in the log after the task is gone.
  */
 export async function archiveTask(taskId: string, deletedById: string | null) {
   const archived = await prisma.$transaction(async (tx) => {
@@ -36,7 +56,22 @@ export async function archiveTask(taskId: string, deletedById: string | null) {
       id: a.teamMemberId,
       name: a.teamMember.name,
     }));
-    const people: ArchivedTaskPeople = { list: assigneeSnapshots, isPrivate: task.isPrivate, createdById: task.createdById };
+    const people: ArchivedTaskPeople & ArchivedTaskSettings = {
+      list: assigneeSnapshots,
+      isPrivate: task.isPrivate,
+      createdById: task.createdById,
+      statusId: task.statusId,
+      customRecurrenceInterval: task.customRecurrenceInterval,
+      customRecurrenceUnit: task.customRecurrenceUnit,
+      priorityLevelId: task.priorityLevelId,
+      kind: task.kind,
+      privateProjectId: task.privateProjectId,
+      campaignId: task.campaignId,
+      campaignStage: task.campaignStage,
+      workflowInstanceId: task.workflowInstanceId,
+      workflowStageNumber: task.workflowStageNumber,
+      workflowTaskOrder: task.workflowTaskOrder,
+    };
 
     const archivedTask = await tx.archivedTask.create({
       data: {
@@ -73,6 +108,8 @@ export async function archiveTask(taskId: string, deletedById: string | null) {
       },
     });
 
+    if (task.isPrivate) await wipePrivateTaskLog(tx, task.id);
+
     await tx.task.delete({ where: { id: taskId } });
 
     return archivedTask;
@@ -82,11 +119,18 @@ export async function archiveTask(taskId: string, deletedById: string | null) {
   // connected via Vercel's OIDC integration, a BLOB_STORE_ID (the SDK resolves
   // the short-lived OIDC token itself from the Vercel runtime at call time).
   if (process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID) {
-    await put(`archive/${archived.id}.json`, JSON.stringify(archived, null, 2), {
-      access: "private",
-      addRandomSuffix: false,
-      contentType: "application/json",
-    });
+    // The task is already safely archived in Postgres by now, so a storage
+    // error must not look like a failed delete (or stop archiveWorkflowInstance
+    // halfway through a project's tasks).
+    try {
+      await put(`archive/${archived.id}.json`, JSON.stringify(archived, null, 2), {
+        access: "private",
+        addRandomSuffix: false,
+        contentType: "application/json",
+      });
+    } catch (error) {
+      Sentry.captureException(error, { extra: { archivedTaskId: archived.id } });
+    }
   } else {
     console.warn("No Blob credentials configured — archive durability mirror skipped for", archived.id);
   }
@@ -111,6 +155,12 @@ export async function archiveTask(taskId: string, deletedById: string | null) {
  * dropped too, except on a private task, which then stays private to the
  * person restoring it. A snapshot taken before privacy was stored comes back
  * public with no creator, as it did before (see archivedTaskPrivacy).
+ *
+ * Its repeat settings, priority and type come back too, and it rejoins its
+ * project, campaign or private project if that still exists. A project
+ * restored first counts: it keeps its original id (see
+ * restoreArchivedWorkflowInstance). Snapshots taken before these were stored
+ * come back without them.
  */
 export async function restoreArchivedTask(archivedTaskId: string, restoredById: string) {
   return prisma.$transaction(async (tx) => {
@@ -132,16 +182,35 @@ export async function restoreArchivedTask(archivedTaskId: string, restoredById: 
     const creatorId = people.createdById && existingIds.has(people.createdById) ? people.createdById : null;
     const createdById = creatorId ?? (isPrivate ? restoredById : null);
 
+    // Each linked row is re-attached only if it is still there. A private
+    // project also has to belong to whoever the task now belongs to.
+    const settings = archivedTaskSettings(archived);
+    const [priorityLevel, privateProject, campaign, workflowInstance] = await Promise.all([
+      settings.priorityLevelId
+        ? tx.priorityLevelOption.findUnique({ where: { id: settings.priorityLevelId }, select: { id: true } })
+        : null,
+      settings.privateProjectId && isPrivate
+        ? tx.privateProject.findUnique({ where: { id: settings.privateProjectId }, select: { id: true, ownerId: true } })
+        : null,
+      settings.campaignId ? tx.campaign.findUnique({ where: { id: settings.campaignId }, select: { id: true } }) : null,
+      settings.workflowInstanceId
+        ? tx.workflowInstance.findUnique({ where: { id: settings.workflowInstanceId }, select: { id: true } })
+        : null,
+    ]);
+
     // Resolve a live statusId for the restored task: prefer matching the
     // frozen label text (robust even if the original status option was
     // later renamed to something else with a different id), fall back to
-    // the enum key string (valid unless that exact option was deleted), and
+    // the stored status id, or on older snapshots the enum key string (valid
+    // unless that exact option was deleted), and
     // fall back again to whatever status sorts first if neither matches —
     // better than a hard crash on a rare, already-unusual restore path.
     const labelMatch = archived.statusLabel
       ? await tx.taskStatusOption.findFirst({ where: { label: archived.statusLabel }, select: { id: true } })
       : null;
-    const keyMatch = labelMatch ? null : await tx.taskStatusOption.findUnique({ where: { id: archived.status }, select: { id: true } });
+    const keyMatch = labelMatch
+      ? null
+      : await tx.taskStatusOption.findUnique({ where: { id: settings.statusId ?? archived.status }, select: { id: true } });
     const fallback = labelMatch ?? keyMatch ? null : await tx.taskStatusOption.findFirst({ orderBy: { sequenceNumber: "asc" }, select: { id: true } });
     const resolvedStatusId = labelMatch?.id ?? keyMatch?.id ?? fallback?.id ?? archived.status;
 
@@ -156,6 +225,19 @@ export async function restoreArchivedTask(archivedTaskId: string, restoredById: 
         deadline: archived.deadline,
         isPrivate,
         createdById,
+        customRecurrenceInterval: settings.customRecurrenceInterval,
+        customRecurrenceUnit: settings.customRecurrenceUnit,
+        priorityLevelId: priorityLevel?.id ?? null,
+        ...(settings.kind ? { kind: settings.kind } : {}),
+        privateProjectId: privateProject && privateProject.ownerId === createdById ? privateProject.id : null,
+        ...(campaign ? { campaignId: campaign.id, campaignStage: settings.campaignStage } : {}),
+        ...(workflowInstance
+          ? {
+              workflowInstanceId: workflowInstance.id,
+              workflowStageNumber: settings.workflowStageNumber,
+              workflowTaskOrder: settings.workflowTaskOrder,
+            }
+          : {}),
         assignees: { create: snapshotAssignees.filter((a) => existingIds.has(a.id)).map((a) => ({ teamMemberId: a.id })) },
       },
     });
@@ -197,6 +279,11 @@ export async function restoreArchivedTask(archivedTaskId: string, restoredById: 
         })),
       });
     }
+
+    // The old rows are hidden from others by this archive record (see
+    // hiddenPrivateTaskIds), and the restored task has a new id. Some can still
+    // hold the title: older archives, and rows logged after the archiving.
+    if (isPrivate) await wipePrivateTaskLog(tx, archived.originalTaskId);
 
     await tx.archivedTask.delete({ where: { id: archivedTaskId } });
 
@@ -351,6 +438,9 @@ export async function archiveWorkflowInstance(instanceId: string, deletedById: s
  * independently from the Tasks archive tab, same as any other archived task.
  * If the original client no longer exists, the instance is restored as
  * internal (clientId null) rather than refused, matching Task's own fallback.
+ *
+ * It comes back under its original id, so tasks restored after it find their
+ * project again. Tasks restored before it stay loose.
  */
 export async function restoreArchivedWorkflowInstance(archivedInstanceId: string) {
   return prisma.$transaction(async (tx) => {
@@ -360,6 +450,7 @@ export async function restoreArchivedWorkflowInstance(archivedInstanceId: string
 
     const instance = await tx.workflowInstance.create({
       data: {
+        id: archived.originalInstanceId,
         name: archived.name,
         clientId: client ? archived.clientId : null,
         status: archived.status,

@@ -188,10 +188,10 @@ export function AssetFolderSidebar({
                   }}
                   className="min-w-0 flex-1 rounded-md border bg-background px-1.5 py-1 text-sm outline-none focus:ring-2 focus:ring-ring"
                 />
-                <button onClick={submitRename} disabled={busy} className="text-muted-foreground hover:text-foreground">
+                <button onClick={submitRename} disabled={busy} aria-label="Save name" className="text-muted-foreground hover:text-foreground">
                   <Check className="size-3.5" />
                 </button>
-                <button onClick={() => setRenamingId(null)} className="text-muted-foreground hover:text-foreground">
+                <button onClick={() => setRenamingId(null)} aria-label="Cancel rename" className="text-muted-foreground hover:text-foreground">
                   <X className="size-3.5" />
                 </button>
               </div>

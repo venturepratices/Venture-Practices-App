@@ -121,7 +121,7 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   const { instanceId } = await params;
   const instance = await prisma.workflowInstance.findUnique({
     where: { id: instanceId },
-    include: { client: { select: { name: true } }, tasks: { select: { id: true, title: true, clientId: true } } },
+    include: { client: { select: { name: true } }, tasks: { select: { id: true, title: true, clientId: true, isPrivate: true } } },
   });
   if (!instance) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -141,15 +141,16 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   // of being a permanent hard delete. Both recoverable from /archive.
   await archiveWorkflowInstance(instanceId, session.user.id);
   for (const task of instance.tasks) {
+    // A private task's title stays out of the log, as in the task delete route.
     await logActivity({
       actorId: session.user.id,
       actorName: session.user.name ?? null,
       entityType: "Task",
       entityId: task.id,
-      entityLabel: task.title,
+      entityLabel: task.isPrivate ? "Private task" : task.title,
       clientId: task.clientId,
       action: "archived",
-      description: `${session.user.name ?? "Someone"} archived task "${task.title}"`,
+      description: `${session.user.name ?? "Someone"} archived ${task.isPrivate ? "a private task" : `task "${task.title}"`}`,
     });
   }
 

@@ -50,7 +50,7 @@ beforeEach(() => {
 
 const routes = [
   ["discover-config", () => discover.POST(req("discover-config", {}))],
-  ["backfill-contacts", () => contacts.POST(req("backfill-contacts"))],
+  ["backfill-contacts", () => contacts.POST(req("backfill-contacts", {}))],
   ["create-missing-opportunities", () => opportunities.POST(req("create-missing-opportunities"))],
 ] as const;
 
@@ -119,17 +119,40 @@ describe("backfill-contacts", () => {
       { id: "p2", name: "B", email: "b@x.com", phone: "555" },
       { id: "p3", name: "C", email: "c@x.com", phone: null },
     ]);
-    ghlMock.findGhlContactId.mockImplementation(async (q: string) => (q === "a@x.com" ? "c1" : q === "c@x.com" ? "c3" : null));
+    ghlMock.findGhlContactId.mockImplementation(async (p: { email: string }) =>
+      p.email === "a@x.com" ? "c1" : p.email === "c@x.com" ? "c3" : null,
+    );
     prismaMock.salesPerson.findUnique.mockImplementation(async ({ where }: { where: { ghlContactId: string } }) =>
       where.ghlContactId === "c3" ? { id: "other" } : null,
     );
     prismaMock.salesPerson.count.mockResolvedValue(2);
 
-    const body = await (await contacts.POST(req("backfill-contacts"))).json();
-    expect(body).toMatchObject({ scanned: 3, matched: 1, no_match: 1, already_linked: 1, error: 0, remaining: 2 });
+    const body = await (await contacts.POST(req("backfill-contacts", {}))).json();
+    expect(body).toMatchObject({ scanned: 3, lastId: "p3", matched: 1, no_match: 1, already_linked: 1, error: 0, remaining: 2 });
     expect(prismaMock.salesPerson.update).toHaveBeenCalledTimes(1);
     expect(prismaMock.salesPerson.update).toHaveBeenCalledWith({ where: { id: "p1" }, data: { ghlContactId: "c1" } });
-    expect(ghlMock.findGhlContactId).toHaveBeenCalledWith("555");
+    expect(ghlMock.findGhlContactId).toHaveBeenCalledWith(expect.objectContaining({ name: "B", email: "b@x.com", phone: "555" }));
+  });
+
+  it("goes on after the last person of the call before, so people with no match never hold up the rest", async () => {
+    prismaMock.salesPerson.findMany.mockResolvedValue([]);
+    prismaMock.salesPerson.count.mockResolvedValue(100);
+
+    const body = await (await contacts.POST(req("backfill-contacts", { afterId: "p100" }))).json();
+    expect(body).toMatchObject({ scanned: 0, lastId: null });
+    expect(prismaMock.salesPerson.findMany.mock.calls[0][0]).toMatchObject({
+      where: { ghlContactId: null, id: { gt: "p100" } },
+      orderBy: { id: "asc" },
+    });
+  });
+
+  it("leaves out deleted people and people merged into someone else", async () => {
+    prismaMock.salesPerson.findMany.mockResolvedValue([]);
+    prismaMock.salesPerson.count.mockResolvedValue(0);
+    await contacts.POST(req("backfill-contacts", {}));
+    const unlinked = { ghlContactId: null, archivedAt: null, mergedIntoId: null };
+    expect(prismaMock.salesPerson.findMany.mock.calls[0][0].where).toEqual(unlinked);
+    expect(prismaMock.salesPerson.count).toHaveBeenCalledWith({ where: unlinked });
   });
 });
 

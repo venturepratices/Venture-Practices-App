@@ -4,7 +4,9 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ArrowRight, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -89,11 +91,16 @@ export function PlanningItemDetailPanel({
 
   async function patch(body: Record<string, unknown>) {
     if (!ideaId) return;
-    await fetch(`/api/planning-items/${ideaId}`, {
+    const { error } = await sendChange(`/api/planning-items/${ideaId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    // The typed title and description stay in their boxes, so nothing is lost.
+    if (error) {
+      toast.error(error);
+      return;
+    }
     refetch();
     router.refresh();
   }

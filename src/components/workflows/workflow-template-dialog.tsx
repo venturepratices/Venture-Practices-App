@@ -3,10 +3,12 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AlignLeft, ChevronLeft, ChevronRight, Link2, Loader2, Plus, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
 
 import { TaskAssigneesPicker } from "@/components/tasks/task-assignees-picker";
 import type { StatusOptionLite } from "@/lib/task-status-utils";
 import { resolveStatusOption, statusLabelMap } from "@/lib/task-status-utils";
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -182,7 +184,7 @@ export function WorkflowTemplateDialog({
 
   async function save() {
     setIsSaving(true);
-    const response = await fetch(`/api/workflow-templates/${template.id}`, {
+    const { error } = await sendChange(`/api/workflow-templates/${template.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -201,7 +203,9 @@ export function WorkflowTemplateDialog({
       }),
     });
     setIsSaving(false);
-    if (response.ok) router.refresh();
+    // A refused save keeps the draft open, so the person can fix it and try again.
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   function handleOpenChange(next: boolean) {

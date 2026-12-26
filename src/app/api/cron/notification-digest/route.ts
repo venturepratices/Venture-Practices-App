@@ -21,9 +21,9 @@ export const dynamic = "force-dynamic";
  * Ambient volume never becomes a stream of individual interruptions.
  *
  * Skips a recipient's batch (leaving their rows undigested for the next
- * run) if their Slack mapping can't be resolved right now — never marks a
- * row digested without at least attempting the post, so nothing silently
- * disappears into a batch nobody ever saw.
+ * run) if their Slack mapping can't be resolved right now, or if Slack does
+ * not accept the post — a row is only marked digested once it was delivered,
+ * so nothing silently disappears into a batch nobody ever saw.
  */
 export async function GET(request: Request) {
   if (!checkBearer(request, process.env.CRON_SECRET)) {
@@ -74,7 +74,8 @@ export async function GET(request: Request) {
 
     const lines = items.map((n) => (n.linkPath ? `<${absoluteUrlFor(n.linkPath)}|${n.message}>` : n.message));
     const text = `*🔵 Digest — ${items.length} update${items.length === 1 ? "" : "s"}*\n${lines.map((l) => `• ${l}`).join("\n")}`;
-    await postSlackDM(slackUserId, text);
+    // Slack refused or is down: leave undigested so a later run retries.
+    if (!(await postSlackDM(slackUserId, text))) continue;
     sentCount++;
 
     await prisma.notification.updateMany({

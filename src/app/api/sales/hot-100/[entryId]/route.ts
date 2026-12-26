@@ -19,7 +19,7 @@ export async function PATCH(request: Request, { params }: Context) {
     const body = await readJson(request, patchHotSchema);
     if (!body.ok) return failResponse(body);
 
-    const result = await patchHotEntry(actor.userId, entryId, body.data, new Date());
+    const result = await patchHotEntry(actor, entryId, body.data, new Date());
     if (!result.ok) {
       if (result.code === "MAX_PICKS") {
         return NextResponse.json({ error: "You can pick up to 3 for Monday.", code: "MAX_PICKS" }, { status: 409 });

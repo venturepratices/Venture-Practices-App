@@ -41,6 +41,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ ins
     where: { id: instanceId },
     include: {
       tasks: {
+        // A template is shared, so no private task (the saver's own included) goes in.
+        where: { isPrivate: false },
         select: {
           title: true,
           description: true,

@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ArrowRight, Check, ChevronRight, Pencil, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 
+import { sendChange } from "@/components/send-change";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -79,13 +81,16 @@ export function IssueCard({
 
   async function patch(body: Record<string, unknown>) {
     setBusy(true);
-    await fetch(`/api/issues/${issue.id}`, {
+    const { error } = await sendChange(`/api/issues/${issue.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     setBusy(false);
-    router.refresh();
+    // No refresh on failure: it would re-seed the drafts and drop the typed text.
+    if (error) toast.error(error);
+    else router.refresh();
+    return !error;
   }
 
   async function addRecommendation(event: React.FormEvent) {
@@ -107,13 +112,14 @@ export function IssueCard({
 
   async function setDecision(recommendationId: string, isDecision: boolean) {
     setBusy(true);
-    await fetch(`/api/issue-recommendations/${recommendationId}`, {
+    const { error } = await sendChange(`/api/issue-recommendations/${recommendationId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ isDecision }),
     });
     setBusy(false);
-    router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   async function remove() {
@@ -209,7 +215,7 @@ export function IssueCard({
           <Button
             disabled={busy || !title.trim()}
             onClick={async () => {
-              if (title.trim() && title.trim() !== issue.title) await patch({ title: title.trim() });
+              if (title.trim() && title.trim() !== issue.title && !(await patch({ title: title.trim() }))) return;
               setEditingTitle(false);
             }}
           >

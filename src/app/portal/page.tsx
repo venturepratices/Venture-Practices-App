@@ -1,13 +1,12 @@
-import { redirect } from "next/navigation";
-
 import { getClientUserSession } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { AssetCard } from "@/components/assets/asset-card";
+import { PortalSignedOut } from "@/components/portal/portal-signed-out";
 
 /** "My Assets" — every non-draft asset belonging to this client user's own client. */
 export default async function PortalHomePage() {
   const clientUser = await getClientUserSession();
-  if (!clientUser) redirect("/login");
+  if (!clientUser) return <PortalSignedOut />;
 
   const assets = await prisma.asset.findMany({
     where: { clientId: clientUser.clientId, status: { not: "DRAFT" } },

@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
 import type { Prisma } from "@/generated/prisma/client";
+import { canSeeArchivedTask } from "@/lib/archived-task-snapshot";
+import { passwordStampFits } from "@/lib/password-stamp";
 import { CAPABILITIES, type Capability } from "@/lib/permission-catalog";
 import { prisma } from "@/lib/prisma";
 
@@ -32,6 +34,8 @@ export type Permissions = {
   allClientsAccess: boolean;
   caps: Record<Capability, boolean>;
   clientIds: Set<string>;
+  /** Still on a password an admin set for them: requireUser refuses until they pick their own. */
+  mustChangePassword: boolean;
 };
 
 /** Thrown by the require* helpers; carries the HTTP status a route should return. */
@@ -44,7 +48,11 @@ export class PermissionError extends Error {
   }
 }
 
-/** Loads the current user's permissions fresh from the DB (deduped per request). */
+/**
+ * Loads the current user's permissions fresh from the DB (deduped per
+ * request). Null means signed out: no session, an account that has been
+ * removed, or a session made with a password that has since been changed.
+ */
 export const loadPermissions = cache(async (): Promise<Permissions | null> => {
   const session = await auth();
   const userId = session?.user?.id;
@@ -54,6 +62,8 @@ export const loadPermissions = cache(async (): Promise<Permissions | null> => {
     where: { id: userId },
     select: {
       id: true,
+      passwordHash: true, // only to check the session's stamp below, never returned
+      mustChangePassword: true,
       isAdmin: true,
       allClientsAccess: true,
       clientAccess: { select: { clientId: true } },
@@ -100,7 +110,7 @@ export const loadPermissions = cache(async (): Promise<Permissions | null> => {
       canUseSales: true,
     },
   });
-  if (!member) return null;
+  if (!member || !passwordStampFits(session.user.passwordStamp, member.passwordHash)) return null;
 
   const caps = Object.fromEntries(CAPABILITIES.map((cap) => [cap, member[cap]])) as Record<Capability, boolean>;
 
@@ -110,6 +120,7 @@ export const loadPermissions = cache(async (): Promise<Permissions | null> => {
     allClientsAccess: member.allClientsAccess,
     caps,
     clientIds: new Set(member.clientAccess.map((c) => c.clientId)),
+    mustChangePassword: member.mustChangePassword,
   };
 });
 
@@ -138,12 +149,27 @@ export function taskVisibilityFilter(viewerId: string | null): Prisma.TaskWhereI
 // hides the task itself — this returns the ids to exclude by hand instead.
 // Every caller that reads ActivityLog (or the agent's equivalent) must apply
 // this, or another person's private task title/edits leak into a general feed.
+//
+// Archived private tasks count too: archiving deletes the Task row but keeps
+// its log entries. So do private tasks whose creator has left (createdById
+// null), which a plain "not this viewer" filter skips in SQL.
 export async function hiddenPrivateTaskIds(viewerId: string | null): Promise<string[]> {
-  const rows = await prisma.task.findMany({
-    where: viewerId ? { isPrivate: true, createdById: { not: viewerId } } : { isPrivate: true },
-    select: { id: true },
-  });
-  return rows.map((r) => r.id);
+  const [live, archived] = await Promise.all([
+    prisma.task.findMany({
+      where: viewerId
+        ? { isPrivate: true, OR: [{ createdById: null }, { createdById: { not: viewerId } }] }
+        : { isPrivate: true },
+      select: { id: true },
+    }),
+    prisma.archivedTask.findMany({
+      where: { assignees: { path: ["isPrivate"], equals: true } },
+      select: { originalTaskId: true, assignees: true },
+    }),
+  ]);
+  return [
+    ...live.map((r) => r.id),
+    ...archived.filter((r) => !viewerId || !canSeeArchivedTask(r, viewerId)).map((r) => r.originalTaskId),
+  ];
 }
 
 // --- Boolean variants: for server components / conditional UI. ---
@@ -172,6 +198,11 @@ export async function canUseCapability(cap: Capability): Promise<boolean> {
 export async function requireUser(): Promise<Permissions> {
   const p = await loadPermissions();
   if (!p) throw new PermissionError(401, "You need to be signed in.");
+  // proxy.ts sends these people to /change-password, but it doesn't cover
+  // /api. That page and its action don't come through here.
+  if (p.mustChangePassword) {
+    throw new PermissionError(403, "You're using a temporary password. Change your password first, then try again.");
+  }
   return p;
 }
 
@@ -230,11 +261,21 @@ export function toErrorResponse(error: unknown): NextResponse {
 
 export type ClientUserSession = { id: string; clientId: string; name: string | null };
 
-export async function getClientUserSession(): Promise<ClientUserSession | null> {
+/**
+ * Read fresh from the DB like loadPermissions, and null for the same reasons:
+ * a removed login, or one whose password has changed, stops working at once.
+ */
+export const getClientUserSession = cache(async (): Promise<ClientUserSession | null> => {
   const session = await auth();
-  if (!session?.user?.isClientUser || !session.user.clientId) return null;
-  return { id: session.user.id, clientId: session.user.clientId, name: session.user.name ?? null };
-}
+  if (!session?.user?.isClientUser) return null;
+
+  const clientUser = await prisma.clientUser.findUnique({
+    where: { id: session.user.id },
+    select: { id: true, name: true, clientId: true, passwordHash: true },
+  });
+  if (!clientUser || !passwordStampFits(session.user.passwordStamp, clientUser.passwordHash)) return null;
+  return { id: clientUser.id, clientId: clientUser.clientId, name: clientUser.name };
+});
 
 export async function requireClientUserSession(): Promise<ClientUserSession> {
   const s = await getClientUserSession();
@@ -266,10 +307,11 @@ export async function resolveAssetActor(
   if (!session?.user) throw new PermissionError(401, "Unauthorized");
 
   if (session.user.isClientUser) {
-    if (session.user.clientId !== asset.clientId || asset.status === "DRAFT") {
+    const clientUser = await requireClientUserSession();
+    if (clientUser.clientId !== asset.clientId || asset.status === "DRAFT") {
       throw new PermissionError(403, "You don't have access to this asset.");
     }
-    return { reviewerWhere: { clientUserId: session.user.id }, actorId: null, actorName: session.user.name ?? null };
+    return { reviewerWhere: { clientUserId: clientUser.id }, actorId: null, actorName: clientUser.name };
   }
 
   await requireClientAccess(asset.clientId);

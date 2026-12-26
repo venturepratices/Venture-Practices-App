@@ -25,7 +25,10 @@ type AssigneeMember = { id: string; name: string; email: string; slackUserId: st
  * currently-stored stage, so completing the same task twice (or two tasks in
  * the same stage racing to close it out) can never double-advance.
  */
-export async function maybeAdvanceCampaignStage(campaignId: string, actorId: string | null) {
+export async function maybeAdvanceCampaignStage(
+  campaignId: string,
+  actorId: string | null
+): Promise<{ newStage: CampaignStageValue } | null> {
   const campaign = await prisma.campaign.findUnique({
     where: { id: campaignId },
     include: {
@@ -134,7 +137,12 @@ export async function maybeAdvanceCampaignStage(campaignId: string, actorId: str
     description: `${campaignLabel} automatically advanced from ${CAMPAIGN_STAGE_LABELS[currentStage]} to ${newStageLabel}`,
   });
 
-  return { newStage };
+  // The stage we just advanced into might ALSO already be fully complete (a
+  // proof approved early completes every Approval task, for example). Recurse,
+  // as maybeAdvanceWorkflowStage does, or the campaign would wait there for a
+  // task completion that will never come.
+  const cascaded = await maybeAdvanceCampaignStage(campaignId, actorId);
+  return cascaded ?? { newStage };
 }
 
 /**

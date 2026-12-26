@@ -146,6 +146,20 @@ export function emailFromIdToken(idToken: string | null | undefined): string | n
   }
 }
 
+/**
+ * What Google's `invalid_grant` means for the person: they changed their
+ * password or removed the app, and only connecting again helps. The routes look
+ * for "Gmail connection expired" to show the Connect Gmail button.
+ */
+const GMAIL_EXPIRED_MESSAGE =
+  "Your Gmail connection expired. Disconnect and reconnect Gmail in Settings to continue.";
+
+/** Swaps a refused token refresh for the message above; any other error is returned as is. */
+function readableGmailError(error: unknown): unknown {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("invalid_grant") ? new Error(GMAIL_EXPIRED_MESSAGE) : error;
+}
+
 interface StoredConnection {
   teamMemberId: string;
   encryptedAccessToken: string;
@@ -158,7 +172,8 @@ interface StoredConnection {
  * Returns an authenticated googleapis OAuth2 client for this member. If the
  * access token is within 5 minutes of expiry (or already expired), refreshes
  * it via the stored refresh_token AND persists the new encrypted value
- * before returning — so a refresh never gets lost at end-of-process.
+ * before returning — so a refresh never gets lost at end-of-process. A failed
+ * refresh is saved to lastReadError, so Settings shows it, and thrown.
  */
 async function getAuthenticatedClient(connection: StoredConnection) {
   const client = getOAuth2Client();
@@ -170,7 +185,11 @@ async function getAuthenticatedClient(connection: StoredConnection) {
   });
 
   if (connection.accessTokenExpiresAt.getTime() < Date.now() + 5 * 60 * 1000) {
-    const { credentials } = await client.refreshAccessToken();
+    const { credentials } = await client.refreshAccessToken().catch(async (cause: unknown) => {
+      const error = readableGmailError(cause);
+      await markReadError(connection.teamMemberId, error instanceof Error ? error.message : String(error));
+      throw error;
+    });
     if (credentials.access_token && credentials.expiry_date) {
       await prisma.teamMemberGmailConnection.update({
         where: { teamMemberId: connection.teamMemberId },
@@ -347,7 +366,8 @@ export async function listThreadsForEmail(
 
     await markReadSuccess(teamMemberId);
     return details.filter((d): d is ThreadSummary => d !== null);
-  } catch (error) {
+  } catch (cause) {
+    const error = readableGmailError(cause);
     const message = error instanceof Error ? error.message : String(error);
     await markReadError(teamMemberId, message);
     throw error;
@@ -377,7 +397,8 @@ export async function getThread(
     });
     await markReadSuccess(teamMemberId);
     return decodeThread(resp.data);
-  } catch (error) {
+  } catch (cause) {
+    const error = readableGmailError(cause);
     const message = error instanceof Error ? error.message : String(error);
     await markReadError(teamMemberId, message);
     throw error;
@@ -431,13 +452,17 @@ export async function sendReply(input: SendReplyInput): Promise<SendReplyResult>
     references: input.references,
   });
 
-  const resp = await gmail.users.messages.send({
-    userId: "me",
-    requestBody: {
-      raw: Buffer.from(raw, "utf8").toString("base64url"),
-      threadId: input.threadId,
-    },
-  });
+  const resp = await gmail.users.messages
+    .send({
+      userId: "me",
+      requestBody: {
+        raw: Buffer.from(raw, "utf8").toString("base64url"),
+        threadId: input.threadId,
+      },
+    })
+    .catch((cause: unknown) => {
+      throw readableGmailError(cause);
+    });
 
   if (!resp.data.id || !resp.data.threadId) {
     throw new Error("Gmail accepted the message but did not return an id. Check Sent to confirm.");
@@ -615,25 +640,30 @@ interface BuildRfcInput {
   references: string | null;
 }
 
+/** One header value on one line: a line break inside it would start a new header (such as Bcc). */
+function headerValue(value: string): string {
+  return value.replace(/[\x00-\x1F\x7F]+/g, " ").trim();
+}
+
 /**
  * Builds a UTF-8 RFC 2822 message. Deliberately plain-text only for Phase 2
  * (Reply) — HTML composition opens an injection and rendering surface that
  * we don't need yet. Subject gets MIME-encoded if it contains non-ASCII.
  */
 export function buildRfc2822(input: BuildRfcInput): string {
+  const inReplyTo = headerValue(input.inReplyTo ?? "");
+  const references = headerValue(input.references ?? "");
   const lines: string[] = [];
-  lines.push(`From: ${input.from}`);
-  lines.push(`To: ${input.to}`);
-  lines.push(`Subject: ${encodeSubject(input.subject)}`);
-  if (input.inReplyTo) lines.push(`In-Reply-To: ${input.inReplyTo}`);
-  if (input.references) {
+  lines.push(`From: ${headerValue(input.from)}`);
+  lines.push(`To: ${headerValue(input.to)}`);
+  lines.push(`Subject: ${encodeSubject(headerValue(input.subject))}`);
+  if (inReplyTo) lines.push(`In-Reply-To: ${inReplyTo}`);
+  if (references) {
     // References accumulate: prior References + the one we're replying to.
-    const refList = input.inReplyTo
-      ? `${input.references} ${input.inReplyTo}`.trim()
-      : input.references;
+    const refList = inReplyTo ? `${references} ${inReplyTo}` : references;
     lines.push(`References: ${refList}`);
-  } else if (input.inReplyTo) {
-    lines.push(`References: ${input.inReplyTo}`);
+  } else if (inReplyTo) {
+    lines.push(`References: ${inReplyTo}`);
   }
   lines.push("MIME-Version: 1.0");
   lines.push('Content-Type: text/plain; charset="UTF-8"');

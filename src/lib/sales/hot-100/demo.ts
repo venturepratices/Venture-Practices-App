@@ -1,14 +1,13 @@
 import "server-only";
 
+import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { SalesActor } from "@/lib/sales/access";
 
-// Admin-only demo seed and cleanup for Hot 100. Everything it creates is
-// marked with the DEMO_PREFIX on org, person and deal names and owned by the
-// admin who called it, so a cleanup only touches the caller's own demo rows
-// and never anyone else's real data.
-
-export const DEMO_PREFIX = "DEMO:";
+// Admin-only demo seed and cleanup for Hot 100. Everything it creates has one
+// of the exact names in DEMO_DEALS and is owned by the admin who called it, so
+// a cleanup only touches the caller's own demo rows and never a real deal, not
+// even one somebody titled "DEMO: ..." themselves.
 
 type DemoDeal = {
   org: string;
@@ -208,9 +207,18 @@ export async function seedDemoHotEntries(actor: SalesActor, now: Date = new Date
   return { ok: true, createdDeals, pinnedEntries };
 }
 
+/**
+ * Removes the caller's demo deals with everything added to them since (notes,
+ * field values, files, activities, anyone's Hot 100 row: each would block the
+ * delete), then the demo people and practices nothing else uses. All or nothing.
+ */
 export async function clearDemoHotEntries(actor: SalesActor): Promise<{ removedDeals: number }> {
-  const deals = await prisma.salesDeal.findMany({
-    where: { ownerId: actor.userId, title: { startsWith: DEMO_PREFIX } },
+  return prisma.$transaction((tx) => clearDemo(tx, actor));
+}
+
+async function clearDemo(tx: Prisma.TransactionClient, actor: SalesActor): Promise<{ removedDeals: number }> {
+  const deals = await tx.salesDeal.findMany({
+    where: { ownerId: actor.userId, title: { in: DEMO_DEALS.map((row) => row.deal) } },
     select: { id: true, personId: true, organizationId: true },
   });
   const dealIds = deals.map((d) => d.id);
@@ -218,20 +226,43 @@ export async function clearDemoHotEntries(actor: SalesActor): Promise<{ removedD
   const orgIds = [...new Set(deals.map((d) => d.organizationId).filter((id): id is string => id !== null))];
 
   if (dealIds.length > 0) {
-    await prisma.hotListEntry.deleteMany({ where: { userId: actor.userId, dealId: { in: dealIds } } });
-    await prisma.salesActivity.deleteMany({ where: { dealId: { in: dealIds } } });
-    await prisma.salesDeal.deleteMany({ where: { id: { in: dealIds } } });
+    const onDemoDeal = { where: { dealId: { in: dealIds } } };
+    await tx.hotListEntry.deleteMany(onDemoDeal);
+    await tx.salesCustomFieldValue.deleteMany(onDemoDeal);
+    await tx.salesNote.deleteMany(onDemoDeal);
+    await tx.salesFile.deleteMany(onDemoDeal);
+    await tx.salesActivity.deleteMany(onDemoDeal);
+    await tx.salesDeal.deleteMany({ where: { id: { in: dealIds } } });
   }
 
+  const unused = { none: {} };
   if (personIds.length > 0) {
-    await prisma.salesPerson.deleteMany({
-      where: { id: { in: personIds }, name: { startsWith: DEMO_PREFIX } },
+    await tx.salesPerson.deleteMany({
+      where: {
+        id: { in: personIds },
+        name: { in: DEMO_DEALS.map((row) => row.person) },
+        deals: unused,
+        leads: unused,
+        activities: unused,
+        notes: unused,
+        files: unused,
+        history: unused,
+      },
     });
   }
 
   if (orgIds.length > 0) {
-    await prisma.salesOrganization.deleteMany({
-      where: { id: { in: orgIds }, name: { startsWith: DEMO_PREFIX } },
+    await tx.salesOrganization.deleteMany({
+      where: {
+        id: { in: orgIds },
+        name: { in: DEMO_DEALS.map((row) => row.org) },
+        people: unused,
+        deals: unused,
+        leads: unused,
+        notes: unused,
+        files: unused,
+        history: unused,
+      },
     });
   }
 

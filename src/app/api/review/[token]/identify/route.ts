@@ -10,6 +10,13 @@ const identifySchema = z.object({
 });
 
 /**
+ * How many guests one asset can have. Every new email adds a reviewer, and an
+ * asset is only Approved once all of them approve, so a forwarded link must
+ * not be able to add them without end. Far above any real review.
+ */
+const MAX_GUEST_REVIEWERS_PER_ASSET = 25;
+
+/**
  * The single "who are you" step a guest completes once per share link,
  * before they can comment or decide — no password, no account. Finds or
  * creates the AssetReviewer row for this email (scoped to the ONE asset the
@@ -39,6 +46,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   const { assetId, id: shareLinkId } = resolved.access.link;
   let reviewer = await prisma.assetReviewer.findFirst({ where: { assetId, guestEmail: parsed.data.email } });
   if (!reviewer) {
+    const guestCount = await prisma.assetReviewer.count({ where: { assetId, guestEmail: { not: null } } });
+    if (guestCount >= MAX_GUEST_REVIEWERS_PER_ASSET) {
+      return NextResponse.json(
+        { error: "This review already has as many guests as it can take. Please ask your Venture Practices contact for help." },
+        { status: 429 }
+      );
+    }
     reviewer = await prisma.assetReviewer.create({
       data: { assetId, guestEmail: parsed.data.email, guestName: parsed.data.name },
     });

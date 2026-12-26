@@ -10,7 +10,7 @@ import { RichTextContent } from "@/components/ui/rich-text-content";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { SimpleMarkdown } from "@/components/ui/simple-markdown";
 import { TruncateTooltip } from "@/components/ui/truncate-tooltip";
-import { formatDate, formatDateTime } from "@/lib/utils";
+import { formatCalendarDate } from "@/lib/utils";
 
 type Props = {
   clientId: string;
@@ -52,7 +52,7 @@ export function MeetingNoteItem({ clientId, meetingNote, delayMs }: Props) {
           text={meetingNote.author?.name ? `Added by ${meetingNote.author.name}` : ""}
           className="min-w-0 flex-1 text-muted-foreground"
         />
-        <span className="shrink-0 text-xs text-muted-foreground">{formatDate(meetingNote.meetingDate)}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">{formatCalendarDate(meetingNote.meetingDate)}</span>
       </button>
 
       <Dialog
@@ -82,7 +82,7 @@ export function MeetingNoteItem({ clientId, meetingNote, delayMs }: Props) {
               </div>
             </div>
             <p className="text-xs text-muted-foreground">
-              {formatDateTime(meetingNote.meetingDate)}
+              {formatCalendarDate(meetingNote.meetingDate)}
               {meetingNote.author?.name ? ` · added by ${meetingNote.author.name}` : ""}
             </p>
           </DialogHeader>

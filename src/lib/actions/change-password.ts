@@ -1,11 +1,14 @@
 "use server";
 
 import bcrypt from "bcryptjs";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
 import { auth, updateSession } from "@/lib/auth";
 import { logActivity } from "@/lib/activity-log";
+import { recheckPassword } from "@/lib/password-recheck";
+import { passwordStamp } from "@/lib/password-stamp";
 import { prisma } from "@/lib/prisma";
 
 export type ChangePasswordState = { error: string | null };
@@ -32,15 +35,16 @@ export async function changePasswordAction(
     return { error: parsed.error.issues[0]?.message ?? "Invalid input." };
   }
 
-  const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
+  const requestHeaders = await headers();
 
   if (session.user.isClientUser) {
     const clientUser = await prisma.clientUser.findUnique({ where: { id: session.user.id } });
     if (!clientUser) return { error: "Account not found." };
 
-    const currentMatches = await bcrypt.compare(parsed.data.currentPassword, clientUser.passwordHash);
-    if (!currentMatches) return { error: "Your current password isn't right." };
+    const check = await recheckPassword(clientUser.id, parsed.data.currentPassword, clientUser.passwordHash, requestHeaders);
+    if (!check.ok) return { error: check.lockedMessage ?? "Your current password isn't right." };
 
+    const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
     await prisma.clientUser.update({
       where: { id: clientUser.id },
       data: { passwordHash, mustChangePassword: false },
@@ -55,7 +59,7 @@ export async function changePasswordAction(
       action: "password_changed",
       description: `${clientUser.name} changed their password`,
     });
-    await updateSession({ user: { mustChangePassword: false } });
+    await updateSession({ user: { passwordStamp: passwordStamp(passwordHash) } });
     redirect("/portal");
   }
 
@@ -64,11 +68,12 @@ export async function changePasswordAction(
     return { error: "Account not found." };
   }
 
-  const currentMatches = await bcrypt.compare(parsed.data.currentPassword, member.passwordHash);
-  if (!currentMatches) {
-    return { error: "Your current password isn't right." };
+  const check = await recheckPassword(member.id, parsed.data.currentPassword, member.passwordHash, requestHeaders);
+  if (!check.ok) {
+    return { error: check.lockedMessage ?? "Your current password isn't right." };
   }
 
+  const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
   await prisma.teamMember.update({
     where: { id: member.id },
     data: { passwordHash, mustChangePassword: false },
@@ -85,7 +90,9 @@ export async function changePasswordAction(
     description: `${member.name} changed their password`,
   });
 
-  await updateSession({ user: { mustChangePassword: false } });
+  // Keeps this browser signed in: the new password ends every other session
+  // (see src/lib/password-stamp.ts). The jwt callback re-reads the rest.
+  await updateSession({ user: { passwordStamp: passwordStamp(passwordHash) } });
 
   redirect("/dashboard");
 }

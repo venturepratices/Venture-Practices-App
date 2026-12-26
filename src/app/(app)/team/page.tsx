@@ -6,7 +6,7 @@ import { auth } from "@/lib/auth";
 import { computeFreeSlots, datesBetween, dayBoundsInTz, formatTimeInTz, type Interval } from "@/lib/availability";
 import { syncTeamMemberCalendar } from "@/lib/google-calendar";
 import { CAPABILITIES, type Capability } from "@/lib/permission-catalog";
-import { isAdmin } from "@/lib/permissions";
+import { isAdmin, loadPermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { initialsOf, zonedDateTime } from "@/lib/utils";
 import { InfoTip } from "@/components/info-tip";
@@ -62,6 +62,8 @@ export default async function TeamPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  // A login that no longer counts (see the app layout) reads nothing.
+  if (!(await loadPermissions())) notFound();
   const session = await auth();
   const rawParams = await searchParams;
   const params = {

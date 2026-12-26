@@ -1,3 +1,6 @@
+import type { CampaignStage, RecurrenceUnit, TaskKind } from "@/generated/prisma/enums";
+import { CAMPAIGN_STAGE_VALUES } from "@/lib/campaign-stage";
+import { RECURRENCE_UNIT_VALUES, TASK_KIND_VALUES } from "@/lib/validations/task";
 import type { ArchivedAssigneeSnapshot } from "@/types/task";
 
 /**
@@ -10,6 +13,45 @@ import type { ArchivedAssigneeSnapshot } from "@/types/task";
  * assignee names through it.
  */
 export type ArchivedTaskPeople = { list: ArchivedAssigneeSnapshot[]; isPrivate: boolean; createdById: string | null };
+
+/**
+ * The rest of a task's settings that ArchivedTask has no columns for, kept in
+ * the same JSON object so a restore can put them back. Every key is optional:
+ * snapshots taken before they were stored don't have them.
+ */
+export type ArchivedTaskSettings = {
+  statusId?: string | null;
+  customRecurrenceInterval?: number | null;
+  customRecurrenceUnit?: RecurrenceUnit | null;
+  priorityLevelId?: string | null;
+  kind?: TaskKind | null;
+  privateProjectId?: string | null;
+  campaignId?: string | null;
+  campaignStage?: CampaignStage | null;
+  workflowInstanceId?: string | null;
+  workflowStageNumber?: number | null;
+  workflowTaskOrder?: number | null;
+};
+
+/** Reads the stored settings; anything missing or malformed comes back null. */
+export function archivedTaskSettings(row: { assignees: unknown }): Required<ArchivedTaskSettings> {
+  const stored = readArchivedTaskPeople(row.assignees) ? (row.assignees as Record<string, unknown>) : {};
+  const text = (key: string) => (typeof stored[key] === "string" ? stored[key] : null);
+  const integer = (key: string) => (Number.isInteger(stored[key]) ? (stored[key] as number) : null);
+  return {
+    statusId: text("statusId"),
+    customRecurrenceInterval: integer("customRecurrenceInterval"),
+    customRecurrenceUnit: RECURRENCE_UNIT_VALUES.find((unit) => unit === stored.customRecurrenceUnit) ?? null,
+    priorityLevelId: text("priorityLevelId"),
+    kind: TASK_KIND_VALUES.find((kind) => kind === stored.kind) ?? null,
+    privateProjectId: text("privateProjectId"),
+    campaignId: text("campaignId"),
+    campaignStage: CAMPAIGN_STAGE_VALUES.find((stage) => stage === stored.campaignStage) ?? null,
+    workflowInstanceId: text("workflowInstanceId"),
+    workflowStageNumber: integer("workflowStageNumber"),
+    workflowTaskOrder: integer("workflowTaskOrder"),
+  };
+}
 
 /**
  * Reads the privacy and creator stored with a snapshot. Returns null for a

@@ -104,9 +104,22 @@ export function ReviewerPanel({
 
   async function removeReviewer(reviewerId: string) {
     setBusy(true);
-    await fetch(`/api/asset-reviewers/${reviewerId}`, { method: "DELETE" });
-    setBusy(false);
-    router.refresh();
+    setError(null);
+    try {
+      let res = await fetch(`/api/asset-reviewers/${reviewerId}`, { method: "DELETE" });
+      let refusal = res.ok ? null : ((await res.json().catch(() => null)) as { error?: string; hasFeedback?: boolean } | null);
+      if (refusal?.hasFeedback) {
+        if (!window.confirm(`${refusal.error} Remove them anyway?`)) return;
+        res = await fetch(`/api/asset-reviewers/${reviewerId}?deleteFeedback=yes`, { method: "DELETE" });
+        refusal = res.ok ? null : ((await res.json().catch(() => null)) as { error?: string } | null);
+      }
+      if (!res.ok) throw new Error(refusal?.error ?? "Failed to remove reviewer");
+      router.refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submitDecision(decision: DecisionValue) {

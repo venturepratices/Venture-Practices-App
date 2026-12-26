@@ -2,7 +2,9 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { CalendarIcon, Lock } from "lucide-react";
+import { toast } from "sonner";
 
+import { sendChange } from "@/components/send-change";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ColumnResizeHandle } from "@/components/ui/column-resize-handle";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -133,23 +135,25 @@ export function TaskRow({
     const fromLabel = task.statusOption.label;
     const toLabel = resolveStatusOption(statusOptions, status).label;
     if (!window.confirm(`Change status of "${task.title}" from ${fromLabel} to ${toLabel}?`)) return;
-    await fetch(`/api/tasks/${task.id}`, {
+    const { error } = await sendChange(`/api/tasks/${task.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status }),
     });
-    router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   async function updatePriority(value: string | null) {
     const priorityLevelId = !value || value === NO_PRIORITY ? null : value;
     if (priorityLevelId === (task.priorityLevelId ?? null)) return;
-    await fetch(`/api/tasks/${task.id}`, {
+    const { error } = await sendChange(`/api/tasks/${task.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ priorityLevelId }),
     });
-    router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   return (

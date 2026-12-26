@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 import { campaignLabel } from "@/lib/campaign-stage";
-import { formatDate as formatDateInTz } from "@/lib/utils";
+import { formatCalendarDate } from "@/lib/utils";
 import { StageSelect } from "@/components/programs/stage-select";
 
 type CampaignRowData = {
@@ -17,7 +17,7 @@ type CampaignRowData = {
 };
 
 function formatDate(date: Date | string | null) {
-  return date ? formatDateInTz(date, { month: "short", day: "numeric", year: "numeric" }) : "Not set";
+  return date ? formatCalendarDate(date, { month: "short", day: "numeric", year: "numeric" }) : "Not set";
 }
 
 export function CampaignRow({

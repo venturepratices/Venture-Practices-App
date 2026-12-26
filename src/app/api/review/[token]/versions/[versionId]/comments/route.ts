@@ -29,6 +29,15 @@ const createCommentSchema = z.object({
 });
 
 /**
+ * How many guest comments one asset takes in a short time. Each one also
+ * writes to the activity log and posts to the client's Slack channel. Counted
+ * for the whole asset, not per guest, because a guest can come back under any
+ * number of emails.
+ */
+const MAX_GUEST_COMMENTS = 30;
+const GUEST_COMMENT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+
+/**
  * Guest equivalent of /api/assets/[assetId]/versions/[versionId]/comments.
  * Everything is derived from the share-link token, never from the URL's
  * versionId alone — the version is confirmed to belong to the token's own
@@ -76,6 +85,17 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   });
   if (!reviewer) {
     return NextResponse.json({ error: "Please enter your name and email first." }, { status: 403 });
+  }
+
+  const recentGuestComments = await prisma.assetComment.count({
+    where: {
+      version: { assetId: access.link.assetId },
+      reviewer: { guestEmail: { not: null } },
+      createdAt: { gte: new Date(Date.now() - GUEST_COMMENT_WINDOW_MS) },
+    },
+  });
+  if (recentGuestComments >= MAX_GUEST_COMMENTS) {
+    return NextResponse.json({ error: "Too many comments in a short time. Please wait a few minutes and try again." }, { status: 429 });
   }
 
   const comment = await prisma.assetComment.create({

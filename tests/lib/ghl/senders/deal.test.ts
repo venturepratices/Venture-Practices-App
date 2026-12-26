@@ -186,11 +186,24 @@ describe("opportunity updates", () => {
 
 describe("status", () => {
   it("sends lowercase won and open to the status endpoint", async () => {
-    const { ctx, client } = setup();
-    await sendDeal(makeRow("deal.won", "d1"), ctx);
-    await sendDeal(makeRow("deal.reopened", "d1"), ctx);
-    expect(client.put).toHaveBeenNthCalledWith(1, "/opportunities/opp1/status", { status: "won" });
-    expect(client.put).toHaveBeenNthCalledWith(2, "/opportunities/opp1/status", { status: "open" });
+    const won = setup(deal({ status: "WON" }));
+    await sendDeal(makeRow("deal.won", "d1"), won.ctx);
+    expect(won.client.put).toHaveBeenCalledWith("/opportunities/opp1/status", { status: "won" });
+
+    const open = setup();
+    await sendDeal(makeRow("deal.reopened", "d1"), open.ctx);
+    expect(open.client.put).toHaveBeenCalledWith("/opportunities/opp1/status", { status: "open" });
+  });
+
+  it("a late retry sends the status the deal has now, not the one the row is named after", async () => {
+    const reopened = setup(deal({ status: "OPEN" }));
+    await sendDeal(makeRow("deal.won", "d1", {}, { attempts: 1 }), reopened.ctx);
+    await sendDeal(makeRow("deal.lost", "d1", {}, { attempts: 1 }), reopened.ctx);
+    expect(reopened.client.put.mock.calls.map((call) => call[1])).toEqual([{ status: "open" }, { status: "open" }]);
+
+    const lost = setup(deal({ status: "LOST", lostReason: "Price" }));
+    await sendDeal(makeRow("deal.reopened", "d1", {}, { attempts: 1 }), lost.ctx);
+    expect(lost.client.put).toHaveBeenCalledWith("/opportunities/opp1/status", { status: "lost", lostReasonId: "lr1" });
   });
 
   it("sends the mapped lost reason", async () => {
@@ -223,6 +236,22 @@ describe("contact-level kinds", () => {
     const { ctx, client } = setup();
     await sendDeal(makeRow("deal.file_added", "d1", { after: { fileId: "f1", name: "proposal.pdf" } }), ctx);
     expect(client.post).toHaveBeenCalledWith("/contacts/c1/notes", { body: "File added: proposal.pdf" });
+  });
+
+  it("on a retry, posts the file note only when HighLevel does not have it yet", async () => {
+    const payload = { after: { fileId: "f1", name: "proposal.pdf" } };
+    const retried = { attempts: 1, lastAttemptAt: new Date() };
+
+    const saved = setup();
+    saved.client.get.mockResolvedValue({ notes: [{ id: "gn1", body: "File added: proposal.pdf" }] });
+    expect(await sendDeal(makeRow("deal.file_added", "d1", payload, retried), saved.ctx)).toMatchObject({ ok: true });
+    expect(saved.client.get).toHaveBeenCalledWith("/contacts/c1/notes");
+    expect(saved.client.post).not.toHaveBeenCalled();
+
+    const missing = setup();
+    missing.client.get.mockResolvedValue({ notes: [{ id: "gn1", body: "File added: other.pdf" }] });
+    await sendDeal(makeRow("deal.file_added", "d1", payload, retried), missing.ctx);
+    expect(missing.client.post).toHaveBeenCalledOnce();
   });
 
   it("does not mirror a removed file", async () => {

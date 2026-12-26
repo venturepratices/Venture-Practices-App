@@ -2,8 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { CAMPAIGN_STAGE_VALUES } from "@/lib/campaign-stage";
+import { sendChange } from "@/components/send-change";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StagePill } from "@/components/programs/stage-pill";
 
@@ -24,13 +26,14 @@ export function StageSelect({
   async function handleChange(value: string | null) {
     if (!value || value === currentStage) return;
     setIsSaving(true);
-    await fetch(`/api/campaigns/${campaignId}`, {
+    const { error } = await sendChange(`/api/campaigns/${campaignId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ currentStage: value }),
     });
     setIsSaving(false);
-    router.refresh();
+    if (error) toast.error(error);
+    else router.refresh();
   }
 
   return (

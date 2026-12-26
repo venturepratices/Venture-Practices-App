@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 
-import { canUseCapability, loadPermissions, taskVisibilityFilter } from "@/lib/permissions";
+import { canAccessClient, canUseCapability, loadPermissions, taskVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { getTaskStatusOptions } from "@/lib/task-status";
 import { getPriorityLevelOptions } from "@/lib/priority-level";
@@ -12,7 +12,8 @@ export default async function ClientWorkflowInstanceDetailPage({
   params: Promise<{ clientId: string; instanceId: string }>;
 }) {
   const { clientId, instanceId } = await params;
-  // Client-access is enforced by the layout; this adds the Workflows capability.
+  if (!(await canAccessClient(clientId))) notFound();
+  // The capability; client access was checked above.
   if (!(await canUseCapability("canViewWorkflows"))) notFound();
   const canManage = await canUseCapability("canManageWorkflows");
   const perms = await loadPermissions();

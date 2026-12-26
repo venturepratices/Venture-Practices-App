@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { CalendarCheck, CalendarClock, ListTodo, Users } from "lucide-react";
 
 import type { Prisma } from "@/generated/prisma/client";
@@ -22,17 +23,19 @@ export default async function DashboardPage() {
 
   // Scope the rollup to the viewer's accessible clients (+ internal tasks).
   const perms = await loadPermissions();
-  const scoped = !!perms && !perms.isAdmin && !perms.allClientsAccess;
+  // A login whose staff record is gone sees nothing, not everything.
+  if (!perms) notFound();
+  const scoped = !perms.isAdmin && !perms.allClientsAccess;
   const baseTaskScope: Prisma.TaskWhereInput = scoped
-    ? { OR: [{ clientId: { in: [...perms!.clientIds] } }, { clientId: null }] }
+    ? { OR: [{ clientId: { in: [...perms.clientIds] } }, { clientId: null }] }
     : {};
-  const taskScope: Prisma.TaskWhereInput = { AND: [baseTaskScope, taskVisibilityFilter(perms?.userId ?? null)] };
+  const taskScope: Prisma.TaskWhereInput = { AND: [baseTaskScope, taskVisibilityFilter(perms.userId)] };
   const clientScope = await accessibleClientFilter("id");
 
   const statusOptions = await getTaskStatusOptions();
   const completeStatusId = statusOptions.find((o) => o.isComplete)!.id;
 
-  const [statusCounts, totalClients, activeClients, dueSoon] = await Promise.all([
+  const [statusCounts, totalClients, activeClients, dueSoon, dueSoonCount] = await Promise.all([
     prisma.task.groupBy({ by: ["statusId"], where: taskScope, _count: { _all: true } }),
     prisma.client.count({ where: clientScope }),
     prisma.client.count({ where: { ...clientScope, status: "ACTIVE" } }),
@@ -48,6 +51,10 @@ export default async function DashboardPage() {
       },
       orderBy: { deadline: "asc" },
       take: 8,
+    }),
+    // Counted on its own: the list above stops at 8 and includes overdue work.
+    prisma.task.count({
+      where: { ...taskScope, statusId: { not: completeStatusId }, deadline: { gte: new Date(), lte: dueSoonCutoff } },
     }),
   ]);
 
@@ -93,7 +100,7 @@ export default async function DashboardPage() {
         />
         <StatCard
           label="Due in next 7 days"
-          value={dueSoon.length}
+          value={dueSoonCount}
           href="/tasks?deadline=SOON"
           icon={CalendarClock}
           tone="accent"

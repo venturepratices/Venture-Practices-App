@@ -76,9 +76,9 @@ export function DeleteClientDialog({ clientId, clientName }: { clientId: string;
           <DialogTitle>Delete &quot;{clientName}&quot;?</DialogTitle>
           <DialogDescription>
             This permanently deletes this client and everything attached to it — notes, meeting notes, links,
-            credentials, assets, workflows, campaigns, orders, planning ideas, HighLevel connection, and portal
-            logins. Tasks tied to this client are kept but become unattached (internal), matching how the rest of
-            the app already treats a removed client/assignee. This cannot be undone from the app — a full database
+            credentials, assets, campaigns, orders, planning ideas, HighLevel connection, and portal
+            logins. Tasks and projects tied to this client are kept but become internal (no client), matching how the
+            rest of the app already treats a removed client/assignee. This cannot be undone from the app — a full database
             backup is taken automatically right before the delete, restorable only by someone with direct database
             access.
           </DialogDescription>

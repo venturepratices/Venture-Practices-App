@@ -39,10 +39,11 @@ export async function PATCH(request: Request) {
   }
   const { contactName, contactEmail, contactPhone, website, about, ...intakeFields } = parsed.data;
 
-  const [client, intake] = await prisma.$transaction([
+  const [client] = await prisma.$transaction([
     prisma.client.update({
       where: { id: clientUser.clientId },
       data: { contactName, contactEmail, contactPhone, website, about },
+      select: { name: true },
     }),
     prisma.clientIntake.upsert({
       where: { clientId: clientUser.clientId },
@@ -62,5 +63,5 @@ export async function PATCH(request: Request) {
     description: `${clientUser.name ?? "The client"} updated business info for "${client.name}"`,
   });
 
-  return NextResponse.json({ ...client, ...intake });
+  return NextResponse.json({ ok: true });
 }

@@ -3,7 +3,7 @@ import { Mail, MessageSquare, Phone, PlugZap, Voicemail } from "lucide-react";
 
 import { notFound } from "next/navigation";
 
-import { canUseCapability } from "@/lib/permissions";
+import { canAccessClient, canUseCapability } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { syncClientConversations } from "@/lib/highlevel";
 import { cn, formatDate } from "@/lib/utils";
@@ -35,6 +35,7 @@ export default async function ConversationsPage({
   searchParams: Promise<{ contactId?: string }>;
 }) {
   const { clientId } = await params;
+  if (!(await canAccessClient(clientId))) notFound();
   const { contactId: requestedContactId } = await searchParams;
 
   if (!(await canUseCapability("canViewConversations"))) notFound();

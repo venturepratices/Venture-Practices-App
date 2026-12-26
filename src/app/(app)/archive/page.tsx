@@ -8,7 +8,7 @@ import { canSeeArchivedTask } from "@/lib/archived-task-snapshot";
 import { campaignLabel } from "@/lib/campaign-stage";
 import { canUseCapability, getPermissions, type Permissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { formatDateTime, endOfDay } from "@/lib/utils";
+import { formatDateTime, endOfDay, startOfDay } from "@/lib/utils";
 import { ArchiveFilters } from "@/components/archive/archive-filters";
 import { ArchivedTaskDetailPanel } from "@/components/archive/archived-task-detail-panel";
 import { ArchivedTaskRow } from "@/components/archive/archived-task-row";
@@ -138,18 +138,20 @@ async function TasksTab({ params, viewer }: { params: SearchParams; viewer: Perm
   const visible = { ...scope, AND: [archivedTaskVisibleTo(viewer.userId)] };
   const where: Prisma.ArchivedTaskWhereInput = { ...visible };
   if (params.q) where.title = { contains: params.q, mode: "insensitive" };
-  if (params.status) where.status = params.status as Prisma.ArchivedTaskWhereInput["status"];
+  // The label the row shows, not the old ArchivedTask.status column, which no
+  // longer follows a task's real status.
+  if (params.status) where.statusLabel = params.status;
   if (params.clientName === "INTERNAL") where.clientName = null;
   else if (params.clientName) where.clientName = params.clientName;
   if (params.deletedById) where.deletedById = params.deletedById;
   if (params.deletedFrom || params.deletedTo) {
     where.deletedAt = {
-      ...(params.deletedFrom ? { gte: new Date(params.deletedFrom) } : {}),
+      ...(params.deletedFrom ? { gte: startOfDay(params.deletedFrom) } : {}),
       ...(params.deletedTo ? { lte: endOfDay(params.deletedTo) } : {}),
     };
   }
 
-  const [recentTasks, clientNameRows, teamMembers] = await Promise.all([
+  const [recentTasks, clientNameRows, statusLabelRows, teamMembers] = await Promise.all([
     prisma.archivedTask.findMany({
       where,
       orderBy: { deletedAt: "desc" },
@@ -162,6 +164,12 @@ async function TasksTab({ params, viewer }: { params: SearchParams; viewer: Perm
       select: { clientName: true },
       orderBy: { clientName: "asc" },
     }),
+    prisma.archivedTask.findMany({
+      where: { ...visible, statusLabel: { not: null } },
+      distinct: ["statusLabel"],
+      select: { statusLabel: true },
+      orderBy: { statusLabel: "asc" },
+    }),
     prisma.teamMember.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
   ]);
   // The query already leaves out other people's private tasks; this applies
@@ -169,6 +177,7 @@ async function TasksTab({ params, viewer }: { params: SearchParams; viewer: Perm
   const archivedTasks = recentTasks.filter((task) => canSeeArchivedTask(task, viewer.userId));
 
   const clientNames = clientNameRows.map((row) => row.clientName).filter((name): name is string => Boolean(name));
+  const statusLabels = statusLabelRows.map((row) => row.statusLabel).filter((label): label is string => Boolean(label));
   const hasFilters = Boolean(
     params.q || params.status || params.clientName || params.deletedById || params.deletedFrom || params.deletedTo
   );
@@ -176,7 +185,7 @@ async function TasksTab({ params, viewer }: { params: SearchParams; viewer: Perm
   return (
     <div>
       <div className="mt-4">
-        <ArchiveFilters clientNames={clientNames} teamMembers={teamMembers} />
+        <ArchiveFilters statusLabels={statusLabels} clientNames={clientNames} teamMembers={teamMembers} />
       </div>
 
       <div className="mt-4 rounded-lg border divide-y">

@@ -20,8 +20,8 @@ import type {
 /**
  * Unified Conversations tab inside the deal panel: email (from the signed-in
  * user's Gmail) + SMS (from HighLevel via ConversationMessage cache) in one
- * chronological feed. Polls /api/deals/[dealId]/conversations every 12 s and
- * shows a Live indicator; newly arrived rows flash briefly. Phase 1:
+ * chronological feed. Polls /api/deals/[dealId]/conversations every 12 s while
+ * the browser tab is on screen and shows a Live indicator; newly arrived rows flash briefly. Phase 1:
  * clicking an email row opens the existing Gmail ThreadPane sheet; SMS rows
  * expand inline with the full body + an "Open in HighLevel" link.
  */
@@ -38,6 +38,24 @@ type Filter = "all" | "email" | "sms" | "unread";
 
 const POLL_MS = 12_000;
 const JUST_IN_MS = 10_000;
+
+/**
+ * Calls `poll` every `intervalMs` while the browser tab is on screen, and once
+ * right away when the person comes back to it. Each poll costs up to 26 Gmail
+ * requests, so a deal left open in a background tab must not keep asking.
+ * Returns the function that stops it.
+ */
+export function pollWhileVisible(poll: () => void, intervalMs: number): () => void {
+  const pollIfVisible = () => {
+    if (document.visibilityState === "visible") poll();
+  };
+  const timer = setInterval(pollIfVisible, intervalMs);
+  document.addEventListener("visibilitychange", pollIfVisible);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", pollIfVisible);
+  };
+}
 
 export function ConversationsSection({
   dealId,
@@ -66,7 +84,6 @@ export function ConversationsSection({
   // is newer. A short retry delay backs off errors.
   useEffect(() => {
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
 
     async function run(sinceOverride?: string | null) {
       const ticket = ++latestLoad.current;
@@ -122,10 +139,10 @@ export function ConversationsSection({
 
     // Initial load from scratch (no since).
     void run(null);
-    timer = setInterval(() => void run(), POLL_MS);
+    const stopPolling = pollWhileVisible(() => void run(), POLL_MS);
     return () => {
       cancelled = true;
-      if (timer) clearInterval(timer);
+      stopPolling();
     };
   }, [dealId, latestAt]);
 
@@ -267,7 +284,8 @@ function Chip({ active, count, icon, children, onClick }: { active: boolean; cou
   );
 }
 
-function Body({
+/** Exported so tests can render each state without a browser. */
+export function Body({
   status,
   error,
   items,
@@ -321,30 +339,44 @@ function Body({
     );
   }
   return (
-    <ul className="m-0 list-none divide-y p-0">
-      {grouped.map((group) => (
-        <li key={group.label} className="m-0 p-0">
-          <div className="bg-muted/30 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            {group.label}
-          </div>
-          <ul className="m-0 list-none divide-y p-0">
-            {group.items.map((item) => (
-              <ConversationRow
-                key={item.id}
-                item={item}
-                justIn={justInIds.has(item.id)}
-                expanded={expandedSmsId === item.id}
-                personEmail={personEmail}
-                onOpen={() => {
-                  if (item.channel === "email") onOpenEmail(item.threadRef);
-                  else onToggleSms(item.id);
-                }}
-              />
-            ))}
-          </ul>
-        </li>
-      ))}
-    </ul>
+    <>
+      {/* A list of texts looks complete, so say when email is missing from it. */}
+      {gmailNeedsConnect ? (
+        <p className="m-0 border-b bg-muted/30 px-3 py-2 text-muted-foreground">
+          Gmail is not connected, so email may be missing.{" "}
+          <Link
+            href="/settings/gmail"
+            className="rounded-sm font-semibold text-foreground underline underline-offset-2 outline-none hover:decoration-current focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:inline-flex pointer-coarse:min-h-10 pointer-coarse:items-center"
+          >
+            Connect Gmail
+          </Link>
+        </p>
+      ) : null}
+      <ul className="m-0 list-none divide-y p-0">
+        {grouped.map((group) => (
+          <li key={group.label} className="m-0 p-0">
+            <div className="bg-muted/30 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {group.label}
+            </div>
+            <ul className="m-0 list-none divide-y p-0">
+              {group.items.map((item) => (
+                <ConversationRow
+                  key={item.id}
+                  item={item}
+                  justIn={justInIds.has(item.id)}
+                  expanded={expandedSmsId === item.id}
+                  personEmail={personEmail}
+                  onOpen={() => {
+                    if (item.channel === "email") onOpenEmail(item.threadRef);
+                    else onToggleSms(item.id);
+                  }}
+                />
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

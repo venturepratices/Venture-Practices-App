@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth";
 import { encryptSecret } from "@/lib/credential-crypto";
 import { logActivity } from "@/lib/activity-log";
 import { exchangeCodeForTokens, syncTeamMemberCalendar } from "@/lib/google-calendar";
+import { loadPermissions } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { OAUTH_STATE_COOKIE } from "@/app/api/calendar/google/connect/route";
 
@@ -15,7 +16,7 @@ function redirectToSettings(request: Request, params: Record<string, string>) {
 
 export async function GET(request: Request) {
   const session = await auth();
-  if (!session?.user?.id) {
+  if (!session?.user?.id || !(await loadPermissions())) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
 
